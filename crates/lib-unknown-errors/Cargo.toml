@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Unified error type and macros for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-errors"
+readme = "README.md"
 keywords = ["no-std", "error", "result", "macros"]
 categories = ["no-std"]
 
@@ -20,3 +22,6 @@ alloc = []
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

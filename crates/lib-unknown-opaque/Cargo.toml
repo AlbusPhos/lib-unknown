@@ -1,0 +1,36 @@
+[package]
+name = "lib-unknown-opaque"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Compile-time randomized opaque predicates and verification helpers for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-opaque"
+readme = "README.md"
+keywords = ["no-std", "obfuscation", "opaque-predicate", "mba"]
+categories = ["no-std"]
+
+[dependencies]
+lib-unknown-polymorphism = { workspace = true }
+lib-unknown-errors = { workspace = true }
+lib-unknown-hide = { workspace = true, features = ["lazy"] }
+
+[features]
+default = []
+reproducible = [
+    "lib-unknown-polymorphism/reproducible",
+    "lib-unknown-hide/reproducible",
+]
+
+[dev-dependencies]
+lib-unknown-rand = { path = "../lib-unknown-rand",default-features = false, features = ["rand-default"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

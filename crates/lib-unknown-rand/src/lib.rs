@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 微架构熵源、种子派生与多族 PRNG。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(feature = "alloc")]

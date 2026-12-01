@@ -13,6 +13,89 @@
 
 ## [Unreleased]
 
+---
+
+## [0.6.1] - 2026-12-01
+
+### Added
+- 新增仓库根目录 `CONTRIBUTING.md`，统一定义 `no_std` 架构边界、`unsafe`/`// SAFETY:` 契约、Rustdoc API 模板、Rust 1.92+ `doc_cfg` 用法及双层 README 规范。
+- 根 `Cargo.toml` 新增 `[workspace.lints]` 并在全部 14 个子 crate 中启用 `workspace = true`，强制检查 `missing_docs`、`broken_intra_doc_links`、`undocumented_unsafe_blocks`、`missing_safety_doc`、`missing_errors_doc` 与 `missing_panics_doc`。
+- 为全部 13 个子 crate 补齐并统一了独立 `README.md`、Cargo 元数据（`readme` / `documentation`）与 `#![doc = include_str!("../README.md")]` + `#![cfg_attr(docsrs, feature(doc_cfg))]` 绑定。
+- 新增 `lib-unknown-opaque` crate（`no_std`）：基于 `const_random!` / `poly_branch!` 的
+  编译期随机不透明谓词，提供 `opaque_true_fast!` / `opaque_false_fast!`、
+  `opaque_true_medium!` / `opaque_false_medium!`、`opaque_true_heavy!` /
+  `opaque_false_heavy!`，以及按 fast:medium:heavy = 4:2:1 加权混合的 `opaque_true!` /
+  `opaque_false!`。谓词覆盖 MBA 恒等式、斐波那契 GCD、奇数平方模 8、佩尔方程、
+  卡普雷卡尔 6174、考拉兹收敛、拉格朗日四平方和、4k+3 两平方和、相邻立方间质数与
+  哥德巴赫分解；配合 `verify` / `verify_with_true` / `verify_with_false` / `verify_with`
+  完成真实性校验与分支分发。另附确定性 Miller–Rabin `is_prime`、`isqrt`、`fib_u64`、
+  `gcd_u32` / `gcd_u64`、`inv_mul64` 工具与 `expand` 扩展示例。
+- `lib-unknown-sys` 新增 crate 根统一入口 `resolve` / `Library`（Unix 走 `dlopen` /
+  `dlsym`，Windows 走 `GetModuleHandleA` / `LoadLibraryA` / `GetProcAddress`），
+  `Library` 可复用于同一动态库的批量符号解析；裸符号指针校验与转换收敛到内部
+  `ffi::ptr_to_symbol`。
+- `lib-unknown-sys::syscall` 将调用号、标志位与 `ptrace` 请求号拆分为公开的
+  `constants` / `flags` / `ptrace_req` 子模块，仅启用 `sys-syscall` 即可使用
+  （Windows NT 的 SSN 随系统版本变化，不提供静态常量表），`unix::syscall` 继续重导出。
+- `lib-unknown-sys::unix::syscall` 新增 `sys_openat`，并补齐 `SEEK_SET` / `SEEK_CUR` /
+  `SEEK_END`、`O_TRUNC`、`O_APPEND` 标志位。
+
+### Changed
+- 独立依赖 `types`、`encoding`、`hash`、`rand`、`crypto` 子 crate 时默认启用各自的基础功能；`sys` 仍保持空默认 Feature。门面继续显式选择功能。
+- README 中的 Rust doctest 示例统一显式声明 `fn main()`，并在各 crate 根配置对应 Clippy 例外，方便 IDE 解析。
+- 根 `README.md` 新增工作区架构与子 crate 索引表，并链接 `CONTRIBUTING.md`。
+- `.github/workflows/ci.yml` 新增文档断链检查、`cargo test --workspace --doc --no-default-features` 及 `nightly` 下的 `--cfg docsrs` 模拟构建验证。
+- **[BREAKING]** `lib-unknown-sys::{unix,win}::resolve` 及 crate 根重导出不再接受
+  `&str`，需传入实现 `AsRef<core::ffi::CStr>` 的值；`flags::AT_FDCWD` 改为 `isize`
+  以配合 `sys_openat`。
+- **[BREAKING]** `lib-unknown-sys::unix::errors` 移至
+  `lib-unknown-sys::unix::syscall::errors`（仅 `sys-unix` + `sys-syscall` 同时启用时可用）。
+- **[BREAKING]** `lib-unknown-sys::unix::syscall::sys_execve` 的 `argv` / `envp`
+  元素类型由 `*const u8` 改为 `*const core::ffi::c_char`。
+- **[BREAKING]** 移除门面 `lib_unknown::utils` 模块；`cfg_if!` / `cfg_match!` 随
+  `cfg.rs` 迁入 `lib-unknown-opaque`，路径变为 `lib_unknown_opaque::{cfg_if, cfg_match}`。
+  `cfg_if!` 的分支索引现经 `black_box` 处理，并补充非 `Copy` 值的匹配测试。
+- `lib-unknown-sys` 内部重构：`syscall` 按平台拆分到 `syscall/*.rs`，Linux
+  aarch64/riscv64/loongarch64 与 Windows aarch64 由 `arch_reg.rs` 声明宏统一生成；
+  `unix::syscall` 按 fs/mm/net/proc 拆分，`unix.rs` / `win.rs` 迁移为目录模块；
+  平台专属依赖按 target 隔离，并支持 `docs.rs` 在非 Windows 目标渲染 `win` 模块文档。
+- 门面新增 `lib_unknown::polymorphism` 与 `lib_unknown::opaque` 重导出，并新增
+  `opaque` feature（`dep:lib-unknown-opaque`）；`cfg_if!` / `cfg_match!` 在启用
+  `opaque` 时继续从门面根路径导出，兼容旧调用点。
+- `#[poly]` 的随机流种子在属性与函数体之外纳入调用点 `file` / `line` / `column`，
+  同一签名在不同位置的展开不再共用随机选择，进一步降低跨调用点的可归纳性。
+- 门面 `reproducible` 与 `alloc` 对可选依赖使用 `dep?/feature`，仅在依赖被启用时传递特性。
+
+### Fixed
+- 修复门面 `alloc` / `reproducible` 和 `lib-unknown-rand/reproducible` 意外激活未选择的可选依赖；加入独立依赖图回归检查，验证弱转发在功能启用时仍生效。
+- 补齐 `lib-unknown-errors`、`lib-unknown-polymorphism`、`lib-unknown-hash`、`lib-unknown-crypto`、`lib-unknown-opaque`、`lib-unknown-sys`、`lib-unknown-seed`、`lib-unknown-types`、`lib-unknown-compiletest` 中缺失的 API 文档、`# Errors` 节、`// SAFETY:` 注释及机械性 clippy 告警。
+- 修复 macOS `sys_fork` 的 XNU 双寄存器返回判定；`sys_execve` 在调试构建中断言参数
+  数组以 `null()` 结尾，避免向内核传递未终止的 `argv` / `envp`。
+- 修复 `docs.rs` 在非 Windows 目标无法为 `lib-unknown-sys::win` 生成文档的问题，
+  新增占位实现仅用于呈现 API 文档，不会实际加载 DLL。
+
+
+---
+
+## [0.6.0] - 2026-11-28
+
+### Added
+- 新增 `lib-unknown-polymorphism` 过程宏 crate（仅依赖 `syn` / `quote` / `proc-macro2`），
+  提供 `poly` / `poly_attr!` / `poly_branch!` / `poly_select!` / `const_random!`；内部使用
+  自实现 Xoshiro256++，支持 `POLY_SEED` 与 `reproducible` feature。随机流按
+  `(kind, crate, normalized_context)` 哈希分片计数，并归一化空白与 CRLF 转义，
+  局部代码或 `#[cfg]` 变化不会影响无关调用点；各多态 crate 通过 `poly_track_env!`
+  植入 `POLY_SEED` 环境依赖，种子变化可触发 Cargo 正确重编译。
+- `lib-unknown-seed` 新增 `trng()` 硬件真随机数入口：x86 / x86_64 优先 `RDSEED`、
+  失败回退 `RDRAND`，aarch64 读取 `RNDR`，RISC-V `zkr` 读取 seed CSR，POWER9 使用
+  `darn`，WASI 经 `wasi::random` 取数；`seed()` 将其与硬件计数、ASLR 特征及缓存抖动混合。
+- `lib-unknown-sys` 新增 Linux / Android `loongarch64` 支持：裸 `syscall0`~`syscall6`、
+  高层 `unix::syscall`（`open` / `fork` 分别走 `OPENAT` / `CLONE` 路径）与
+  asm-generic 调用号常量。
+- CI 与发布流程改为 workspace 级：clippy 覆盖全部 workspace 包，test 作业按包过滤
+  （跳过 `seed` / `lazy` / `compiletest`）并逐 feature 运行，同时保留 feature powerset
+  与 WASM 目标检查；发布作业按 workspace 包集合处理。
+
 ### Changed
 - **[BREAKING]** `lib-unknown-dyntest` 重命名为 `lib-unknown-compiletest`；门面模块路径与
   feature 由 `dyntest` 同步改为 `compiletest`。
@@ -25,12 +108,6 @@
   `cfg_match!` 并入门面 `src/utils/cfg.rs`，保留 `lib_unknown::utils` 模块路径及根宏路径，
   不再发布独立的 `lib-unknown-cfg` crate。`hide` 依赖 `lib-unknown-polymorphism`
   与可选的 `lib-unknown-lazy`。
-- 新增 `lib-unknown-polymorphism` 过程宏 crate（仅依赖 `syn` / `quote` / `proc-macro2`），
-  提供 `poly` / `poly_attr!` / `poly_branch!` / `poly_select!` / `const_random!`；内部使用
-  自实现 Xoshiro256++，支持 `POLY_SEED` 与 `reproducible` feature。随机流按
-  `(kind, crate, normalized_context)` 哈希分片计数，并归一化空白与 CRLF 转义，
-  局部代码或 `#[cfg]` 变化不会影响无关调用点；各多态 crate 通过 `poly_track_env!`
-  植入 `POLY_SEED` 环境依赖，种子变化可触发 Cargo 正确重编译。
 - **[BREAKING]** 移除全部 crate 的 `build.rs` 以及 `coin0..coin127` / `dice0..dice9`
   cfg 体系；原手写 `cfg_attr` 多态逻辑统一改为 `poly_attr!`，结构化分支改为
   `poly_branch!` / `poly_select!`。`const_random!` 从 `lib-unknown-hide` 迁入
@@ -38,17 +115,30 @@
 - 仅控制内联 / `#[cold]` 的 300+ 处 `poly_attr` 进一步收敛为 `#[poly(...)]`：
   热路径小函数使用高内联概率且 `cold = 0`，函数体越大内联概率越低；初始化、生成与
   动态解析路径使用较低内联概率和 `0.05..0.15` 冷路径概率。含中性 `inline` 或空属性臂、
-  无法用 `#[poly]` 等价表达的组合保留为 `poly_attr`。
-- `lib-unknown-seed` 收敛为纯运行时熵源，移除构建脚本、`__private` 常量与 `build` feature。
+  无法用 `#[poly]` 等价表达的组合保留为 `poly_attr`。`#[poly]` 的默认内联概率由
+  `0.5` 调整为 `0.4`（`cold` 仍为 `0.15`）。
+- `lib-unknown-seed` 收敛为纯运行时熵源，移除构建脚本、`__private` 常量与 `build` feature；
+  `probe` / `seed` / `seed128` 始终可用，`lib-unknown-rand` 的 `rand-seed` 仅控制
+  是否重导出运行时熵源。
 - `OnceLock` / `LazyLock` 独立为 `lib-unknown-lazy`。
 - `lib-unknown-hash` 的 `seed` 直接依赖 `lib-unknown-seed`，不再拉入
   `lib-unknown-rand` / `lib-unknown-crypto`；`lib-unknown-compiletest` 精简为仅依赖
   `lib-unknown-errors`；`lib-unknown-encoding` 的 `hb2` 依赖 `lib-unknown-crypto`
   的 `crypto-core`，hex / base64 保持独立。
-- `lib-unknown-seed` 移除构建脚本与 feature 门控，`probe` / `seed` / `seed128`
-  始终可用；`lib-unknown-rand` 的 `rand-seed` 仅控制是否重导出运行时熵源。
 - crypto / rand / hash / sys / encoding 的宏与内部依赖改为按 feature 可选，未启用
   功能时不再产生 unused dependency 警告，也避免无 feature 构建拉入空依赖。
+
+### Fixed
+- 修复无 64 位原子目标无法使用 `SplitMix64Atomic` 的问题：自动降级为 `AtomicBool`
+  自旋锁保护 `UnsafeCell<SplitMix64>`，`fill_bytes_relaxed` 仅在锁内推进状态并在锁外
+  批量填充，保持 `&self` 多线程取数语义与确定性序列。
+- `probe()` 的 Q48 倍频缓存与回退计数器改为按目标原子宽度选择 `AtomicU64` /
+  `AtomicUsize`；新增 ARMv7 `CNTFRQ` 频率探测，避免无 64 位原子或 ARMv7 目标退化到
+  固定频率估算。
+
+### Security
+- `types::volatile_zero` 的 5 条清零策略现将分支索引与返回值纳入 `black_box`，
+  防止优化器依据已知分支或未使用的返回值消除擦除写入。
 
 
 ---
@@ -305,7 +395,9 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.4.0...v0.4.1

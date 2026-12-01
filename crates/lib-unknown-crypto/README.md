@@ -1,0 +1,76 @@
+# lib-unknown-crypto
+
+> **ChaCha20, MSE obfuscation ciphers and cryptographic primitives for lib-unknown.**
+
+[![Crates.io](https://img.shields.io/crates/v/lib-unknown-crypto?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-crypto)
+[![Docs.rs](https://img.shields.io/docsrs/lib-unknown-crypto?logo=docs.rs)](https://docs.rs/lib-unknown-crypto)
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
+[![License](https://img.shields.io/crates/l/lib-unknown-crypto)](#开源协议-license)
+
+---
+
+`lib-unknown-crypto` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供纯 Rust、`no_std` 的流加密、自定义混淆密码与底层代数原语（在门面启用 `"crypto"` 系列 feature 时经 `lib_unknown::crypto` 导出）。
+
+包含 RFC 8439 标准 ChaCha20 实现、面向软件保护与抗符号执行的 MSE / MSE2 混淆密码族，以及基于 IEEE-754 浮点代数重构的循环移位 / 异或替身算子与可逆置换原语。
+
+## 快速开始
+
+添加依赖：
+
+```toml
+[dependencies]
+lib-unknown-crypto = "0.6"
+```
+
+基本用法（默认启用 `"crypto-chacha20"`；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
+
+```rust
+#[cfg(feature = "crypto-chacha20")]
+fn main() {
+    use lib_unknown_crypto::chacha20::chacha20_0;
+
+    let mut buf = *b"hello world";
+    let key: &[u8; 32] = &[0u8; 32];
+    let nonce: &[u8; 12] = &[0u8; 12];
+    chacha20_0(&mut buf, key, nonce).unwrap();
+    chacha20_0(&mut buf, key, nonce).unwrap();
+    assert_eq!(&buf, b"hello world");
+}
+
+#[cfg(not(feature = "crypto-chacha20"))]
+fn main() {}
+```
+
+## 核心模块
+
+| 模块 | Feature 要求 | 职责说明 |
+|:-----|:-------------|:---------|
+| `core` | `crypto-core` | `boxs`（S/P 置换盒与 `DYB`）、`inv_mul`、`mix` / `mix2` 可逆混合族、`padding`（PKCS#7 / ISO 7816-4）、`rotate` / `xor` 浮点替身算子、`rp` 伪随机置换、`shuffle_with` |
+| `chacha20` | `crypto-chacha20` | RFC 8439 ChaCha20 流加密（标准形态 + 编译期多态替身形态） |
+| `mse` | `crypto-mse` | MSE 第一代字节级 CFB 链式混淆密码（无盒 / 动态盒 / 完整版及逆变换） |
+| `mse2` | `crypto-mse2` | MSE2 64 字节分组混淆密码（32 字节密钥、64 位 nonce、PKCS#7 对齐） |
+
+## 特性标志 (Feature Flags)
+
+| Feature | 默认启用 | 说明 |
+|:--------|:--------:|:-----|
+| `crypto` | ❌ | 聚合启用 `crypto-core`、`crypto-mse`、`crypto-mse2` 与 `crypto-chacha20` |
+| `crypto-core` | ✅ | 启用基础置换、填充、混洗与浮点替身原语（由 `crypto-chacha20` 启用） |
+| `crypto-chacha20` | ✅ | 启用 ChaCha20 模块 |
+| `crypto-mse` | ❌ | 启用 MSE 字节级混淆模块 |
+| `crypto-mse2` | ❌ | 启用 MSE2 分组混淆模块 |
+| `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
+
+## 平台与环境支持
+
+- **MSRV**：`1.92`（Edition 2024）。
+- **`no_std`**：完全支持 `#![no_std]` 且零 `alloc` 与 `libc` 依赖。
+
+## 安全性边界
+
+- **ChaCha20** 遵循 RFC 8439，但多态替身与浮点分支仅用于改变静态特征，未对所有平台目标做恒定时间汇编验证；
+- **MSE / MSE2** 是面向软件保护与逆向/符号执行对抗的**自定义混淆密码**，明确**不保证侧信道安全**，不应替代经过密码学同行评审的标准认证加密（如 AEAD）用于高安全网络通信。
+
+## 开源协议 (License)
+
+本项目基于 [MPL-2.0](./LICENSE) 协议开源。

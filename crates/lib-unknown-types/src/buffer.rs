@@ -127,9 +127,11 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
     let mut ret: T = T::ZERO;
 
     black_box(lib_unknown_polymorphism::poly_branch! {
-        weight(1) => unsafe {
+        weight(1) => {
             // SAFETY: `ptr` 与 `len` 来自合法切片，`T` 全零位模式合法。
-            core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+            unsafe {
+                core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+            }
             1
         },
         weight(1) => {
@@ -169,12 +171,14 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
             }
             4
         },
-        weight(1) => unsafe {
-            // SAFETY: 契约第 3 条保证任意位模式（如 0xAA / 0x55）对 `T` 均为合法值。
+        weight(1) => {
             let mask: u8 = lib_unknown_polymorphism::poly_select!(0xAAu8, 0x55u8);
-            core::ptr::write_bytes(black_box(ptr), mask, black_box(len));
-            compiler_fence(Ordering::SeqCst);
-            core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+            // SAFETY: `ZeroablePrimitive` 契约保证任意位模式（如 0xAA / 0x55）与全零对 `T` 均为合法值。
+            unsafe {
+                core::ptr::write_bytes(black_box(ptr), mask, black_box(len));
+                compiler_fence(Ordering::SeqCst);
+                core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+            }
             5
         },
     });

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
-
-//! 定容安全内存类型：字节容器（`bytes`）、UTF-8 字符串容器（`str`）与 C 字符串容器（`cstr`），搬运/销毁时清零残留。
-//!
-//! 需要启用 `"types"`（或其子特性 `types-buffer` / `types-str` / `types-cstr`）特性。
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

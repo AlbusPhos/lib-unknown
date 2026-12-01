@@ -1,24 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 编译期多态与可复现随机过程宏。
-//!
-//! - `poly`：快捷属性宏，按概率控制函数内联（默认 `0.5`）与 `#[cold]`（默认 `0.0`）。
-//! - `poly_attr`：按权重或独立概率为 item 随机选择任意属性组合。
-//! - `poly_branch!`：按权重选择一个表达式分支；未选中的分支进入 `else if false`，
-//!   完整参与类型、生命周期与借用检查，但会被编译器优化器彻底删除。
-//! - `poly_select!`：等概率选择一个表达式。
-//! - `const_random!`：在编译期生成随机常量。
-//! - `poly_track_env!`：植入 `POLY_SEED` 环境依赖，保证 Cargo 正确重编译。
-//!
-//! 随机源为内部实现的 Xoshiro256++，不依赖任何第三方 RNG。
-//!
-//! # 可复现
-//!
-//! - 设置环境变量 `POLY_SEED=<任意字符串>` 可获得确定性展开。
-//! - 或启用本 crate 的 `reproducible` feature，使用固定内部种子。
-//! - 每次宏调用还会混入 crate 名、归一化输入 token 与进程内调用序号，
-//!   因此相同代码中的不同调用点相互独立。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 use proc_macro::TokenStream;
@@ -323,7 +306,7 @@ impl Parse for PolyArgs {
 
 /// 快捷多态函数属性宏：按概率控制内联（`#[inline(always)]` vs `#[inline(never)]`）与冷路径（`#[cold]`）。
 ///
-/// - 默认参数：`inline = 0.5`，`cold = 0.15`。
+/// - 默认参数：`inline = 0.4`，`cold = 0.15`。
 /// - 示例：
 ///   - `#[poly]`
 ///   - `#[poly(cold = 0.25)]`
@@ -334,7 +317,15 @@ pub fn poly(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr_text = attr.to_string();
     let item2 = TokenStream2::from(item);
     let args = parse_macro_input!(attr as PolyArgs);
-    let mut rng = rng_for("poly", &format!("{}::{}", attr_text, item2));
+    let span = proc_macro::Span::call_site();
+
+    let file = span.file();
+    let start_line = span.line();
+    let start_col = span.column();
+    let mut rng = rng_for(
+        "poly",
+        &format!("{attr_text}::{item2}::{file}::{start_line}::{start_col}"),
+    );
 
     let inline_attr = if rng.chance(args.inline_prob) {
         quote! { #[inline(always)] }
@@ -430,6 +421,7 @@ impl Parse for AttrRules {
     }
 }
 
+/// 按权重（`weight(w) => [...]`）或独立概率（`prob(p) => [...]`）为条目随机附加属性。
 #[proc_macro_attribute]
 pub fn poly_attr(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr_text = attr.to_string();
@@ -576,6 +568,10 @@ fn emit_selected(chosen: &Expr, dead: &[&Expr]) -> TokenStream {
     .into()
 }
 
+/// 按 `weight(w) => expr` 权重在编译期随机选择一条分支执行。
+///
+/// 未选中的分支会被放入 `else if false` 块中，完整参与类型、生命周期与借用检查，
+/// 随后由编译器优化器删除。
 #[proc_macro]
 pub fn poly_branch(input: TokenStream) -> TokenStream {
     let input2 = TokenStream2::from(input.clone());
@@ -594,6 +590,9 @@ pub fn poly_branch(input: TokenStream) -> TokenStream {
     emit_selected(chosen, &dead)
 }
 
+/// 等概率从多个候选表达式中在编译期随机选取一条执行。
+///
+/// 与 [`poly_branch!`] 一样，所有未选中的候选表达式均会经过完整类型与借用检查。
 #[proc_macro]
 pub fn poly_select(input: TokenStream) -> TokenStream {
     let input2 = TokenStream2::from(input.clone());
@@ -650,6 +649,9 @@ impl Parse for ConstRandomArgs {
     }
 }
 
+/// 在编译期生成随机整数或 `bool` 常量。
+///
+/// 支持 `const_random!()`（默认 `u64`）、`const_random!(Type)` 与 `const_random!(Type, "salt")` 三种调用形式。
 #[proc_macro]
 pub fn const_random(input: TokenStream) -> TokenStream {
     let input2 = TokenStream2::from(input.clone());

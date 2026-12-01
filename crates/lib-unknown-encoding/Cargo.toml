@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "hex, base64 and hb2 encodings for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-encoding"
+readme = "README.md"
 keywords = ["no-std", "encoding", "base64", "hex"]
 categories = ["no-std", "encoding"]
 
@@ -16,7 +18,7 @@ lib-unknown-polymorphism = { workspace = true, optional = true }
 lib-unknown-crypto = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["encoding-hex", "encoding-base64"]
 alloc = []
 reproducible = ["lib-unknown-polymorphism?/reproducible"]
 
@@ -36,3 +38,6 @@ encoding = [
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

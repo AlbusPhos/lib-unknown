@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 运行时熵源：微架构探针与种子派生。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -187,6 +188,7 @@ pub fn probe() -> u64 {
         #[cfg(target_arch = "aarch64")]
         {
             let freq: u64;
+            // SAFETY: 读取用户态系统定时器频率寄存器 cntfrq_el0，无内存与栈副作用。
             unsafe {
                 core::arch::asm!(
                 "mrs {}, cntfrq_el0",
@@ -200,6 +202,7 @@ pub fn probe() -> u64 {
         #[cfg(target_arch = "loongarch64")]
         {
             let freq: u32;
+            // SAFETY: cpucfg 读取配置字 4（稳定计数器基准频率），无内存与栈副作用。
             unsafe {
                 core::arch::asm!(
                 "cpucfg {}, {}",
@@ -331,6 +334,7 @@ fn reg_sig() -> u64 {
     }
 
     #[cfg(target_arch = "x86")]
+    // SAFETY: 读取 32 位 EFLAGS、EIP（通过 call/pop）、ESP 与 EBP，所有输出均被写入且栈保持平衡。
     unsafe {
         let (c32, sp32, fp32, ex32): (u32, u32, u32, u32);
         core::arch::asm!(
@@ -375,6 +379,7 @@ fn reg_sig() -> u64 {
     }
 
     #[cfg(target_arch = "riscv32")]
+    // SAFETY: 读取 32 位 AUIPC、SP、S0 与 TP 寄存器，用户态只读安全且无内存副作用。
     unsafe {
         let (c32, sp32, fp32, ex32): (u32, u32, u32, u32);
         core::arch::asm!(

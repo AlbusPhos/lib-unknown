@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! hex / base64 / hb2 编码辅助。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 #[cfg(feature = "alloc")]

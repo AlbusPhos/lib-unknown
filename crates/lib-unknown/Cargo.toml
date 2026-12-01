@@ -16,6 +16,7 @@ categories = ["no-std", "cryptography", "os"]
 [dependencies]
 lib-unknown-errors = { workspace = true }
 lib-unknown-hide = { workspace = true }
+lib-unknown-polymorphism = { workspace = true }
 lib-unknown-lazy = { workspace = true, optional = true }
 lib-unknown-rand = { workspace = true, optional = true }
 lib-unknown-sys = { workspace = true, optional = true }
@@ -24,9 +25,7 @@ lib-unknown-crypto = { workspace = true, optional = true }
 lib-unknown-hash = { workspace = true, optional = true }
 lib-unknown-encoding = { workspace = true, optional = true }
 lib-unknown-compiletest = { workspace = true, optional = true }
-
-[dev-dependencies]
-lib-unknown-compiletest = { workspace = true }
+lib-unknown-opaque = { workspace = true, optional = true }
 
 [features]
 default = [
@@ -47,6 +46,7 @@ reproducible = [
     "lib-unknown-sys?/reproducible",
     "lib-unknown-hash?/reproducible",
     "lib-unknown-encoding?/reproducible",
+    "lib-unknown-opaque?/reproducible"
 ]
 std = [
     "alloc",
@@ -60,6 +60,7 @@ alloc = [
 ]
 
 lazy = ["dep:lib-unknown-lazy", "lib-unknown-hide/lazy"]
+opaque = ["dep:lib-unknown-opaque"]
 
 rand-seed = [
     "dep:lib-unknown-rand",
@@ -101,7 +102,6 @@ rand = [
     "rand-default",
     "rand-chacha",
     "rand-xoshiro",
-    "rand-cwg",
 ]
 
 sys-syscall = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-syscall"]
@@ -161,3 +161,6 @@ compiletest = [
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

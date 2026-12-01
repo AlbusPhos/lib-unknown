@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
-
-//! 编译期常量隐藏宏族：`const_random!` / `hide_array!` / `hide_array_lazy!`。
 
 /// 在编译期生成一个由内部种子、调用位置与调用序号共同派生的伪随机整数。
 ///

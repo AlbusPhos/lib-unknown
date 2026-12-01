@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "no_std OnceLock / LazyLock primitives for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-lazy"
+readme = "README.md"
 keywords = ["no-std", "lazy", "oncelock", "concurrency"]
 categories = ["no-std"]
 
@@ -21,3 +23,6 @@ reproducible = ["lib-unknown-polymorphism/reproducible"]
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

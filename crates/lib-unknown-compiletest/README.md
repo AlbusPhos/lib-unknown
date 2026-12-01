@@ -1,0 +1,62 @@
+# lib-unknown-compiletest
+
+> **Dynamic compile-and-run test runner for lib-unknown development.**
+
+[![Crates.io](https://img.shields.io/crates/v/lib-unknown-compiletest?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-compiletest)
+[![Docs.rs](https://img.shields.io/docsrs/lib-unknown-compiletest?logo=docs.rs)](https://docs.rs/lib-unknown-compiletest)
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
+[![License](https://img.shields.io/crates/l/lib-unknown-compiletest)](#开源协议-license)
+
+---
+
+`lib-unknown-compiletest` 是 [`lib-unknown`](https://crates.io/crates/lib-unknown) 的开发期动态编译测试运行器（在门面启用 `"compiletest"` feature 时经 `lib_unknown::compiletest` 导出）。
+
+它能够将 Rust 代码片段生成临时 Cargo 工程、按批或单任务编译运行并捕获 `stdout` / `stderr` / 退出码与编译运行耗时，支持任务级超时强杀进程树、编译缓存复用以及并发隔离锁。
+
+## 快速开始
+
+添加开发依赖：
+
+```toml
+[dev-dependencies]
+lib-unknown-compiletest = "0.6"
+```
+
+基本用法（标记为 `no_run` 以避免在 `cargo test --doc` 中递归拉起 `cargo` 子进程）：
+
+```rust ,no_run
+use lib_unknown_compiletest::{BatchRunner, Task};
+
+fn main() {
+    let task = Task::new("hello", r#"fn main() { println!("hi"); }"#);
+    let results = BatchRunner::new().run([task]);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1.ok);
+}
+```
+
+## 核心接口
+
+| 导出项 | 职责说明 |
+|:-------|:---------|
+| `Task` | 描述单个待测代码片段任务（名称、源码、特征集合与超时设置） |
+| `BatchRunner` | 批量任务执行器，支持共享或独立临时工程与并发运行 |
+| `Runner` | 底层单任务/持久工作区运行器与工程生成控制 |
+| `RunnerResult` | 包含 `stdout`、`stderr`、`exit_code`、`build_duration`、`run_duration`、`ok` 与 `system_err` 的执行结果 |
+| `run` / `run_batch` / `run_batch_use_cache` | 快捷单次运行、批量运行与缓存复用运行入口 |
+| `TestLock` | 防止同工作区多测试并发争抢临时工程目录的跨线程锁 |
+| `clear_project` | 按超时阈值清理 `target/dyn_tests` 下的历史临时工程目录 |
+
+## 平台与环境支持
+
+- **MSRV**：`1.92`（Edition 2024）。
+- **运行环境**：**仅支持 `std` 环境与开发期测试**，不可用于 `no_std` 运行时目标；需要本地宿主机已安装可用 `cargo` 工具链。
+- **进程树清理**：Unix 下通过 `kill(-pgid, 9)` 终止整个进程组，Windows 下调用 `taskkill /F /T /PID`。
+
+## 安全性边界
+
+- 本 crate 会向本地磁盘（`target/dyn_tests`）写入临时 Rust 工程并执行 `cargo build` / 运行生成的可执行文件，仅面向受信任的本地测试片段，不可用于直接编译运行不可信外部输入。
+
+## 开源协议 (License)
+
+本项目基于 [MPL-2.0](./LICENSE) 协议开源。

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! 动态编译并运行代码片段（仅开发期使用）：将代码片段生成临时 Cargo 工程并编译执行，支持超时、批量与缓存。
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::borrow::Cow;
@@ -1232,6 +1234,8 @@ fn kill_process_tree(child: &mut Child) {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         if let Ok(pgid) = i32::try_from(pid) {
+            // SAFETY: 子进程通过 `process_group(0)` 启动时 `pgid == pid`；向整个进程组
+            // 发送 `SIGKILL` (9) 以确保编译或运行的孙进程同步终止，仅传入合法正进程组负值。
             unsafe {
                 let _ = kill(-pgid, 9);
             }

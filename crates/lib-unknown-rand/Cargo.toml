@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "no_std entropy sources and PRNG families for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-rand"
+readme = "README.md"
 keywords = ["no-std", "rand", "prng", "entropy"]
 categories = ["no-std"]
 
@@ -19,10 +21,10 @@ lib-unknown-crypto = { workspace = true, optional = true }
 lib-unknown-seed = { workspace = true, optional = true }
 
 [dev-dependencies]
-lib-unknown-seed = { workspace = true }
+lib-unknown-seed = { path = "../lib-unknown-seed" }
 
 [features]
-default = []
+default = ["rand-default"]
 std = ["alloc"]
 alloc = []
 reproducible = ["lib-unknown-polymorphism?/reproducible"]
@@ -67,9 +69,11 @@ rand = [
     "rand-default",
     "rand-chacha",
     "rand-xoshiro",
-    "rand-cwg",
 ]
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

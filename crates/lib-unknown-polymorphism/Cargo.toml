@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Compile-time polymorphism and reproducible randomness proc-macros for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-polymorphism"
+readme = "README.md"
 keywords = ["proc-macro", "polymorphism", "obfuscation", "reproducible"]
 categories = ["development-tools::procedural-macro-helpers"]
 
@@ -26,3 +28,6 @@ reproducible = []
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

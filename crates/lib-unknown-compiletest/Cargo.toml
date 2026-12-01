@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Dynamic compile-and-run test runner for lib-unknown development."
+documentation = "https://docs.rs/lib-unknown-compiletest"
+readme = "README.md"
 keywords = ["testing", "compiletest", "cargo"]
 categories = ["development-tools::testing"]
 
@@ -16,3 +18,7 @@ lib-unknown-errors = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

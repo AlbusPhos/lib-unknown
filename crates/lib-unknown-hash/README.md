@@ -1,0 +1,74 @@
+# lib-unknown-hash
+
+> **Lightweight multi-lane hash and fixed-capacity hash map for lib-unknown.**
+
+[![Crates.io](https://img.shields.io/crates/v/lib-unknown-hash?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-hash)
+[![Docs.rs](https://img.shields.io/docsrs/lib-unknown-hash?logo=docs.rs)](https://docs.rs/lib-unknown-hash)
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
+[![License](https://img.shields.io/crates/l/lib-unknown-hash)](#开源协议-license)
+
+---
+
+`lib-unknown-hash` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供 32 字节分块多泳道乘法链哈希器 `LightHasher` 与无 `std` / 无 `alloc` 定容开放寻址哈希表 `SHashMap`（在门面启用 `"hash"` 系列 feature 时经 `lib_unknown::hash` 导出）。
+
+内部轮常数通过 `hide_array_lazy!` 在编译期混淆存储、首次使用时还原；在启用 `"seed"` 特性时，`SHashMap::new()` 会调用 `lib-unknown-seed` 动态采样运行时种子以缓解哈希碰撞攻击。
+
+## 快速开始
+
+添加依赖：
+
+```toml
+[dependencies]
+lib-unknown-hash = "0.6"
+```
+
+基本用法（默认启用 `"hash"`；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
+
+```rust
+#[cfg(feature = "hash-hashmap")]
+fn main() {
+    use lib_unknown_hash::{LightHasher, hashmap::SHashMap};
+
+    let h = LightHasher::hash(b"hello");
+    assert_ne!(h, 0);
+
+    let mut map: SHashMap<&str, u32, 16> = SHashMap::with_seed(42);
+    assert!(map.insert("answer", 42).is_ok());
+    assert_eq!(map.get(&"answer"), Some(&42));
+}
+
+#[cfg(not(feature = "hash-hashmap"))]
+fn main() {}
+```
+
+## 核心接口
+
+| 导出项 | Feature 要求 | 职责说明 |
+|:-------|:-------------|:---------|
+| `LightHasher` | `hash-core` | 实现 `core::hash::Hasher` 的 4 泳道 32 字节分块哈希器；提供 `new`、`hash`、`hash_with_seed` |
+| `LightBuildHasher` | `hash-core` | 实现 `core::hash::BuildHasher` 的种子构造器 |
+| `hashmap::SHashMap<K, V, N>` | `hash-hashmap` | 编译期校验容量 `N` 为非零 2 的幂的线性探测开放寻址表（支持 `insert`/`get`/`remove`） |
+
+## 特性标志 (Feature Flags)
+
+| Feature | 默认启用 | 说明 |
+|:--------|:--------:|:-----|
+| `hash` | ✅ | 聚合启用 `hash-core` 与 `hash-hashmap` |
+| `hash-core` | ✅ | 启用 `LightHasher` 与 `LightBuildHasher` |
+| `hash-hashmap` | ✅ | 启用 `SHashMap` 定容哈希表（蕴含 `hash-core`） |
+| `seed` | ❌ | 使 `SHashMap::new()` 使用 `lib-unknown-seed` 动态播种（蕴含 `hash-hashmap`） |
+| `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
+
+## 平台与环境支持
+
+- **MSRV**：`1.92`（Edition 2024）。
+- **`no_std`**：默认完全支持 `#![no_std]`，无 `alloc` 与 `libc` 依赖。
+
+## 安全性边界
+
+- `LightHasher` 为非密码学哈希，不得用于签名、MAC 或口令存储；
+- `SHashMap` 面向泛型 `K`/`V`，`Drop` 时不会对其做按位清零；存储敏感数据时请配合 `lib-unknown-types` 中的擦除式容器使用。
+
+## 开源协议 (License)
+
+本项目基于 [MPL-2.0](./LICENSE) 协议开源。

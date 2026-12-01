@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Compile-time constant hiding macros for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-hide"
+readme = "README.md"
 keywords = ["no-std", "obfuscation", "macros", "const"]
 categories = ["no-std"]
 
@@ -23,3 +25,6 @@ reproducible = ["lib-unknown-polymorphism/reproducible"]
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

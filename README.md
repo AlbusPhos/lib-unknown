@@ -22,6 +22,7 @@
 
 - [快速开始](#快速开始-quick-start)
 - [设计哲学](#设计哲学-design-philosophy)
+- [工作区架构](#工作区架构-workspace-architecture)
 - [API 预览](#api-预览-api-overview)
 - [适用场景](#适用场景-when-to-use)
 - [特性标志](#特性标志-feature-flags)
@@ -46,7 +47,7 @@ cargo add lib-unknown
 
 ```toml
 [dependencies]
-lib-unknown = "0.5"
+lib-unknown = "0.6"
 ```
 
 基本用法（默认特性已包含 `types`）：
@@ -81,6 +82,22 @@ fn main() {
     );
     assert_eq!(hidden[0], 0x1122_3344_5566_7788);
 }
+```
+
+#### 不透明谓词（需 `"opaque"` Feature）
+
+```rust
+#[cfg(feature = "opaque")]
+fn main() {
+    use lib_unknown::opaque::{opaque_true, verify_with};
+
+    let mut out = 0u32;
+    verify_with(opaque_true!(42), &mut out, |out| *out = 1, |out| *out = 2);
+    assert_eq!(out, 1);
+}
+
+#[cfg(not(feature = "opaque"))]
+fn main() {}
 ```
 
 #### ChaCha20（RFC 8439 兼容，需 `"crypto"` Feature）
@@ -186,6 +203,34 @@ fn main() {}
 
 ---
 
+## 工作区架构 (Workspace Architecture)
+
+本仓库采用 **门面 crate（`lib-unknown`）+ 13 个职责独立的子 crate** 组织；每个子 crate 均提供独立 `README.md` 描述自身接口、特性标志与安全边界，并通过 `#![doc = include_str!("../README.md")]` 绑定为 crate 级文档：
+
+| 子 Crate | 门面模块 / 默认启用 | 职责说明 |
+|:---------|:--------------------|:---------|
+| [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors) | `errors`（始终启用） | 统一 `Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏 |
+| [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | `polymorphism`（始终启用） | 编译期多态过程宏（`#[poly]` / `#[poly_attr]` / `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!`） |
+| [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | `hide`（始终启用） | 编译期常量隐藏宏（`const_random!` / `hide_array!` / `hide_array_lazy!`） |
+| [`lib-unknown-lazy`](https://docs.rs/lib-unknown-lazy) | `lazy`（✅） | 无 `std` 线程安全 `OnceLock` / `LazyLock`（支持失败重试与 panic 中毒） |
+| [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | `rand::seed`（✅） | 跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
+| [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | `rand`（✅） | `Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG |
+| [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | `sys`（✅） | 多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量与 Unix/Windows 动态符号解析 |
+| [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | `types`（✅） | `volatile` 擦除式定容字节 / UTF-8 / C 字符串容器与常量时间比较 `ct_eq` |
+| [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | `crypto`（✅） | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、S/P 盒、填充与浮点替身原语 |
+| [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | `hash`（✅） | 32 字节分块多泳道乘法链 `LightHasher` 与无 `std` 定容开放寻址 `SHashMap` |
+| [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | `encoding`（✅） | `hex` / `base64`（标准 & URL-safe）/ `hb2`（二值空白隐写）编解码 |
+| [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | `opaque`（❌） | 编译期随机不透明谓词（`fast` / `medium` / `heavy`）、`verify_with` 与 `cfg_if!` / `cfg_match!` |
+| [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | `compiletest`（❌，需 `std`） | 开发期动态生成临时 Cargo 工程并编译运行测试片段的运行器 |
+
+直接依赖子 crate 时，其默认 Feature 与门面默认集合不同：`types` 默认启用全部栈容器，
+`encoding` 默认启用 hex / base64，`hash` 默认启用哈希与定容表，`rand` 默认启用
+`rand-default`，`crypto` 默认启用 ChaCha20；`sys` 默认不启用平台功能。门面及工作区内部
+依赖关闭子 crate 默认 Feature，按门面所选功能显式启用。Cargo 会合并依赖图中同一 crate 的
+Feature，因此其他依赖仍可能额外启用功能。
+
+---
+
 ## API 预览 (API Overview)
 
 完整 API 文档请参阅 [docs.rs/lib-unknown](https://docs.rs/lib-unknown)。
@@ -200,7 +245,8 @@ fn main() {}
 | [`types`]       | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
 | [`hide`]        | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
 | [`lazy`]        | **惰性初始化**     | 手写 `OnceLock` / `LazyLock`，支持失败重试与 panic 中毒恢复                                |
-| [`utils`]       | **配置宏**         | `cfg_if!` / `cfg_match!` 的模块入口；宏同时从 crate 根导出                                 |
+| [`opaque`]      | **不透明谓词**     | 编译期随机恒真 / 恒假谓词、`verify` 校验分发与 `cfg_if!` / `cfg_match!` 宏                 |
+| [`polymorphism`]| **编译期多态**     | `#[poly]` 内联 / 冷热属性与 `poly_branch!` / `poly_select!` / `const_random!` 过程宏       |
 | [`hash`]        | **轻量哈希**       | 混淆轮函数强化的 `LightHasher` 与无 std 定容 `SHashMap`                                    |
 | [`encoding`]    | **编码**           | hex / base64 / HB2 编解码辅助                                                              |
 | [`errors`]      | **统一错误**       | `Error` / `ErrType` 与 `ensure!` / `bail!` / `err!` 宏                                     |
@@ -212,7 +258,8 @@ fn main() {}
 [`types`]: https://docs.rs/lib-unknown/latest/lib_unknown/types/index.html
 [`hide`]: https://docs.rs/lib-unknown/latest/lib_unknown/hide/index.html
 [`lazy`]: https://docs.rs/lib-unknown/latest/lib_unknown/lazy/index.html
-[`utils`]: https://docs.rs/lib-unknown/latest/lib_unknown/utils/index.html
+[`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
+[`polymorphism`]: https://docs.rs/lib-unknown/latest/lib_unknown/polymorphism/index.html
 [`hash`]: https://docs.rs/lib-unknown/latest/lib_unknown/hash/index.html
 [`encoding`]: https://docs.rs/lib-unknown/latest/lib_unknown/encoding/index.html
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
@@ -239,8 +286,8 @@ fn main() {}
 |:------------------|:--------:|:-----------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------|
 | `default`         |    ✅    | `rand`, `sys`, `types`, `crypto`, `hash`, `lazy`, `encoding`                                                     | 默认启用的标准特性集合                                                      |
 | `std`             |    ❌    | `alloc`, `lib-unknown-rand?/std`                                                                                 | 启用标准库；关闭 `no_std`                                                   |
-| `alloc`           |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 启用堆分配支持（`Box` / `Vec` 等）                                          |
-| `rand`            |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`, `rand-cwg`                                                        | 全部随机数能力                                                              |
+| `alloc`           |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件                            |
+| `rand`            |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`                                                                    | 全部随机数能力；`rand-cwg` 由 `rand-default` 启用                           |
 | `rand-default`    |    ✅    | `rand-seed`, `rand-core`, `rand-cwg`                                                                             | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG）                       |
 | `rand-seed`       |    ✅    | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/seed`                                                           | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
 | `rand-core`       |    ✅    | `rand-splitmix64`, `crypto-core`, `lib-unknown-rand/rand-core`                                                   | `RngCore` / `Rng` 等核心 trait 与全局便捷接口                               |
@@ -265,7 +312,8 @@ fn main() {}
 | `hash-core`       |    ✅    | `lazy`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
 | `hash-hashmap`    |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                      |
 | `lazy`            |    ✅    | `dep:lib-unknown-lazy`, `lib-unknown-hide/lazy`                                                                  | 手写 `OnceLock` / `LazyLock`                                                |
-| `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及各子 crate 的 `reproducible`                                                   | 可复现构建：过程宏随机种子与编译期决策全部固定                              |
+| `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                     |
+| `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                      |
 | `encoding`        |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                   |
 | `encoding-hex`    |    ✅    | —                                                                                                                | 十六进制编解码                                                              |
 | `encoding-hb2`    |    ✅    | `crypto-core`                                                                                                    | HB2 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写）                    |
@@ -285,7 +333,7 @@ cargo build --release --no-default-features \
 
 - **MSRV**：`1.92`。
 - **支持操作系统**：
-    - Linux / Android：`x86_64`、`x86`、`AArch64`、`RISC-V64`；
+    - Linux / Android：`x86_64`、`x86`、`AArch64`、`RISC-V64`、`LoongArch64`；
     - macOS：`x86_64`、`AArch64`；
     - Windows：`x86`、`x86_64`、`AArch64`（裸 syscall 与 DLL 解析）。
     - 验证级别：Linux `x86_64` 在 MSRV `1.92` 上执行 fmt / clippy（默认与全特性）/
@@ -321,6 +369,7 @@ cargo build --release --no-default-features \
 | `i686-unknown-linux-gnu`      | x86      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
 | `aarch64-unknown-linux-gnu`   | ARM64    | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
 | `riscv64gc-unknown-linux-gnu` | RISC-V64 | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `loongarch64-unknown-linux-gnu` | LoongArch64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性）                       |
 | `x86_64-linux-android`        | x86_64   | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
 | `aarch64-linux-android`       | ARM64    | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
 | `i686-linux-android`          | x86      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
@@ -374,9 +423,9 @@ cargo build --release --no-default-features \
 - **信任边界**：`types` 容器、`encoding` 解码器与哈希表将任意外部字节序列视为不可信输入，
   保证不因畸形长度、非法 UTF-8 或表外字符触发未定义行为；`sys` 裸系统调用假定调用方
   已校验参数与指针有效性。
-- **构建期混淆的边界**：过程宏多态、`poly_branch!` 与 `const_random!` 用于提升静态分析与
-  特征匹配成本，不构成密钥保护；默认逐构建差异化、不可复现，启用 `reproducible` 特性或
-  设置 `POLY_SEED` 可使编译期决策固定。
+- **构建期混淆的边界**：过程宏多态、`poly_branch!`、`const_random!` 与 `opaque` 不透明谓词
+  用于提升静态分析与特征匹配成本，不构成密钥保护；默认逐构建差异化、不可复现，启用
+  `reproducible` 特性或设置 `POLY_SEED` 可使编译期决策固定。
 - **不在防御范围内**：MSE / MSE2 明确不保证侧信道安全；不防御内核已被攻破、物理侧信道、
   调试器或内存取证等宿主级攻击。
 
@@ -386,14 +435,15 @@ cargo build --release --no-default-features \
 
 欢迎提交 Issue 报告问题或发起 Pull Request 贡献代码！
 
-- 提交新功能 PR 前，请先阅读本项目的[设计哲学](#设计哲学-design-philosophy)；
+- 提交新功能 PR 前，请先阅读本项目的[设计哲学](#设计哲学-design-philosophy)与完整开发规范 [CONTRIBUTING.md](CONTRIBUTING.md)；
   与核心定位冲突的功能特性可能不会被合入，建议先通过 Issue 讨论。
 - 提交 PR 前请确保在本地通过以下检查：
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo doc --workspace --no-deps --all-features
 ```
 
 - 改动涉及 `feature` 或 `pub` API 时，请同时更新 README 与 CHANGELOG。

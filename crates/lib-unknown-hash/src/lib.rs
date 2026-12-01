@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 轻量多泳道乘法链哈希与无 std 定容哈希表。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 #![cfg(feature = "hash-core")]
 
@@ -112,6 +113,7 @@ impl LightHasher {
         }
     }
 
+    /// 使用指定 `seed` 对单个可哈希值计算 64 位哈希摘要。
     #[poly(inline = 0.85)]
     pub fn hash_with_seed<T: core::hash::Hash + ?Sized>(val: &T, seed: u64) -> u64 {
         use core::hash::Hasher;
@@ -119,6 +121,8 @@ impl LightHasher {
         val.hash(&mut hasher);
         hasher.finish()
     }
+
+    /// 使用默认种子 `0` 对单个可哈希值计算 64 位哈希摘要。
     #[poly(inline = 0.85)]
     pub fn hash<T: core::hash::Hash + ?Sized>(val: &T) -> u64 {
         use core::hash::Hasher;
@@ -160,12 +164,15 @@ impl core::hash::Hasher for LightHasher {
     }
 }
 
+/// [`LightHasher`] 的 [`BuildHasher`](core::hash::BuildHasher) 工厂类型。
 #[derive(Clone, Copy, Default)]
 pub struct LightBuildHasher {
+    /// 构造 [`LightHasher`] 时使用的基础种子。
     pub seed: u64,
 }
 
 impl LightBuildHasher {
+    /// 以指定 `seed` 构造 [`LightBuildHasher`]。
     #[inline(always)]
     pub const fn new(seed: u64) -> Self {
         Self { seed }

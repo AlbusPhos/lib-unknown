@@ -1,0 +1,76 @@
+# lib-unknown-types
+
+> **Wiping stack/heap byte, str and CStr containers for lib-unknown.**
+
+[![Crates.io](https://img.shields.io/crates/v/lib-unknown-types?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-types)
+[![Docs.rs](https://img.shields.io/docsrs/lib-unknown-types?logo=docs.rs)](https://docs.rs/lib-unknown-types)
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
+[![License](https://img.shields.io/crates/l/lib-unknown-types)](#开源协议-license)
+
+---
+
+`lib-unknown-types` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供在销毁与搬运时自动执行 `volatile` 擦除的定容安全内存容器（在门面启用 `"types"` 系列 feature 时经 `lib_unknown::types` 导出）。
+
+包含栈上（`StackBuffer` / `StackBytes` / `StackStr` / `StackCStr`）与堆上（`HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr`，需 `"alloc"`）两套实现，提供常量时间比较（`ct_eq`）、宽位宽字节序视图与源缓冲自动清零的 `TryFrom` 转换。
+
+## 快速开始
+
+添加依赖：
+
+```toml
+[dependencies]
+lib-unknown-types = "0.6"
+```
+
+基本用法（默认启用 `"types"`；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
+
+```rust
+#[cfg(feature = "types-buffer")]
+fn main() {
+    use lib_unknown_types::buffer::StackBytes;
+
+    let mut secret = StackBytes::<32>::new();
+    secret.extend_from_slice(b"sensitive payload").unwrap();
+    assert!(secret.ct_eq(b"sensitive payload"));
+
+    secret.wipe_data();
+    assert!(secret.is_empty());
+}
+
+#[cfg(not(feature = "types-buffer"))]
+fn main() {}
+```
+
+## 核心模块与类型
+
+| 模块     | Feature 要求   | 核心导出                                                                                               | 职责说明                                                                                   |
+|:---------|:---------------|:-------------------------------------------------------------------------------------------------------|:-------------------------------------------------------------------------------------------|
+| `buffer` | `types-buffer` | `Buffer`、`StackBuffer`、`StackBytes`、`HeapBuffer`、`HeapBytes`、`volatile_zero`、`ZeroablePrimitive` | 多位宽（`u8`–`u128`）擦除式定容字节/整数容器与常量时间比较 `ct_eq`                         |
+| `str`    | `types-str`    | `Str`、`StackStr`、`HeapStr`                                                                           | 保证内部恒为合法 UTF-8 的擦除式定容字符串容器，解析失败时仍清零源缓冲                      |
+| `cstr`   | `types-cstr`   | `CStr`、`StackCStr`、`HeapCStr`                                                                        | 恒以 `\0` 结尾、容量 `N` 含 NUL 位、可直接传入系统调用的 C 字符串容器（允许非 UTF-8 字节） |
+
+## 特性标志 (Feature Flags)
+
+| Feature        | 默认启用 | 说明                                                                  |
+|:---------------|:--------:|:----------------------------------------------------------------------|
+| `alloc`        |    ❌    | 启用堆分配容器（`HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr`） |
+| `types`        |    ✅    | 聚合启用 `types-buffer`、`types-str` 与 `types-cstr`                  |
+| `types-buffer` |    ✅    | 启用 `buffer` 模块                                                    |
+| `types-str`    |    ✅    | 启用 `str` 模块（蕴含 `types-buffer`）                                |
+| `types-cstr`   |    ✅    | 启用 `cstr` 模块（蕴含 `types-buffer`）                               |
+| `reproducible` |    ❌    | 固定内部 `#[poly]` / `poly_branch!` 编译期随机决策                    |
+
+## 平台与环境支持
+
+- **MSRV**：`1.92`（Edition 2024）。
+- **`no_std`**：默认完全支持 `#![no_std]`；栈容器无需 `alloc` 与 `libc`。
+
+## 安全性边界
+
+- 所有容器在 `Drop`、`wipe_data`、`truncate`、`pop`、`push` 扩容及 `TryFrom` 跨容器搬运时，均通过 `volatile_zero` 对整块容量（含未使用尾部）执行防死存储消除清零；
+- `ZeroablePrimitive` 为封闭（Sealed）`unsafe trait`，外部 crate 不可实现；
+- 若通过移动语义或引用将明文拷贝至标准容器（如 `Vec`/`String`），外部副本不受本 crate 擦除生命周期管理。
+
+## 开源协议 (License)
+
+本项目基于 [MPL-2.0](./LICENSE) 协议开源。

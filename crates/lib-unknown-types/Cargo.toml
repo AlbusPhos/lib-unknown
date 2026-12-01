@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Wiping stack/heap byte, str and CStr containers for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-types"
+readme = "README.md"
 keywords = ["no-std", "security", "wipe", "buffer"]
 categories = ["no-std", "memory-management"]
 
@@ -16,7 +18,7 @@ lib-unknown-polymorphism = { workspace = true }
 lib-unknown-errors = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["types"]
 alloc = ["lib-unknown-errors?/alloc"]
 reproducible = ["lib-unknown-polymorphism/reproducible"]
 
@@ -32,3 +34,6 @@ types = [
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

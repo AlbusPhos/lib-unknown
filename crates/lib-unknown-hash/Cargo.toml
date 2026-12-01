@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Lightweight multi-lane hash and fixed-capacity hash map for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-hash"
+readme = "README.md"
 keywords = ["no-std", "hash", "hashmap"]
 categories = ["no-std", "data-structures"]
 
@@ -17,8 +19,11 @@ lib-unknown-hide = { workspace = true, optional = true }
 lib-unknown-seed = { workspace = true, optional = true }
 
 [features]
-default = []
-reproducible = ["lib-unknown-polymorphism?/reproducible"]
+default = ["hash"]
+reproducible = [
+    "lib-unknown-polymorphism?/reproducible",
+    "lib-unknown-hide?/reproducible",
+]
 
 hash-core = [
     "dep:lib-unknown-hide",
@@ -35,3 +40,6 @@ seed = ["hash-hashmap", "dep:lib-unknown-seed"]
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "ChaCha20, MSE obfuscation ciphers and cryptographic primitives for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-crypto"
+readme = "README.md"
 keywords = ["no-std", "crypto", "chacha20", "obfuscation"]
 categories = ["no-std", "cryptography"]
 
@@ -20,7 +22,7 @@ lib-unknown-hide = { workspace = true, optional = true }
 lib-unknown-rand = { path = "../lib-unknown-rand", default-features = false, features = ["rand-seed", "rand-core", "rand-cwg", "std"] }
 
 [features]
-default = []
+default = ["crypto-chacha20"]
 reproducible = ["lib-unknown-polymorphism?/reproducible"]
 
 crypto-core = [
@@ -42,3 +44,6 @@ crypto = [
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

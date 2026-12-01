@@ -1,12 +1,16 @@
-// src/utils/cfg.rs
+//! 基于函数指针表跳转的抗优化分支分发宏。
 
+/// 抗优化的运行时 `if / else` 分发宏。
+///
+/// 通过将真假分支闭包放入栈上跳转表并用 `black_box` / 汇编查表分发，
+/// 降低编译器将条件折叠或静态分支预测的概率。支持双分支与省略 `else` 的单分支形式。
 #[macro_export]
 macro_rules! cfg_if {
     ($cond:expr, $b1:block) => {
         $crate::cfg_if!($cond, $b1, { () })
     };
     ($cond:expr, $b1:block, $b2:block) => {{
-        let __idx = ($cond) as usize;
+        let __idx = core::hint::black_box(($cond) as usize);
 
         #[inline(always)]
         fn __infer_ret<R>() -> R {
@@ -33,6 +37,8 @@ macro_rules! cfg_if {
         #[inline(always)]
         fn __make_trampoline<F: FnOnce() -> R, R>(_: &Option<F>) -> unsafe fn(*mut ()) -> R {
             unsafe fn __trampoline<F: FnOnce() -> R, R>(env: *mut ()) -> R {
+                // SAFETY: `env` 由下方 `__env_table` 传入且指向同一作用域的 `Option<F>`；
+                // 分发索引仅选中唯一分支并恰好调用一次，故 `opt.take()` 必为 `Some`。
                 unsafe {
                     let opt = &mut *(env as *mut Option<F>);
                     (opt.take().unwrap_unchecked())()
@@ -49,6 +55,8 @@ macro_rules! cfg_if {
         ) -> R {
             let selected_fn: unsafe fn(*mut ()) -> R;
             let selected_env: *mut ();
+            // SAFETY: `$cond as usize` 仅取值 `0` 或 `1`，严格落在长度为 2 的
+            // `fn_table` / `env_table` 范围内；取出的函数指针与对应闭包环境指针一一匹配且仅调用一次。
             unsafe {
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
                 {
@@ -100,6 +108,10 @@ macro_rules! cfg_if {
     }};
 }
 
+/// 抗优化的运行时多路模式匹配分发宏。
+///
+/// 顺序无分支计算首个命中分支索引，再经函数指针表跳转到对应分支闭包；
+/// 支持花括号包裹风格与扁平参数风格。
 #[macro_export]
 macro_rules! cfg_match {
     // 语法支持 1：带花括号包裹的风格 cfg_match!(val, { 1 => { ... }, _ => { ... } })
@@ -121,6 +133,7 @@ macro_rules! cfg_match {
             }
             let mut __acc_idx: usize = 0;
             let mut __matched: usize = 0; // 0: 尚未匹配, 1: 已命中过前置分支
+            #[allow(unused_assignments)]
             let mut __cur_idx: usize = 0;
             $(
                 {
@@ -152,6 +165,8 @@ macro_rules! cfg_match {
         #[inline(always)]
         fn __make_entry<F: FnOnce() -> R, R>(branch: &mut Option<F>) -> __CfgEntry<R> {
             unsafe fn __trampoline<F: FnOnce() -> R, R>(env: *mut ()) -> R {
+                // SAFETY: `env` 指向与本表项配对的 `Option<F>`；`__dispatch` 仅调用
+                // 被选中表项一次，故 `opt.take()` 必为 `Some`。
                 unsafe {
                     let opt = &mut *(env as *mut Option<F>);
                     (opt.take().unwrap_unchecked())()
@@ -167,6 +182,8 @@ macro_rules! cfg_match {
         fn __dispatch<R>(idx: usize, table: &[__CfgEntry<R>]) -> R {
             let selected_fn: unsafe fn(*mut ()) -> R;
             let selected_env: *mut ();
+            // SAFETY: 若至少有一条分支匹配，则 `__idx` 严格落在 `0..table.len()` 内；
+            // 表项中 `f` 与 `e` 一一配对且只执行一次。
             unsafe {
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
                 {
@@ -336,6 +353,19 @@ mod tests {
             _ => 3,
         );
         assert_eq!(flat_res, 2);
+    }
+
+    #[test]
+    fn test_cfg_match_non_copy_value() {
+        struct NonCopyToken(u32);
+
+        let val: Result<NonCopyToken, NonCopyToken> = Ok(NonCopyToken(42));
+        let extracted = crate::cfg_match!(&val, {
+            Ok(tok) if tok.0 == 42 => 1,
+            Ok(_) => 2,
+            Err(_) => 3,
+        });
+        assert_eq!(extracted, 1);
     }
 
     #[test]

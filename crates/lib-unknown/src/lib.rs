@@ -5,9 +5,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![allow(clippy::needless_doctest_main)]
 
-/// 历史工具模块入口；`cfg` 子模块保留 `cfg_if!` / `cfg_match!` 的模块路径。
-pub mod utils;
-
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -15,11 +12,18 @@ pub use lib_unknown_errors as errors;
 pub use lib_unknown_errors::{bail, ensure, err};
 pub use lib_unknown_hide as hide;
 pub use lib_unknown_hide::{const_random, hide_array};
+pub use lib_unknown_polymorphism as polymorphism;
 
 #[cfg(feature = "lazy")]
 pub use lib_unknown_hide::hide_array_lazy;
 #[cfg(feature = "lazy")]
 pub use lib_unknown_lazy as lazy;
+
+#[cfg(feature = "opaque")]
+/// 编译期随机不透明谓词与校验分发。详见 [`opaque`]。
+pub use lib_unknown_opaque as opaque;
+#[cfg(feature = "opaque")]
+pub use lib_unknown_opaque::{cfg_if, cfg_match};
 
 #[cfg(any(
     feature = "rand",

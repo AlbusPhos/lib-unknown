@@ -1,32 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
-//! 统一错误定义与处理。
-//!
-//! 本模块提供全库共用的 [`Error`](crate::Error) / [`ErrType`](crate::ErrType) /
-//! [`Result`](crate::Result) / [`Context`](crate::Context) 以及
-//! `err!`、`bail!`、`ensure!` 宏。各子模块不再各自定义错误枚举，
-//! 而是复用这里的错误类型，以保证错误语义、`Display` 输出与模块溯源一致。
-//!
-//! # Examples
-//!
-//! ```rust
-//! use lib_unknown_errors::{Error, ErrType, Result, Context};
-//!
-//! fn check_len(len: usize, max: usize) -> Result<usize> {
-//!     if len > max {
-//!         return Err(Error::new(
-//!             module_path!(),
-//!             ErrType::CapacityExceeded { requested: len, max },
-//!         ));
-//!     }
-//!     Ok(len)
-//! }
-//!
-//! let err = check_len(8, 4).context("failed to validate packet").unwrap_err();
-//! assert_eq!(err.err_type(), ErrType::CapacityExceeded { requested: 8, max: 4 });
-//! assert_eq!(err.context(), Some("failed to validate packet"));
-//! ```
-
 // 显式目标保证 stable rustdoc 也能解析；nightly 的 redundant_explicit_links 会将其视为冗余。
 #![allow(rustdoc::redundant_explicit_links)]
 
@@ -614,9 +590,17 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 /// 为 [`Result`] 提供类似 `anyhow::Context` 的链式上下文附加能力。
 pub trait Context<T> {
     /// 为错误附加静态字符串上下文（零分配）。
+    ///
+    /// # Errors
+    ///
+    /// 当 `self` 为 `Err` 时，将原错误转换为 [`Error`] 并附加静态上下文后原样返回 `Err`。
     fn context(self, msg: &'static str) -> Result<T>;
 
     /// 为错误惰性附加动态上下文（仅在 `Err` 分支执行闭包，`Ok` 路径零开销）。
+    ///
+    /// # Errors
+    ///
+    /// 当 `self` 为 `Err` 时，执行 `f` 格式化动态上下文并附加到转换后的 [`Error`] 中返回 `Err`。
     fn with_context<C, F>(self, f: F) -> Result<T>
     where
         C: fmt::Display,

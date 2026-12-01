@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 无 `std` 惰性初始化容器：`OnceLock` 与 `LazyLock`。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 use lib_unknown_polymorphism::poly;

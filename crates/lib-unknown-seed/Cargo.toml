@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Runtime entropy sources for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-seed"
+readme = "README.md"
 keywords = ["no-std", "entropy", "seed", "random"]
 categories = ["no-std"]
 
@@ -22,3 +24,6 @@ wasi = { workspace = true }
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

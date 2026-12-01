@@ -38,19 +38,36 @@ jobs:
       - name: check (facade no_std + alloc feature set)
         run: >-
           cargo check -p lib-unknown --no-default-features --locked
-          --features alloc,rand,sys,types,crypto,hash,lazy,encoding
+          --features alloc,rand,sys,types,crypto,hash,lazy,opaque,encoding
       - name: clippy (workspace all-features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: test (workspace all-features, includes doctests)
         run: cargo test --workspace --all-features --locked
+      - name: test (workspace doctests, no default features)
+        run: cargo test --workspace --doc --no-default-features --locked
       - name: test (facade default features)
         run: cargo test -p lib-unknown --locked
       - name: test (facade, no default features)
         run: cargo test -p lib-unknown --no-default-features --locked
-      - name: doc (workspace, deny warnings)
+      - name: doc (workspace, deny warnings & broken links)
         run: cargo doc --workspace --no-deps --all-features --locked
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTDOCFLAGS: -D warnings -D rustdoc::broken_intra_doc_links
+
+  docsrs:
+    name: docs.rs Simulation (nightly doc_cfg)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: docsrs-nightly
+      - name: doc (workspace with --cfg docsrs)
+        run: cargo doc --workspace --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings -D rustdoc::broken_intra_doc_links
 
   features:
     name: Feature Combinations (cargo-hack)
@@ -67,6 +84,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cargo-hack
+      - name: Check feature dependency propagation
+        run: python3 scripts/check-feature-dependencies.py
+      - name: Check standalone default features
+        run: python3 scripts/check-default-crates.py
       - name: Clippy each feature individually
         run: cargo hack --workspace clippy --each-feature --locked -- -D warnings
       - name: Test each feature individually
@@ -188,13 +209,13 @@ jobs:
           for target in x86_64-unknown-none riscv32imac-unknown-none-elf; do
             echo "::group::Checking bare-metal $target"
             cargo check -p lib-unknown --locked --target "$target" \
-              --no-default-features --features alloc,rand,types,crypto,hash,lazy,encoding
+              --no-default-features --features alloc,rand,types,crypto,hash,lazy,opaque,encoding
             echo "::endgroup::"
           done
       - name: Check non-sys targets (ARMv7, PowerPC & WASM)
         run: |
           set -euo pipefail
-          NON_SYS_FEATURES="rand,types,crypto,hash,lazy,encoding"
+          NON_SYS_FEATURES="rand,types,crypto,hash,lazy,opaque,encoding"
           TARGETS=(
             armv7-linux-androideabi
             powerpc64le-unknown-linux-gnu

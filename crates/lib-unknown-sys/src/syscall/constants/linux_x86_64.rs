@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! x86_64 Linux / Android 的裸系统调用号。
+
+#![allow(missing_docs)] // 常量表：语义由系统 man 页统一说明
+
+pub const READ: usize = 0;
+pub const WRITE: usize = 1;
+pub const OPEN: usize = 2;
+pub const CLOSE: usize = 3;
+pub const LSEEK: usize = 8;
+pub const MMAP: usize = 9;
+pub const MPROTECT: usize = 10;
+pub const MUNMAP: usize = 11;
+pub const BRK: usize = 12;
+pub const RT_SIGACTION: usize = 13;
+pub const RT_SIGPROCMASK: usize = 14;
+pub const IOCTL: usize = 16;
+pub const DUP: usize = 32;
+pub const DUP2: usize = 33;
+pub const NANOSLEEP: usize = 35;
+pub const GETPID: usize = 39;
+pub const SOCKET: usize = 41;
+pub const CONNECT: usize = 42;
+pub const ACCEPT: usize = 43;
+pub const SENDTO: usize = 44;
+pub const RECVFROM: usize = 45;
+pub const BIND: usize = 49;
+pub const LISTEN: usize = 50;
+pub const SETSOCKOPT: usize = 54;
+pub const GETSOCKOPT: usize = 55;
+pub const CLONE: usize = 56;
+pub const FORK: usize = 57;
+pub const EXECVE: usize = 59;
+pub const EXIT: usize = 60;
+pub const WAIT4: usize = 61;
+pub const KILL: usize = 62;
+pub const FCNTL: usize = 72;
+pub const FSYNC: usize = 74;
+pub const GETCWD: usize = 79;
+pub const CHDIR: usize = 80;
+pub const MKDIR: usize = 83;
+pub const UNLINK: usize = 87;
+pub const GETUID: usize = 102;
+pub const GETPPID: usize = 110;
+pub const PRCTL: usize = 157;
+pub const GETTID: usize = 186;
+pub const GETDENTS64: usize = 217;
+pub const CLOCK_GETTIME: usize = 228;
+pub const EPOLL_WAIT: usize = 232;
+pub const EPOLL_CTL: usize = 233;
+pub const OPENAT: usize = 257;
+pub const MKDIRAT: usize = 258;
+pub const NEWFSTATAT: usize = 262;
+pub const UNLINKAT: usize = 263;
+pub const RENAMEAT: usize = 264;
+pub const READLINKAT: usize = 267;
+pub const EPOLL_CREATE1: usize = 291;
+pub const DUP3: usize = 292;
+pub const PIPE2: usize = 293;
+pub const STATX: usize = 332;
+pub const PTRACE: usize = 101;

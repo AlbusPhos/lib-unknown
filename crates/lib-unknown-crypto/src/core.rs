@@ -8,6 +8,7 @@ pub mod boxs;
 pub mod inv_mul;
 /// 乘法混合函数族（编译期多态实现选择）。
 pub mod mix;
+/// 基于模 `2^w` 二次置换与仿射可逆映射的第二代可逆混合函数族（`mix8_2`–`mix128_2` 及逆函数）。
 pub mod mix2;
 /// 常数时间填充与去填充（PKCS#7 / ISO 7816-4）。
 pub mod padding;

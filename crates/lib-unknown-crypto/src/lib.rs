@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 混淆密码原语：MSE 系列、RFC 8439 ChaCha20 与填充/置换基础件。
-
+#![doc = include_str!("../README.md")]
+#![allow(clippy::needless_doctest_main)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 #![cfg(feature = "crypto-core")]
 
