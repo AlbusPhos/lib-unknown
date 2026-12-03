@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! 内部共享的底层原语：非对齐读取、定长 C 字符串扫描与裸地址到函数指针的转换。
+
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
+
+use core::mem;
+
+/// 检查类型 `T` 是否与目标指针等宽。
+#[inline]
+pub(crate) const fn is_ptr_sized<T>() -> bool {
+    mem::size_of::<T>() == mem::size_of::<usize>()
+}
+
+/// 从任意地址非对齐读取 `T`。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 `size_of::<T>()` 字节的可读内存，且不得跨越未映射边界。
+#[inline]
+pub(crate) unsafe fn read_unaligned<T: Copy>(addr: usize) -> T {
+    // SAFETY: 由调用方保证地址可读且长度足够；`read_unaligned` 允许任意对齐。
+    unsafe { (addr as *const T).read_unaligned() }
+}
+
+/// 在 `max_len` 字节上限内扫描以 NUL 结尾的字节切片。
+///
+/// 若 `ptr` 为空或在 `max_len` 字节内未遇到 NUL 终止符，则返回 `None`，避免损坏的
+/// 字符串表导致越界扫描或截断误匹配。
+///
+/// # Safety
+///
+/// 当 `ptr` 非空时，从 `ptr` 开始直至首个 NUL 字节（或 `max_len` 字节）内的内存
+/// 必须可读。
+#[poly(inline = 0.3)]
+pub(crate) unsafe fn c_bytes<'a>(ptr: *const u8, max_len: usize) -> Option<&'a [u8]> {
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    while len < max_len {
+        // SAFETY: 调用方保证直至 NUL 或 `max_len` 字节内内存可读。
+        if unsafe { *ptr.add(len) } == 0 {
+            // SAFETY: 前 `len` 字节均已验证可读且不含 NUL。
+            return Some(unsafe { core::slice::from_raw_parts(ptr, len) });
+        }
+        len += 1;
+    }
+    None
+}
+
+/// 将动态解析得到的非零地址转换为 `T`。
+///
+/// 地址为 0 或 `T` 的大小与指针不一致时返回 `None`。
+///
+/// # Safety
+///
+/// `T` 必须与该符号的真实 ABI/签名一致；否则调用转换后的值会导致未定义行为。
+#[poly(inline = 0.3)]
+pub(crate) unsafe fn addr_to_symbol<T: Sized + Copy>(addr: usize) -> Option<T> {
+    if addr == 0 || !is_ptr_sized::<T>() {
+        return None;
+    }
+
+    // SAFETY: 上方已检查 `addr` 非零且 `T` 与 `usize` 等宽；`transmute_copy` 只复制
+    // 地址位模式，转换后的 ABI/签名正确性由调用方保证。
+    Some(unsafe { mem::transmute_copy(&addr) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{addr_to_symbol, c_bytes, read_unaligned};
+
+    #[test]
+    fn rejects_zero_and_size_mismatch() {
+        // SAFETY: 仅验证空地址与尺寸检查分支，不转换或调用符号。
+        unsafe {
+            assert!(addr_to_symbol::<usize>(0).is_none());
+        }
+
+        let value = 42usize;
+        let addr = &value as *const usize as usize;
+
+        // SAFETY: `usize` 与指针等宽，测试只比较地址位模式，不解引用或调用。
+        unsafe {
+            assert!(addr_to_symbol::<u8>(addr).is_none());
+            assert_eq!(addr_to_symbol::<usize>(addr), Some(addr));
+        }
+    }
+
+    #[test]
+    fn c_bytes_respects_max_len_and_nul() {
+        let buf = b"hello\0world";
+        // SAFETY: `buf` 在栈上有效且长度足够。
+        unsafe {
+            assert_eq!(c_bytes(buf.as_ptr(), 16), Some(&b"hello"[..]));
+            assert_eq!(c_bytes(buf.as_ptr(), 5), None);
+            assert_eq!(c_bytes(buf.as_ptr(), 6), Some(&b"hello"[..]));
+            assert_eq!(c_bytes(core::ptr::null(), 8), None);
+        }
+    }
+
+    #[test]
+    fn read_unaligned_works_on_odd_offset() {
+        let raw = [0u8, 0x78, 0x56, 0x34, 0x12];
+        let addr = raw.as_ptr() as usize + 1;
+        // SAFETY: `addr` 指向 `raw[1..5]`，恰好 4 字节可读。
+        let val: u32 = unsafe { read_unaligned(addr) };
+        assert_eq!(val, u32::from_ne_bytes([0x78, 0x56, 0x34, 0x12]));
+    }
+}

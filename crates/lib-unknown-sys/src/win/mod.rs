@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Windows 系统封装：经 `GetModuleHandleA` / `LoadLibraryA` / `GetProcAddress`
-//! 动态解析 DLL 导出（[`resolve`] / [`Library`]）。
+//! Windows 系统封装：基于 PEB + PE 导出表的零导入动态符号解析（[`resolve`]）。
+//!
+//! 不依赖任何 `unsafe extern "system"` 或 IAT 导入表；当前阶段仅在进程内**已加载**
+//! 模块中查找导出符号（支持已加载模块之间的导出转发），不触发新 DLL 的加载。
 //!
 //! 需要启用 `"sys-win"` 特性，仅 Windows 目标有效。`docs.rs` 在非 Windows 目标
 //! 构建文档时使用占位实现，仅用于呈现 API 文档。
@@ -14,56 +16,10 @@ mod resolve;
 mod resolve {
     use core::ffi::CStr;
 
-    /// 已加载的 DLL 模块句柄（非 Windows 目标占位类型）。
-    ///
-    /// 占位实现不会真正加载模块，[`Library::open`] 始终返回 `None`。
-    pub struct Library;
-
-    impl Library {
-        /// 占位实现：始终返回 `None`。
-        ///
-        /// # Safety
-        ///
-        /// 真实 Windows 实现中加载 DLL 会执行 `DllMain`，可能产生任意副作用。
-        ///
-        /// # Examples
-        ///
-        /// ```rust,no_run
-        /// use lib_unknown_sys::win::Library;
-        ///
-        /// let lib = unsafe { Library::open(c"kernel32.dll") };
-        /// let _ = lib;
-        /// ```
-        pub unsafe fn open(_name: impl AsRef<CStr>) -> Option<Self> {
-            None
-        }
-
-        /// 占位实现：始终返回 `None`。
-        ///
-        /// # Safety
-        ///
-        /// 真实 Windows 实现中 `T` 必须与该导出符号真实 ABI/签名一致。
-        ///
-        /// # Examples
-        ///
-        /// ```rust,no_run
-        /// use lib_unknown_sys::win::Library;
-        ///
-        /// let lib = unsafe { Library::open(c"kernel32.dll") }.unwrap();
-        /// let tick = unsafe {
-        ///     lib.symbol::<unsafe extern "system" fn() -> u32>(c"GetTickCount")
-        /// };
-        /// let _ = tick;
-        /// ```
-        pub unsafe fn symbol<T: Sized + Copy>(&self, _name: impl AsRef<CStr>) -> Option<T> {
-            None
-        }
-    }
-
     /// 占位实现：始终返回 `None`。
     ///
-    /// 真实 Windows 实现先尝试 `GetModuleHandleA`，失败后 `LoadLibraryA`，再经
-    /// `GetProcAddress` 解析符号。
+    /// 真实 Windows 实现遍历 PEB 已加载模块并直接解析 PE 导出表（无需指定模块名），
+    /// 并经内部 32 槽位无锁读 LRU 缓存加速重复查询。
     ///
     /// # Safety
     ///
@@ -75,15 +31,12 @@ mod resolve {
     /// use lib_unknown_sys::win::resolve;
     ///
     /// let f: Option<unsafe extern "system" fn() -> u32> =
-    ///     unsafe { resolve(c"kernel32.dll", c"GetTickCount") };
+    ///     unsafe { resolve(c"GetTickCount") };
     /// let _ = f;
     /// ```
-    pub unsafe fn resolve<T: Sized + Copy>(
-        _dll: impl AsRef<CStr>,
-        _name: impl AsRef<CStr>,
-    ) -> Option<T> {
+    pub unsafe fn resolve<T: Sized + Copy>(_name: impl AsRef<CStr>) -> Option<T> {
         None
     }
 }
 
-pub use resolve::{Library, resolve};
+pub use resolve::resolve;

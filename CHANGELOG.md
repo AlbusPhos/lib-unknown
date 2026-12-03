@@ -15,6 +15,20 @@
 
 ---
 
+## [0.6.2] - 2026-12-03
+
+### Added
+- `lib-unknown-sys` 新增全平台零导入自举符号解析（不依赖任何 `unsafe extern "C"`、链接器符号或导入表），并内置 Windows/Unix 共享的 32 槽位无锁读 LRU + `u32` 原子计数缓存：
+  - **Linux / Android**（`"sys-unix"`）：通过内置裸系统调用读取 `/proc/self/auxv`（`AT_PHDR` / `AT_PHENT` / `AT_PHNUM`）定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，直接解析已加载镜像的 `.dynsym` + GNU/SysV 哈希表，提供始终按系统库优先（Trusted）查找的 `unix::resolve`。
+  - **Windows**（`"sys-win"`）：通过内联汇编读取 TEB/PEB（`gs:[0x60]` / `fs:[0x30]` / `[x18 + 0x60]`）遍历 `PEB_LDR_DATA.InMemoryOrderModuleList`，直接解析已加载 DLL 的 PE 导出表（`IMAGE_EXPORT_DIRECTORY`，支持已加载模块之间的名称与 `#序号` 导出转发），提供 `win::resolve`。
+
+### Changed
+- **[BREAKING]** `lib-unknown-sys` 移除 `sys-syscall` feature：裸系统调用 `syscall0`–`syscall6` 与 `constants` / `flags` / `ptrace_req` 在受支持目标（Linux/Android `x86_64`/`x86`/`aarch64`/`riscv64`/`loongarch64`、macOS `x86_64`/`aarch64`、Windows `x86_64`/`x86`/`aarch64`）上始终可用；不受支持的目标上该模块整体不编译，不再触发 `compile_error!`。门面 `sys-syscall` 保留为兼容别名，等价于 `dep:lib-unknown-sys`。
+- **[BREAKING]** `lib-unknown-sys` 根路径及 `unix` / `win` 的符号解析 API 收敛为「仅查找进程内已加载模块，不做动态加载」：移除 `Library`，`resolve(name)` 不再需要传入库/DLL 名（直接在已加载模块中查找）。
+- **[BREAKING]** 为保证全库零 `unsafe extern "C"`，macOS 暂不导出 `resolve`（保留 `syscall` 与 `unix::syscall`），待后续版本实现 Mach-O 自举解析后再补齐。
+
+---
+
 ## [0.6.1] - 2026-12-01
 
 ### Added

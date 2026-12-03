@@ -5,8 +5,6 @@
 //! 本模块不依赖 `lib-unknown-errors`；需要 errno 映射的高层封装请使用
 //! `unix::syscall`。
 //!
-//! 需要启用 `"sys-syscall"` 特性。
-//!
 //! # Examples
 //!
 //! ```rust

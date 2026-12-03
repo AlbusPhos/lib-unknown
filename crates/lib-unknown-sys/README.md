@@ -1,6 +1,6 @@
 # lib-unknown-sys
 
-> **Raw syscalls and dynamic symbol resolution for lib-unknown.**
+> **Raw syscalls and zero-import dynamic symbol resolution for lib-unknown.**
 
 [![Crates.io](https://img.shields.io/crates/v/lib-unknown-sys?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-sys)
 [![Docs.rs](https://img.shields.io/docsrs/lib-unknown-sys?logo=docs.rs)](https://docs.rs/lib-unknown-sys)
@@ -9,9 +9,14 @@
 
 ---
 
-`lib-unknown-sys` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供零 `libc` 依赖的裸系统调用封装与跨平台动态符号解析接口（在门面启用 `"sys"` 系列 feature 时经 `lib_unknown::sys` 导出）。
+`lib-unknown-sys` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供零 `libc`、零 `unsafe extern "C"` / 零导入表的裸系统调用封装与进程内符号自举解析接口（在门面启用 `"sys"` 系列 feature 时经 `lib_unknown::sys` 导出）。
 
-提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`unix::syscall`），以及统一导出到 crate 根的 `Library` / `resolve` 动态符号解析（Unix `dlopen`/`dlsym`，Windows `GetModuleHandleA`/`LoadLibraryA`/`GetProcAddress`）。
+提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`unix::syscall`），以及统一导出到 crate 根的 `resolve` 零导入动态符号解析（内置 32 槽位无锁读 LRU 缓存）。
+
+- **Linux / Android**：通过内置裸系统调用读取 `/proc/self/auxv`（`AT_PHDR` / `AT_PHENT` / `AT_PHNUM`）定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，直接解析进程内已加载镜像的 `.dynsym` + GNU/SysV 哈希表，不依赖 `unsafe extern "C"`、链接器符号（如 `__ehdr_start`）、`dlopen`/`dlsym` 或 `libc`。
+- **Windows**：通过内联汇编读取 TEB/PEB（`gs:[0x60]` / `fs:[0x30]` / `[x18 + 0x60]`）遍历 `PEB_LDR_DATA.InMemoryOrderModuleList`，直接解析已加载 DLL 的 PE 导出表（`IMAGE_EXPORT_DIRECTORY`，支持已加载模块之间的名称与 `#序号` 导出转发），不依赖 `GetModuleHandleA` / `LoadLibraryA` / `GetProcAddress` 等 IAT 导入。
+- **macOS**：暂未实现 Mach-O 零导入自举解析，仅提供裸系统调用（`syscall` 与 `unix::syscall`），不导出 `resolve`（下一大版本考虑补齐）。
+- **当前阶段边界**：`resolve(name)` 仅在进程内**已加载**模块中查找导出符号（无需传入库名），不触发新共享库/DLL 的动态加载（动态加载与模块句柄计划在下一大版本提供）。
 
 ## 快速开始
 
@@ -22,10 +27,10 @@
 lib-unknown-sys = { version = "0.6", features = ["sys"] }
 ```
 
-基本用法（以 Linux 下调用 `sys_getpid` 为例，需启用 `"sys-unix"` 与 `"sys-syscall"`）：
+基本用法（以 Linux 下调用 `sys_getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：
 
 ```rust
-#[cfg(all(feature = "sys-unix", feature = "sys-syscall", target_os = "linux"))]
+#[cfg(all(feature = "sys-unix", target_os = "linux"))]
 fn main() {
     use lib_unknown_sys::unix::syscall::sys_getpid;
 
@@ -33,41 +38,73 @@ fn main() {
     assert!(pid > 0);
 }
 
-#[cfg(not(all(feature = "sys-unix", feature = "sys-syscall", target_os = "linux")))]
+#[cfg(not(all(feature = "sys-unix", target_os = "linux")))]
+fn main() {}
+```
+
+零导入自举符号解析（Linux / Android / Windows 通用根路径 `resolve`，无需指定模块名）：
+
+```rust
+#[cfg(all(feature = "sys-unix", any(target_os = "linux", target_os = "android")))]
+fn main() {
+    use core::ffi::c_void;
+    use lib_unknown_sys::resolve;
+
+    // SAFETY: 只比较地址，不调用解析出的指针（Linux/Android 上始终优先系统库）。
+    let getpid = unsafe { resolve::<*mut c_void>(c"getpid") };
+    let _ = getpid;
+}
+
+#[cfg(not(all(feature = "sys-unix", any(target_os = "linux", target_os = "android"))))]
 fn main() {}
 ```
 
 ## 核心模块与接口
 
-| 模块 / 导出项         | Feature / 平台要求      | 职责说明                                                                                                                                          |
-|:----------------------|:------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `syscall`             | `sys-syscall`           | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`                                                     |
-| `unix`                | `sys-unix`（Unix）      | `dlopen`/`dlsym` 动态解析（`Library` / `resolve`）；同时启用 `sys-syscall` 时提供 `unix::syscall` 高层封装（`fs`、`mm`、`net`、`proc`、`errors`） |
-| `win`                 | `sys-win`（Windows）    | `GetModuleHandleA`/`LoadLibraryA`/`GetProcAddress` 动态符号解析（非 Windows 目标在 `docs.rs` 下提供文档占位）                                     |
-| `Library` / `resolve` | `sys-unix` 或 `sys-win` | 根路径跨平台统一入口；符号与库名接受任何实现 `AsRef<core::ffi::CStr>` 的类型                                                                      |
+| 模块 / 导出项 | Feature / 平台要求                                 | 职责说明                                                                                                                |
+|:--------------|:---------------------------------------------------|:------------------------------------------------------------------------------------------------------------------------|
+| `syscall`     | 受支持目标始终可用                                 | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`                           |
+| `unix`        | `sys-unix`（Unix）                                 | Linux/Android 提供零导入 ELF 解析（`resolve`，始终系统库优先）；受支持目标提供 `unix::syscall`（macOS 暂不提供自举）  |
+| `win`         | `sys-win`（Windows）                               | 基于 PEB + PE 导出表的零导入解析（`resolve`；非 Windows 目标在 `docs.rs` 下提供文档占位）                               |
+| `resolve`     | `sys-unix`（Linux/Android）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型                 |
 
 ## 特性标志 (Feature Flags)
 
-| Feature        | 默认启用 | 说明                                                                  |
-|:---------------|:--------:|:----------------------------------------------------------------------|
-| `sys`          |    ❌    | 聚合启用 `sys-syscall`、`sys-unix` 与 `sys-win`                       |
-| `sys-syscall`  |    ❌    | 启用裸系统调用 `syscall0`–`syscall6` 与调用号/标志常量                |
-| `sys-unix`     |    ❌    | 启用 Unix 动态符号解析（与 `sys-syscall` 联用时启用 `unix::syscall`） |
-| `sys-win`      |    ❌    | 启用 Windows DLL 动态符号解析                                         |
-| `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                                     |
+| Feature        | 默认启用 | 说明                                                        |
+|:---------------|:--------:|:------------------------------------------------------------|
+| `sys`          |    ❌    | 聚合启用 `sys-unix` 与 `sys-win`                            |
+| `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android 零导入符号解析       |
+| `sys-win`      |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                         |
+| `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                           |
+
+> 裸系统调用 `syscall` 模块不再受任何 feature 门控：在受支持目标上始终可用。
 
 ## 平台与环境支持
 
 - **MSRV**：`1.92`（Edition 2024）。
-- **`no_std`**：默认完全支持 `#![no_std]`，不链接 `libc`（注：`unix` 与 `win` 的动态解析在运行时向当前进程已挂载的系统加载器符号解析）。
-- **支持 `sys-syscall` 目标**：
+- **`no_std`**：默认完全支持 `#![no_std]`，不链接 `libc` 或任何导入表。
+- **`syscall` 支持目标**（该模块在这些目标上无条件可用；其他目标不提供该模块）：
   - Linux / Android：`x86_64`、`x86`、`aarch64`、`riscv64`、`loongarch64`
   - macOS：`x86_64`、`aarch64`
   - Windows：`x86_64`、`x86`、`aarch64`（NT SSN 随系统版本变化，不提供静态常量表）
 
+## 零导入自举的实现与约束
+
+- **Linux / Android（启用 `"sys-unix"`）**：
+  - 通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，不依赖 `__ehdr_start`、`dl_iterate_phdr` 或 `libc`。
+  - `resolve` 始终按系统库优先（Trusted）顺序查找（先 `libc`/`ld.so`/`linker`，未命中再查其余镜像），以规避 `LD_PRELOAD` 顶替。
+  - 符号匹配遵循与 `dlsym` 一致的规则：跳过 `SHN_UNDEF`、非 `GLOBAL`/`WEAK`/`GNU_UNIQUE` 绑定、`HIDDEN`/`INTERNAL` 可见性、TLS 符号，以及 `.gnu.version` 中带隐藏位的非默认版本；`STT_GNU_IFUNC` 会调用其解析器取得最终实现地址。
+  - 仅查找已加载模块，不触发 `dlopen`。
+- **Windows（启用 `"sys-win"`）**：
+  - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
+  - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
+- **macOS**：暂未实现 Mach-O 自举解析（下一大版本考虑补齐），当前仅保留 `syscall` 与 `unix::syscall`。
+
 ## 安全性边界
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
+- 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；
+- Linux/Android 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 
 ## 开源协议 (License)
 

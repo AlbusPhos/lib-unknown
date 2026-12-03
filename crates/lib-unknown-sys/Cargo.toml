@@ -14,22 +14,20 @@ keywords = ["no-std", "syscall", "unix", "windows"]
 categories = ["no-std", "os"]
 
 [dependencies]
-lib-unknown-polymorphism = { workspace = true, optional = true }
+lib-unknown-polymorphism = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 lib-unknown-errors = { workspace = true, optional = true }
 
 [features]
 default = []
-reproducible = ["lib-unknown-polymorphism?/reproducible"]
+reproducible = ["lib-unknown-polymorphism/reproducible"]
 
-sys-syscall = ["dep:lib-unknown-polymorphism"]
-sys-win = ["dep:lib-unknown-polymorphism"]
-sys-unix = ["dep:lib-unknown-errors", "dep:lib-unknown-polymorphism"]
+sys-win = []
+sys-unix = ["dep:lib-unknown-errors"]
 sys = [
     "sys-win",
     "sys-unix",
-    "sys-syscall",
 ]
 
 [package.metadata.docs.rs]

@@ -14,7 +14,7 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -39,7 +39,7 @@ pub fn sys_socket(domain: usize, ty: usize, protocol: usize) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -70,7 +70,7 @@ pub fn sys_bind(fd: usize, addr: &[u8]) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -95,7 +95,7 @@ pub fn sys_listen(fd: usize, backlog: usize) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -129,7 +129,7 @@ pub fn sys_accept(fd: usize, addr_buf: &mut [u8]) -> SysResult<(usize, usize)> {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///

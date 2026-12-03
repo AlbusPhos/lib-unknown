@@ -15,7 +15,7 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -46,7 +46,7 @@ pub fn sys_read(fd: usize, buf: &mut [u8]) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -78,7 +78,7 @@ pub fn sys_write(fd: usize, buf: &[u8]) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -132,7 +132,7 @@ pub fn sys_open(path: &CStr, flags: usize, mode: usize) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -164,7 +164,7 @@ pub fn sys_openat(dirfd: isize, path: &CStr, flags: usize, mode: usize) -> SysRe
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -189,7 +189,7 @@ pub fn sys_close(fd: usize) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///

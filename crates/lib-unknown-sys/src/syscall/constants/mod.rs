@@ -5,8 +5,6 @@
 //! Windows NT 的 `Nt*`/`Zw*` 系统调用号（SSN）随系统 Build 变化，不属于 ABI
 //! 稳定常量，因此本模块不提供 Windows 调用号。
 //!
-//! 需要启用 `"sys-syscall"` 特性。
-//!
 //! # Examples
 //!
 //! ```rust

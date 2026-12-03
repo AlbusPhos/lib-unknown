@@ -136,7 +136,7 @@ fn main() {
 fn main() {}
 ```
 
-#### 裸系统调用（以 Linux 为例，需 `"sys"` + `"sys-unix"`）
+#### 裸系统调用（以 Linux 为例，`"sys"` + `"sys-unix"` 提供带 errno 映射的高层封装；裸 `syscall0`–`syscall6` 在受支持目标上无需额外 feature）
 
 ```rust
 #[cfg(all(feature = "sys", feature = "sys-unix", target_os = "linux"))]
@@ -207,21 +207,21 @@ fn main() {}
 
 本仓库采用 **门面 crate（`lib-unknown`）+ 13 个职责独立的子 crate** 组织；每个子 crate 均提供独立 `README.md` 描述自身接口、特性标志与安全边界，并通过 `#![doc = include_str!("../README.md")]` 绑定为 crate 级文档：
 
-| 子 Crate | 门面模块 / 默认启用 | 职责说明 |
-|:---------|:--------------------|:---------|
-| [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors) | `errors`（始终启用） | 统一 `Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏 |
-| [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | `polymorphism`（始终启用） | 编译期多态过程宏（`#[poly]` / `#[poly_attr]` / `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!`） |
-| [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | `hide`（始终启用） | 编译期常量隐藏宏（`const_random!` / `hide_array!` / `hide_array_lazy!`） |
-| [`lib-unknown-lazy`](https://docs.rs/lib-unknown-lazy) | `lazy`（✅） | 无 `std` 线程安全 `OnceLock` / `LazyLock`（支持失败重试与 panic 中毒） |
-| [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | `rand::seed`（✅） | 跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
-| [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | `rand`（✅） | `Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG |
-| [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | `sys`（✅） | 多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量与 Unix/Windows 动态符号解析 |
-| [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | `types`（✅） | `volatile` 擦除式定容字节 / UTF-8 / C 字符串容器与常量时间比较 `ct_eq` |
-| [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | `crypto`（✅） | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、S/P 盒、填充与浮点替身原语 |
-| [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | `hash`（✅） | 32 字节分块多泳道乘法链 `LightHasher` 与无 `std` 定容开放寻址 `SHashMap` |
-| [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | `encoding`（✅） | `hex` / `base64`（标准 & URL-safe）/ `hb2`（二值空白隐写）编解码 |
-| [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | `opaque`（❌） | 编译期随机不透明谓词（`fast` / `medium` / `heavy`）、`verify_with` 与 `cfg_if!` / `cfg_match!` |
-| [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | `compiletest`（❌，需 `std`） | 开发期动态生成临时 Cargo 工程并编译运行测试片段的运行器 |
+| 子 Crate                                                               | 门面模块 / 默认启用           | 职责说明                                                                                                               |
+|:-----------------------------------------------------------------------|:------------------------------|:-----------------------------------------------------------------------------------------------------------------------|
+| [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors)             | `errors`（始终启用）          | 统一 `Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏                                     |
+| [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | `polymorphism`（始终启用）    | 编译期多态过程宏（`#[poly]` / `#[poly_attr]` / `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!`） |
+| [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide)                 | `hide`（始终启用）            | 编译期常量隐藏宏（`const_random!` / `hide_array!` / `hide_array_lazy!`）                                               |
+| [`lib-unknown-lazy`](https://docs.rs/lib-unknown-lazy)                 | `lazy`（✅）                  | 无 `std` 线程安全 `OnceLock` / `LazyLock`（支持失败重试与 panic 中毒）                                                 |
+| [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed)                 | `rand::seed`（✅）            | 跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`）                               |
+| [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand)                 | `rand`（✅）                  | `Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG                                   |
+| [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys)                   | `sys`（✅）                   | 多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量与 Unix/Windows 动态符号解析                            |
+| [`lib-unknown-types`](https://docs.rs/lib-unknown-types)               | `types`（✅）                 | `volatile` 擦除式定容字节 / UTF-8 / C 字符串容器与常量时间比较 `ct_eq`                                                 |
+| [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto)             | `crypto`（✅）                | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、S/P 盒、填充与浮点替身原语                                                     |
+| [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash)                 | `hash`（✅）                  | 32 字节分块多泳道乘法链 `LightHasher` 与无 `std` 定容开放寻址 `SHashMap`                                               |
+| [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding)         | `encoding`（✅）              | `hex` / `base64`（标准 & URL-safe）/ `hb2`（二值空白隐写）编解码                                                       |
+| [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque)             | `opaque`（❌）                | 编译期随机不透明谓词（`fast` / `medium` / `heavy`）、`verify_with` 与 `cfg_if!` / `cfg_match!`                         |
+| [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest)   | `compiletest`（❌，需 `std`） | 开发期动态生成临时 Cargo 工程并编译运行测试片段的运行器                                                                |
 
 直接依赖子 crate 时，其默认 Feature 与门面默认集合不同：`types` 默认启用全部栈容器，
 `encoding` 默认启用 hex / base64，`hash` 默认启用哈希与定容表，`rand` 默认启用
@@ -237,20 +237,20 @@ Feature，因此其他依赖仍可能额外启用功能。
 
 ### 核心组件速查
 
-| 核心入口 / 类型 | 角色定位           | 职责说明                                                                                   |
-|:----------------|:-------------------|:-------------------------------------------------------------------------------------------|
-| [`rand`]        | **随机源**         | 多源熵混合与 SplitMix64 / Xoshiro / CWG / ChaCha 四族 PRNG；`std` 下默认每线程 CWG128 取数 |
-| [`sys`]         | **系统接口**       | 裸系统调用（多架构内联汇编）与 `dlopen` / `dlsym`、Windows DLL 动态符号解析                |
-| [`crypto`]      | **密码与混淆**     | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、常数时间 PKCS#7 / ISO-7816 填充                    |
-| [`types`]       | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
-| [`hide`]        | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
-| [`lazy`]        | **惰性初始化**     | 手写 `OnceLock` / `LazyLock`，支持失败重试与 panic 中毒恢复                                |
-| [`opaque`]      | **不透明谓词**     | 编译期随机恒真 / 恒假谓词、`verify` 校验分发与 `cfg_if!` / `cfg_match!` 宏                 |
-| [`polymorphism`]| **编译期多态**     | `#[poly]` 内联 / 冷热属性与 `poly_branch!` / `poly_select!` / `const_random!` 过程宏       |
-| [`hash`]        | **轻量哈希**       | 混淆轮函数强化的 `LightHasher` 与无 std 定容 `SHashMap`                                    |
-| [`encoding`]    | **编码**           | hex / base64 / HB2 编解码辅助                                                              |
-| [`errors`]      | **统一错误**       | `Error` / `ErrType` 与 `ensure!` / `bail!` / `err!` 宏                                     |
-| [`compiletest`] | **开发期编译测试** | 将代码片段生成临时 Cargo 工程并编译执行，支持超时与缓存                                    |
+| 核心入口 / 类型  | 角色定位           | 职责说明                                                                                   |
+|:-----------------|:-------------------|:-------------------------------------------------------------------------------------------|
+| [`rand`]         | **随机源**         | 多源熵混合与 SplitMix64 / Xoshiro / CWG / ChaCha 四族 PRNG；`std` 下默认每线程 CWG128 取数 |
+| [`sys`]          | **系统接口**       | 裸系统调用（多架构内联汇编）、零导入 ELF 符号解析与 Windows DLL 动态符号解析               |
+| [`crypto`]       | **密码与混淆**     | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、常数时间 PKCS#7 / ISO-7816 填充                    |
+| [`types`]        | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
+| [`hide`]         | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
+| [`lazy`]         | **惰性初始化**     | 手写 `OnceLock` / `LazyLock`，支持失败重试与 panic 中毒恢复                                |
+| [`opaque`]       | **不透明谓词**     | 编译期随机恒真 / 恒假谓词、`verify` 校验分发与 `cfg_if!` / `cfg_match!` 宏                 |
+| [`polymorphism`] | **编译期多态**     | `#[poly]` 内联 / 冷热属性与 `poly_branch!` / `poly_select!` / `const_random!` 过程宏       |
+| [`hash`]         | **轻量哈希**       | 混淆轮函数强化的 `LightHasher` 与无 std 定容 `SHashMap`                                    |
+| [`encoding`]     | **编码**           | hex / base64 / HB2 编解码辅助                                                              |
+| [`errors`]       | **统一错误**       | `Error` / `ErrType` 与 `ensure!` / `bail!` / `err!` 宏                                     |
+| [`compiletest`]  | **开发期编译测试** | 将代码片段生成临时 Cargo 工程并编译执行，支持超时与缓存                                    |
 
 [`rand`]: https://docs.rs/lib-unknown/latest/lib_unknown/rand/index.html
 [`sys`]: https://docs.rs/lib-unknown/latest/lib_unknown/sys/index.html
@@ -295,10 +295,10 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `rand-cwg`        |    ✅    | `crypto-core`                                                                                                    | CWG 64 / 128 位生成器                                                       |
 | `rand-chacha`     |    ✅    | `crypto-core`                                                                                                    | ChaCha 8 / 12 / 14 / 20 轮生成器                                            |
 | `rand-xoshiro`    |    ✅    | `crypto-core`                                                                                                    | xoshiro256 / xoroshiro128 四种变体                                          |
-| `sys`             |    ✅    | `sys-win`, `sys-unix`, `sys-syscall`                                                                             | 全部系统接口                                                                |
-| `sys-syscall`     |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-syscall`                                                             | 裸 `syscall0`–`syscall6`；Unix 高层常量需同时启用 `sys-unix`                |
+| `sys`             |    ✅    | `sys-win`, `sys-unix`                                                                                            | 全部系统接口                                                                |
+| `sys-syscall`     |    ✅    | `dep:lib-unknown-sys`                                                                                            | 兼容别名：裸 `syscall0`–`syscall6` 已随 crate 始终可用                      |
 | `sys-win`         |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win`                                                                 | Windows DLL 动态符号解析（仅 Windows 目标编译）                             |
-| `sys-unix`        |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix `dlopen` / `dlsym` 解析；调用号需同时启用 `sys-syscall`                |
+| `sys-unix`        |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix 动态解析（Linux/Android 零导入 ELF 查找）与高层封装                    |
 | `types`           |    ✅    | `types-str`, `types-buffer`, `types-cstr`                                                                        | 全部擦除式安全容器                                                          |
 | `types-buffer`    |    ✅    | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer`                                                        | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等）                      |
 | `types-str`       |    ✅    | `types-buffer`                                                                                                   | UTF-8 安全字符串容器                                                        |
@@ -312,7 +312,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `hash-core`       |    ✅    | `lazy`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
 | `hash-hashmap`    |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                      |
 | `lazy`            |    ✅    | `dep:lib-unknown-lazy`, `lib-unknown-hide/lazy`                                                                  | 手写 `OnceLock` / `LazyLock`                                                |
-| `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                     |
+| `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                    |
 | `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                      |
 | `encoding`        |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                   |
 | `encoding-hex`    |    ✅    | —                                                                                                                | 十六进制编解码                                                              |
@@ -362,29 +362,29 @@ cargo build --release --no-default-features \
 
 <br>
 
-| 目标三元组 (Target Triple)    | 架构     | 等级 (Tier) | CI 验证  | 备注                                                            |
-|:------------------------------|:---------|:-----------:|:--------:|:----------------------------------------------------------------|
-| `x86_64-unknown-linux-gnu`    | x86_64   | **Tier 1**  | ✅ 测试  | fmt / clippy / no_std / test / doctest / doc（MSRV 1.92）       |
-| `x86_64-unknown-linux-musl`   | x86_64   | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `i686-unknown-linux-gnu`      | x86      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `aarch64-unknown-linux-gnu`   | ARM64    | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `riscv64gc-unknown-linux-gnu` | RISC-V64 | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `loongarch64-unknown-linux-gnu` | LoongArch64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性）                       |
-| `x86_64-linux-android`        | x86_64   | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `aarch64-linux-android`       | ARM64    | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `i686-linux-android`          | x86      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `armv7-linux-androideabi`     | ARM      | **Tier 3**  | ✅ check | `sys` 不支持该架构；CI / 发布流程以非 `sys` 特性集合 check      |
-| `x86_64-pc-windows-gnu`       | x86_64   | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `x86_64-pc-windows-gnullvm`   | x86_64   | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
-| `x86_64-pc-windows-msvc`      | x86_64   | **Tier 1**  | ✅ 测试  | 原生 Windows x86_64：test / doctest / doc                       |
-| `i686-pc-windows-msvc`        | x86      | **Tier 1**  | ✅ 测试  | 原生 Windows 32 位（i686）：test / doctest / doc                |
-| `aarch64-pc-windows-msvc`     | ARM64    | **Tier 2**  | ✅ check | CI / 发布流程 `cargo check`（x64 runner 无法运行 arm64 二进制） |
-| `x86_64-apple-darwin`         | x86_64   | **Tier 1**  | ✅ 测试  | 原生 macOS x86_64：test / doctest / doc                         |
-| `aarch64-apple-darwin`        | ARM64    | **Tier 1**  | ✅ 测试  | 原生 macOS arm64：test / doctest / doc                          |
-| `x86_64-unknown-none`         | x86_64   | **Tier 3**  | ✅ check | 非 `sys` + `alloc` 特性集合交叉 check                           |
-| `wasm32-unknown-unknown`      | Wasm     | **Tier 2**  | ✅ check | CI / 发布流程以非 `sys` 特性集合 check                          |
-| `wasm32-wasip1`               | Wasm     | **Tier 2**  | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时     |
-| `wasm32-wasip2`               | Wasm     | **Tier 3**  | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时     |
+| 目标三元组 (Target Triple)      | 架构        | 等级 (Tier) | CI 验证  | 备注                                                            |
+|:--------------------------------|:------------|:-----------:|:--------:|:----------------------------------------------------------------|
+| `x86_64-unknown-linux-gnu`      | x86_64      | **Tier 1**  | ✅ 测试  | fmt / clippy / no_std / test / doctest / doc（MSRV 1.92）       |
+| `x86_64-unknown-linux-musl`     | x86_64      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `i686-unknown-linux-gnu`        | x86         | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `aarch64-unknown-linux-gnu`     | ARM64       | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `riscv64gc-unknown-linux-gnu`   | RISC-V64    | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `loongarch64-unknown-linux-gnu` | LoongArch64 | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `x86_64-linux-android`          | x86_64      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `aarch64-linux-android`         | ARM64       | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `i686-linux-android`            | x86         | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `armv7-linux-androideabi`       | ARM         | **Tier 3**  | ✅ check | `sys` 不支持该架构；CI / 发布流程以非 `sys` 特性集合 check      |
+| `x86_64-pc-windows-gnu`         | x86_64      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `x86_64-pc-windows-gnullvm`     | x86_64      | **Tier 2**  | ✅ check | CI / 发布流程交叉 check（默认与全特性）                         |
+| `x86_64-pc-windows-msvc`        | x86_64      | **Tier 1**  | ✅ 测试  | 原生 Windows x86_64：test / doctest / doc                       |
+| `i686-pc-windows-msvc`          | x86         | **Tier 1**  | ✅ 测试  | 原生 Windows 32 位（i686）：test / doctest / doc                |
+| `aarch64-pc-windows-msvc`       | ARM64       | **Tier 2**  | ✅ check | CI / 发布流程 `cargo check`（x64 runner 无法运行 arm64 二进制） |
+| `x86_64-apple-darwin`           | x86_64      | **Tier 1**  | ✅ 测试  | 原生 macOS x86_64：test / doctest / doc                         |
+| `aarch64-apple-darwin`          | ARM64       | **Tier 1**  | ✅ 测试  | 原生 macOS arm64：test / doctest / doc                          |
+| `x86_64-unknown-none`           | x86_64      | **Tier 3**  | ✅ check | 非 `sys` + `alloc` 特性集合交叉 check                           |
+| `wasm32-unknown-unknown`        | Wasm        | **Tier 2**  | ✅ check | CI / 发布流程以非 `sys` 特性集合 check                          |
+| `wasm32-wasip1`                 | Wasm        | **Tier 2**  | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时     |
+| `wasm32-wasip2`                 | Wasm        | **Tier 3**  | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时     |
 
 **CI 验证说明**：
 

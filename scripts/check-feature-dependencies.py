@@ -94,7 +94,7 @@ check("rand core with reproducible", "lib-unknown-rand", ["rand-core", "reproduc
 for feature, package in [
     ("lazy", "lib-unknown-lazy"), ("crypto-core", "lib-unknown-crypto"),
     ("rand-core", "lib-unknown-rand"), ("types-buffer", "lib-unknown-types"),
-    ("sys-syscall", "lib-unknown-sys"), ("hash-core", "lib-unknown-hash"),
+    ("sys-unix", "lib-unknown-sys"), ("hash-core", "lib-unknown-hash"),
     ("encoding-hex", "lib-unknown-encoding"), ("opaque", "lib-unknown-opaque"),
 ]:
     check(f"{feature} forwards reproducible", facade, [feature, "reproducible"],

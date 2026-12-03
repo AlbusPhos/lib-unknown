@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! 通过内联汇编读取 PEB 与 `PEB_LDR_DATA`，枚举进程已加载的 DLL 模块。
+
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
+
+use crate::utils::read_unaligned;
+use core::arch::asm;
+
+/// 遍历进程已加载模块所需的最小信息。
+pub(crate) struct LdrEntry {
+    /// 模块基址（`DllBase`）。
+    pub(crate) base: usize,
+    /// `BaseDllName.Buffer`（UTF-16LE 切片长度由 `name_len` 给出，单位为 `u16`）。
+    pub(crate) name_ptr: *const u16,
+    /// `BaseDllName.Length / 2`（UTF-16 码元数量）。
+    pub(crate) name_len: usize,
+}
+
+impl LdrEntry {
+    /// 将 `BaseDllName`（UTF-16）与 ASCII 模块名做大小写不敏感比较。
+    ///
+    /// 支持完整文件名（如 `kernel32.dll`）与省略 `.dll` 后缀的简称（如 `kernel32`），
+    /// 零堆分配且不占用栈缓冲区。
+    #[poly(inline = 0.3)]
+    pub(crate) fn matches_ascii(&self, want: &[u8]) -> bool {
+        if self.name_ptr.is_null() || want.is_empty() {
+            return false;
+        }
+        let eq_ignore_case = |start: usize, expected: &[u8]| -> bool {
+            let base = self.name_ptr as usize;
+            for (i, &b) in expected.iter().enumerate() {
+                // SAFETY: 调用方已校验 `start + expected.len() <= self.name_len`。
+                let u = unsafe { read_unaligned::<u16>(base.wrapping_add((start + i) * 2)) };
+                if u > 0x7f || (u as u8).to_ascii_lowercase() != b.to_ascii_lowercase() {
+                    return false;
+                }
+            }
+            true
+        };
+
+        if self.name_len == want.len() {
+            return eq_ignore_case(0, want);
+        }
+        // 允许省略 `.dll` 后缀（例如导出转发 `"NTDLL.RtlAllocateHeap"` 或 `Module::find(c"kernel32")`）。
+        if self.name_len == want.len().saturating_add(4) {
+            return eq_ignore_case(0, want) && eq_ignore_case(want.len(), b".dll");
+        }
+        false
+    }
+}
+
+/// 通过内联汇编获取当前进程的 `PEB` 指针。
+///
+/// - `x86_64`：`gs:[0x60]`
+/// - `x86`：`fs:[0x30]`
+/// - `aarch64`：`[x18 + 0x60]`（TEB 指针保存在 `x18`）
+#[inline]
+pub(crate) fn current_peb() -> usize {
+    let peb: usize;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: Windows x64 ABI 下 `gs` 段基址固定指向当前线程 TEB，偏移 `0x60` 为 `PEB*`。
+    unsafe {
+        asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, pure, readonly));
+    }
+    #[cfg(target_arch = "x86")]
+    // SAFETY: Windows x86 ABI 下 `fs` 段基址固定指向当前线程 TEB，偏移 `0x30` 为 `PEB*`。
+    unsafe {
+        asm!("mov {}, fs:[0x30]", out(reg) peb, options(nostack, pure, readonly));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: Windows ARM64 ABI 下 `x18` 固定指向当前线程 TEB，偏移 `0x60` 为 `PEB*`。
+    unsafe {
+        asm!("ldr {}, [x18, #0x60]", out(reg) peb, options(nostack, pure, readonly));
+    }
+    peb
+}
+
+/// 按 `InMemoryOrderModuleList` 顺序遍历进程所有已加载 DLL 的迭代器。
+#[derive(Clone, Copy)]
+pub(crate) struct ModuleIter {
+    head: usize,
+    cur: usize,
+    steps: usize,
+}
+
+impl ModuleIter {
+    #[poly(inline = 0.2)]
+    pub(crate) fn new() -> Self {
+        let peb = current_peb();
+        if peb == 0 {
+            return Self {
+                head: 0,
+                cur: 0,
+                steps: 0,
+            };
+        }
+        // `PEB.Ldr` 偏移：64 位为 0x18，32 位为 0x0C。
+        #[cfg(target_pointer_width = "64")]
+        const PEB_LDR_OFFSET: usize = 0x18;
+        #[cfg(target_pointer_width = "32")]
+        const PEB_LDR_OFFSET: usize = 0x0c;
+
+        // `PEB_LDR_DATA.InMemoryOrderModuleList` 偏移：64 位为 0x20，32 位为 0x14。
+        #[cfg(target_pointer_width = "64")]
+        const LDR_LIST_OFFSET: usize = 0x20;
+        #[cfg(target_pointer_width = "32")]
+        const LDR_LIST_OFFSET: usize = 0x14;
+
+        // SAFETY: `peb` 来自当前线程 TEB，读取 `PEB.Ldr` 在进程生命周期内有效。
+        let ldr = unsafe { read_unaligned::<usize>(peb.wrapping_add(PEB_LDR_OFFSET)) };
+        if ldr == 0 {
+            return Self {
+                head: 0,
+                cur: 0,
+                steps: 0,
+            };
+        }
+        let head = ldr.wrapping_add(LDR_LIST_OFFSET);
+        // SAFETY: `head` 为 `LIST_ENTRY`，首字段 `Flink` 指向第一个模块节点。
+        let first = unsafe { read_unaligned::<usize>(head) };
+        Self {
+            head,
+            cur: first,
+            steps: 0,
+        }
+    }
+}
+
+impl Iterator for ModuleIter {
+    type Item = LdrEntry;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // 防御损坏链表导致的死循环。
+        const MAX_MODULES: usize = 1024;
+
+        // 链表节点 `cur` 指向 `LDR_DATA_TABLE_ENTRY.InMemoryOrderLinks`：
+        // `InMemoryOrderLinks` 在条目中的偏移为 `2 * size_of::<usize>()`，
+        // 相对于 `InMemoryOrderLinks` 的偏移如下：
+        // 64 位：DllBase = +0x20，BaseDllName(UNICODE_STRING) = +0x48（Length=+0x48, Buffer=+0x50）
+        // 32 位：DllBase = +0x10，BaseDllName(UNICODE_STRING) = +0x24（Length=+0x24, Buffer=+0x28）
+        #[cfg(target_pointer_width = "64")]
+        const DLL_BASE_OFF: usize = 0x20;
+        #[cfg(target_pointer_width = "64")]
+        const BASE_NAME_LEN_OFF: usize = 0x48;
+        #[cfg(target_pointer_width = "64")]
+        const BASE_NAME_BUF_OFF: usize = 0x50;
+
+        #[cfg(target_pointer_width = "32")]
+        const DLL_BASE_OFF: usize = 0x10;
+        #[cfg(target_pointer_width = "32")]
+        const BASE_NAME_LEN_OFF: usize = 0x24;
+        #[cfg(target_pointer_width = "32")]
+        const BASE_NAME_BUF_OFF: usize = 0x28;
+
+        while self.cur != 0 && self.cur != self.head && self.steps < MAX_MODULES {
+            self.steps += 1;
+            let link = self.cur;
+            // SAFETY: `link` 为有效的 `LIST_ENTRY`，首字段 `Flink` 指向下一节点。
+            self.cur = unsafe { read_unaligned::<usize>(link) };
+
+            // SAFETY: `link` 位于 `LDR_DATA_TABLE_ENTRY` 内，字段偏移按目标位宽对齐。
+            let base = unsafe { read_unaligned::<usize>(link.wrapping_add(DLL_BASE_OFF)) };
+            // SAFETY: 同上，读取 `UNICODE_STRING.Length`（字节数）。
+            let len_bytes =
+                unsafe { read_unaligned::<u16>(link.wrapping_add(BASE_NAME_LEN_OFF)) } as usize;
+            // SAFETY: 同上，读取 `UNICODE_STRING.Buffer`。
+            let name_ptr =
+                unsafe { read_unaligned::<*const u16>(link.wrapping_add(BASE_NAME_BUF_OFF)) };
+
+            if base != 0 {
+                return Some(LdrEntry {
+                    base,
+                    name_ptr,
+                    name_len: len_bytes / 2,
+                });
+            }
+        }
+        None
+    }
+}

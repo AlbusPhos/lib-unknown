@@ -15,7 +15,7 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -37,7 +37,7 @@ pub fn sys_exit(status: usize) -> ! {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -57,7 +57,7 @@ pub fn sys_getpid() -> usize {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -89,7 +89,7 @@ pub fn sys_gettid() -> usize {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -185,7 +185,7 @@ pub fn sys_fork() -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -227,7 +227,7 @@ pub fn sys_wait4(pid: isize, status: *mut i32, options: usize, rusage: *mut u8) 
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -265,7 +265,7 @@ pub fn sys_execve(path: &CStr, argv: &[*const c_char], envp: &[*const c_char]) -
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///

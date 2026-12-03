@@ -56,7 +56,7 @@ enum ErrorMessageInner {
 
 // 静态断言：确保在 64 位无 alloc 环境下，Option<ErrorMessage> 利用 Niche 优化严格保持 64 字节（1 个缓存行）。
 #[cfg(all(target_pointer_width = "64", not(feature = "alloc")))]
-const _: () = assert!(core::mem::size_of::<Option<ErrorMessage>>() == 64);
+const _: () = assert!(size_of::<Option<ErrorMessage>>() == 64);
 
 impl ErrorMessage {
     /// 由静态字符串构造错误文本（零分配）。

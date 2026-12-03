@@ -7,7 +7,7 @@
 //! 标志位与 `ptrace` 请求号仍由 [`crate::syscall`] 提供，并在此重导出以保持
 //! 向后兼容。
 //!
-//! 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+//! 需要启用 `"sys-unix"` 特性。
 
 // 显式目标保证 stable rustdoc 也能解析；nightly 的 redundant_explicit_links 会将其视为冗余。
 #![allow(rustdoc::redundant_explicit_links)]

@@ -104,13 +104,13 @@ rand = [
     "rand-xoshiro",
 ]
 
-sys-syscall = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-syscall"]
+# 兼容别名：裸系统调用已随 crate 无条件提供，启用该 feature 等价于引入 `lib-unknown-sys`。
+sys-syscall = ["dep:lib-unknown-sys"]
 sys-win = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-win"]
 sys-unix = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-unix"]
 sys = [
     "sys-win",
     "sys-unix",
-    "sys-syscall",
 ]
 
 types-buffer = ["dep:lib-unknown-types", "lib-unknown-types/types-buffer"]

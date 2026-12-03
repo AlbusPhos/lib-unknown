@@ -19,7 +19,7 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -88,7 +88,7 @@ pub fn sys_mmap(
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
@@ -111,7 +111,7 @@ pub fn sys_munmap(addr: *mut u8, len: usize) -> SysResult {
 ///
 /// # Feature Requirement
 ///
-/// 需要同时启用 `"sys-unix"` 与 `"sys-syscall"` 特性。
+/// 需要启用 `"sys-unix"` 特性。
 ///
 /// # Examples
 ///
