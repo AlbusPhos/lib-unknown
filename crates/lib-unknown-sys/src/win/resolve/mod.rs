@@ -9,19 +9,20 @@
 //! 当前阶段仅解析进程内**已加载**模块（含已加载模块之间的名称与序号导出转发），
 //! 不触发新 DLL 的加载，并经内部 32 槽位 LRU 缓存加速重复查询。
 
-#[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
 use crate::utils::{addr_to_symbol, is_ptr_sized};
 use core::ffi::CStr;
 
+mod apiset;
 mod pe;
 mod peb;
 
 /// 在当前进程所有已加载 DLL 中查找导出符号，无需指定模块名。
 ///
 /// 按 `InMemoryOrderModuleList` 顺序遍历已加载模块（通常主模块、`ntdll.dll`、
-/// `kernel32.dll` 位于最前），并自动解析已加载模块之间的导出转发（含名称与 `#序号`）。
+/// `kernel32.dll` 位于最前），并自动解析已加载模块之间的导出转发（含名称、`#序号`
+/// 以及基于 `PEB.ApiSetMap` v6 的 `api-ms-*` / `ext-ms-*` 虚拟契约重定向）。
 ///
 /// 内部带有 32 槽位无锁读 LRU 缓存，重复解析同一符号时直接命中缓存。
 ///
@@ -32,7 +33,7 @@ mod peb;
 /// # Examples
 ///
 /// ```rust,no_run
-/// use lib_unknown_sys::win::resolve;
+/// use lib_unknown_sys::resolve;
 ///
 /// let f: Option<unsafe extern "system" fn() -> u32> =
 ///     unsafe { resolve(c"GetTickCount") };
@@ -50,7 +51,7 @@ pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<CStr>) -> Option<T> {
     }
     let want = name.as_ref().to_bytes();
     let addr = crate::cache::get_or_insert(want, || {
-        peb::ModuleIter::new().find_map(|entry| pe::lookup_export(entry.base, want))
+        peb::ModuleIter::new().find_map(|entry| pe::lookup_export(&entry, want))
     })?;
     // SAFETY: 上方已检查尺寸，非零地址的 ABI 正确性由调用方保证。
     unsafe { addr_to_symbol(addr) }

@@ -19,6 +19,15 @@ pub(crate) struct LdrEntry {
 }
 
 impl LdrEntry {
+    /// 返回模块的 UTF-16LE 基名 `(ptr, u16_len)`（为空时返回 `None`）。
+    #[inline]
+    pub(crate) fn name_utf16(&self) -> Option<(*const u16, usize)> {
+        if self.name_ptr.is_null() || self.name_len == 0 {
+            return None;
+        }
+        Some((self.name_ptr, self.name_len))
+    }
+
     /// 将 `BaseDllName`（UTF-16）与 ASCII 模块名做大小写不敏感比较。
     ///
     /// 支持完整文件名（如 `kernel32.dll`）与省略 `.dll` 后缀的简称（如 `kernel32`），
@@ -33,7 +42,7 @@ impl LdrEntry {
             for (i, &b) in expected.iter().enumerate() {
                 // SAFETY: 调用方已校验 `start + expected.len() <= self.name_len`。
                 let u = unsafe { read_unaligned::<u16>(base.wrapping_add((start + i) * 2)) };
-                if u > 0x7f || (u as u8).to_ascii_lowercase() != b.to_ascii_lowercase() {
+                if u > 0x7f || !(u as u8).eq_ignore_ascii_case(&b) {
                     return false;
                 }
             }
@@ -43,11 +52,69 @@ impl LdrEntry {
         if self.name_len == want.len() {
             return eq_ignore_case(0, want);
         }
-        // 允许省略 `.dll` 后缀（例如导出转发 `"NTDLL.RtlAllocateHeap"` 或 `Module::find(c"kernel32")`）。
+        // 允许省略 `.dll` 后缀（例如导出转发 `"NTDLL.RtlAllocateHeap"`）。
         if self.name_len == want.len().saturating_add(4) {
             return eq_ignore_case(0, want) && eq_ignore_case(want.len(), b".dll");
         }
         false
+    }
+
+    /// 将 `BaseDllName`（UTF-16LE）与另一段 UTF-16LE 模块名做大小写不敏感比较。
+    ///
+    /// 用于直接比对 `PEB.ApiSetMap` 返回的宿主 DLL 名，同样兼容带/不带 `.dll` 后缀。
+    #[poly(inline = 0.3)]
+    pub(crate) fn matches_utf16(&self, want_ptr: *const u16, want_len: usize) -> bool {
+        if self.name_ptr.is_null() || want_ptr.is_null() || want_len == 0 {
+            return false;
+        }
+        if self.name_len == want_len {
+            return utf16_eq_ignore_case(self.name_ptr, self.name_len, want_ptr, want_len);
+        }
+        if self.name_len == want_len.saturating_add(4) {
+            let base = self.name_ptr as usize;
+            let suffix_ok = b".dll".iter().enumerate().all(|(i, &b)| {
+                // SAFETY: 已校验 `self.name_len == want_len + 4`。
+                let u = unsafe { read_unaligned::<u16>(base.wrapping_add((want_len + i) * 2)) };
+                u <= 0x7f && (u as u8).to_ascii_lowercase() == b
+            });
+            return suffix_ok && utf16_eq_ignore_case(self.name_ptr, want_len, want_ptr, want_len);
+        }
+        false
+    }
+}
+
+/// 比较两段 UTF-16LE 切片（ASCII 字母大小写不敏感，其余码元精确匹配）。
+#[inline]
+pub(crate) fn utf16_eq_ignore_case(
+    a_ptr: *const u16,
+    a_len: usize,
+    b_ptr: *const u16,
+    b_len: usize,
+) -> bool {
+    if a_len != b_len || a_ptr.is_null() || b_ptr.is_null() {
+        return false;
+    }
+    let a_base = a_ptr as usize;
+    let b_base = b_ptr as usize;
+    for i in 0..a_len {
+        let off = i.wrapping_mul(2);
+        // SAFETY: 调用方保证 `a_ptr`/`b_ptr` 至少包含 `a_len` 个 `u16` 码元。
+        let ua = unsafe { read_unaligned::<u16>(a_base.wrapping_add(off)) };
+        // SAFETY: 同上。
+        let ub = unsafe { read_unaligned::<u16>(b_base.wrapping_add(off)) };
+        if fold_ascii_u16(ua) != fold_ascii_u16(ub) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn fold_ascii_u16(u: u16) -> u16 {
+    if (b'A' as u16..=b'Z' as u16).contains(&u) {
+        u + (b'a' - b'A') as u16
+    } else {
+        u
     }
 }
 

@@ -15,6 +15,21 @@
 
 ---
 
+## [0.6.3] - 2026-12-03
+
+### Added
+- `lib-unknown-sys` Windows 零导入解析补齐 API Set（`api-ms-*` / `ext-ms-*`）Schema v6 重定向：读取 `PEB.ApiSetMap`（64 位 `+0x68`、32 位 `+0x38`）在有序哈希表上二分查找真实宿主 DLL，支持 `ValueCount > 1` 的父模块特定覆盖与自引用短路；导出转发按最后一个 `.` 切分模块名，并新增 UTF-16LE 模块名大小写不敏感匹配。
+
+### Changed
+- `lib-unknown-sys` 的默认 feature 改为 `sys`：独立依赖该 crate 时默认启用 `sys-unix` 与 `sys-win`；门面 `lib-unknown` 仍以 `default-features = false` 按需选择，不受影响。
+- **[BREAKING]** `lib-unknown-sys` 的符号解析公开路径统一收敛为 crate 根 `resolve`：移除 `unix::resolve` 与 `win::resolve` 的公开重导出，两处实现改为 `pub(crate)`；crate 根改为手写门面函数，按目标 cfg 转发到对应实现。
+- `lib-unknown-sys::win` 仅在 Windows 目标编译，移除 docs.rs 非 Windows 目标的占位模块；Windows 解析行为统一记录在根 `resolve` 文档中。
+
+### Fixed
+- 修复 docs.rs 上 `resolve` 以 “Re-exports” 形式展示、并附带冗长平台条件、容易被误读为两个独立入口的问题；现在以普通函数条目呈现，平台差异写入函数文档。
+
+---
+
 ## [0.6.2] - 2026-12-03
 
 ### Added

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Unix 系统封装：裸系统调用高层封装与零导入动态符号解析。
+//! Unix 系统封装：裸系统调用高层封装。
 //!
-//! - **高层系统调用（`syscall`）**：在 Linux / Android / macOS 受支持架构上提供带
-//!   `errno` 映射的 `sys_*` 封装，并重导出 [`crate::syscall`] 的调用号与标志位常量。
-//! - **零导入符号解析（`resolve`）**：
-//!   在 Linux / Android 上通过 `/proc/self/auxv` + `DT_DEBUG` + ELF `.dynsym`
-//!   在进程内已加载镜像中直接查找导出符号（始终优先系统库，内置 32 槽位 LRU 缓存），
-//!   不依赖 `unsafe extern "C"`、`dlopen` / `dlsym` 或 `libc`。
+//! **高层系统调用（`syscall`）**：在 Linux / Android / macOS 受支持架构上提供带
+//! `errno` 映射的 `sys_*` 封装，并重导出 [`crate::syscall`] 的调用号与标志位常量。
+//!
+//! Linux / Android 上的零导入 ELF 解析（`/proc/self/auxv` + `DT_DEBUG` + `.dynsym`，
+//! 始终优先系统库，内置 32 槽位 LRU 缓存）从 crate 根 `resolve` 导出，不经本模块公开。
 //!
 //! > **平台说明**：macOS 暂未实现 Mach-O 零导入自举解析，因此仅提供 `unix::syscall`，
 //! > 不导出 `resolve`（下一大版本考虑补齐）。
@@ -36,7 +35,7 @@ mod resolve;
         target_arch = "loongarch64"
     )
 ))]
-pub use resolve::resolve;
+pub(crate) use resolve::resolve;
 
 // `sys-unix` 与 errors 的绑定由 `unix::syscall` 使用；显式引用可避免 Cargo 在
 // 仅启用部分特性（或目标不受支持）时报告未使用依赖。

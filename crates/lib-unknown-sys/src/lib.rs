@@ -30,40 +30,99 @@
     ),
 ))]
 pub mod syscall;
-/// 类 Unix 平台：裸系统调用高层封装（`unix::syscall`），以及 Linux / Android 上的
-/// 零导入 ELF 动态符号解析（`unix::resolve`）。
+/// 类 Unix 平台：裸系统调用高层封装（`unix::syscall`）。
+///
+/// Linux / Android 上的零导入 ELF 解析从 crate 根 `resolve` 导出，不经本模块公开。
 ///
 /// > macOS 暂未实现 Mach-O 零导入自举解析，仅提供 `unix::syscall`（下一大版本考虑补齐）。
 #[cfg(all(unix, feature = "sys-unix"))]
 pub mod unix;
-/// Windows：基于 PEB + PE 导出表的零导入动态符号解析（`win::resolve`）。
+/// Windows 系统封装。
 ///
-/// `docs.rs` 在非 Windows 目标构建文档时会渲染占位实现，仅用于呈现 API 文档。
-#[cfg(all(feature = "sys-win", any(docsrs, windows)))]
+/// 基于 PEB + PE 导出表的零导入解析从 crate 根 `resolve` 导出，不经本模块公开。
+#[cfg(all(feature = "sys-win", windows))]
 pub mod win;
 
-/// 零导入动态符号解析入口（Linux / Android：`/proc/self/auxv` + `DT_DEBUG` + ELF `.dynsym`）。
+/// 在当前进程已加载模块中查找导出符号（无需指定库名）。
 ///
-/// > macOS 及不受 `syscall` 支持的架构暂不导出 `resolve`。
-#[cfg(all(
-    any(target_os = "linux", target_os = "android"),
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
+/// - **Linux / Android**（`"sys-unix"`，且架构受 [`syscall`] 支持）：读取
+///   `/proc/self/auxv` 定位 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，解析
+///   `.dynsym`。查找始终优先动态加载器与 C 运行库，未命中再回退其余已加载镜像，
+///   以避免被 `LD_PRELOAD` 同名符号顶替。
+/// - **Windows**（`"sys-win"`，x86 / x86_64 / aarch64）：遍历 PEB
+///   `InMemoryOrderModuleList`，解析 PE 导出表，并跟随已加载模块之间的导出转发。
+///
+/// 内部带有 32 槽位无锁读 LRU 缓存。当前阶段不触发新共享库或 DLL 的加载。
+/// macOS 暂未实现 Mach-O 自举解析，因此不提供本函数。
+///
+/// # Feature flags
+///
+/// Linux / Android 需要 `"sys-unix"`；Windows 需要 `"sys-win"`。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::resolve;
+///
+/// let getpid = unsafe { resolve::<unsafe extern "C" fn() -> i32>(c"getpid") };
+/// let _ = getpid;
+/// ```
+///
+/// # Safety
+///
+/// `T` 必须与该符号真实 ABI/签名一致；若签名不匹配，调用返回的函数指针会导致
+/// 未定义行为。
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        ),
+        feature = "sys-unix"
     ),
-    feature = "sys-unix"
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
+        feature = "sys-win"
+    )
 ))]
-pub use unix::resolve;
-/// 零导入动态符号解析入口（Windows：PEB `InMemoryOrderModuleList` + PE 导出表）。
-#[cfg(all(
-    windows,
-    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
-    feature = "sys-win"
-))]
-pub use win::resolve;
+#[cfg_attr(
+    docsrs,
+    doc(cfg(any(
+        all(feature = "sys-unix", any(target_os = "linux", target_os = "android")),
+        all(feature = "sys-win", windows)
+    )))
+)]
+pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<core::ffi::CStr>) -> Option<T> {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        ),
+        feature = "sys-unix"
+    ))]
+    {
+        // SAFETY: 签名与平台实现一致，`T` 的 ABI 正确性由调用方保证。
+        unsafe { unix::resolve(name) }
+    }
+    #[cfg(all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
+        feature = "sys-win"
+    ))]
+    {
+        // SAFETY: 签名与平台实现一致，`T` 的 ABI 正确性由调用方保证。
+        unsafe { win::resolve(name) }
+    }
+}
 
 #[cfg(any(
     all(

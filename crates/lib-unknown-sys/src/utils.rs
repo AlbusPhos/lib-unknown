@@ -2,7 +2,6 @@
 
 //! 内部共享的底层原语：非对齐读取、定长 C 字符串扫描与裸地址到函数指针的转换。
 
-#[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
 use core::mem;
@@ -10,7 +9,7 @@ use core::mem;
 /// 检查类型 `T` 是否与目标指针等宽。
 #[inline]
 pub(crate) const fn is_ptr_sized<T>() -> bool {
-    mem::size_of::<T>() == mem::size_of::<usize>()
+    size_of::<T>() == size_of::<usize>()
 }
 
 /// 从任意地址非对齐读取 `T`。

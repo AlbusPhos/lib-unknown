@@ -5,7 +5,8 @@
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
-use super::peb::ModuleIter;
+use super::apiset;
+use super::peb::{LdrEntry, ModuleIter};
 use crate::utils::{c_bytes, read_unaligned};
 
 const IMAGE_DOS_SIGNATURE: u16 = 0x5a4d; // "MZ"
@@ -16,17 +17,23 @@ const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020b;
 /// 限制导出表转发递归深度，防止环形转发导致栈溢出。
 const MAX_FORWARD_DEPTH: usize = 8;
 
-/// 解析给定模块基址内的导出符号地址（支持已加载模块之间的名称与序号转发）。
+/// 解析给定模块内的导出符号地址（支持已加载模块之间的名称、序号与 API Set 转发）。
 ///
-/// 若符号为 Forwarder（RVA 落在导出目录区间内），则解析 `"MOD.Sym"` 或 `"MOD.#Ord"`
-/// 并在已加载模块中递归查找目标符号；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
+/// 若符号为 Forwarder（RVA 落在导出目录区间内），则解析 `"MOD.Sym"` 或 `"MOD.#Ord"`：
+/// 当 `MOD` 为 `api-ms-*` / `ext-ms-*` 虚拟契约时，通过 `PEB.ApiSetMap` 重定向到真实宿主
+/// DLL，再在已加载模块中递归查找；目标宿主未加载时不触发 `LoadLibrary`，直接返回 `None`。
 #[poly(inline = 0.2)]
-pub(crate) fn lookup_export(base: usize, name: &[u8]) -> Option<usize> {
-    lookup_export_by_name(base, name, 0)
+pub(crate) fn lookup_export(entry: &LdrEntry, name: &[u8]) -> Option<usize> {
+    lookup_export_by_name(entry.base, entry.name_utf16(), name, 0)
 }
 
 #[poly(inline = 0.2)]
-fn lookup_export_by_name(base: usize, name: &[u8], depth: usize) -> Option<usize> {
+fn lookup_export_by_name(
+    base: usize,
+    parent: Option<(*const u16, usize)>,
+    name: &[u8],
+    depth: usize,
+) -> Option<usize> {
     if base == 0 || name.is_empty() || depth >= MAX_FORWARD_DEPTH {
         return None;
     }
@@ -82,6 +89,7 @@ fn lookup_export_by_name(base: usize, name: &[u8], depth: usize) -> Option<usize
 
     resolve_function_slot(
         base,
+        parent,
         export_rva,
         export_size,
         addr_functions,
@@ -92,7 +100,12 @@ fn lookup_export_by_name(base: usize, name: &[u8], depth: usize) -> Option<usize
 }
 
 #[poly(inline = 0.2)]
-fn lookup_export_by_ordinal(base: usize, ordinal: u32, depth: usize) -> Option<usize> {
+fn lookup_export_by_ordinal(
+    base: usize,
+    parent: Option<(*const u16, usize)>,
+    ordinal: u32,
+    depth: usize,
+) -> Option<usize> {
     if base == 0 || depth >= MAX_FORWARD_DEPTH {
         return None;
     }
@@ -117,6 +130,7 @@ fn lookup_export_by_ordinal(base: usize, ordinal: u32, depth: usize) -> Option<u
     let slot = (ordinal - ord_base) as usize;
     resolve_function_slot(
         base,
+        parent,
         export_rva,
         export_size,
         addr_functions,
@@ -126,9 +140,11 @@ fn lookup_export_by_ordinal(base: usize, ordinal: u32, depth: usize) -> Option<u
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[poly(inline = 0.3)]
 fn resolve_function_slot(
     base: usize,
+    parent: Option<(*const u16, usize)>,
     export_rva: usize,
     export_size: usize,
     addr_functions: usize,
@@ -150,7 +166,7 @@ fn resolve_function_slot(
 
     // RVA 落在导出表自身范围内时表示导出转发（如 `"NTDLL.RtlAllocateHeap"`）。
     if func_rva >= export_rva && func_rva < export_rva.saturating_add(export_size) {
-        return resolve_forwarder(base.wrapping_add(func_rva) as *const u8, depth + 1);
+        return resolve_forwarder(base.wrapping_add(func_rva) as *const u8, parent, depth + 1);
     }
 
     Some(base.wrapping_add(func_rva))
@@ -203,26 +219,46 @@ fn export_directory(base: usize) -> Option<(usize, usize)> {
     Some((rva, size))
 }
 
-/// 解析转发字符串（如 `"NTDLL.RtlAllocateHeap"` 或 `"NTDLL.#123"`）。
+/// 解析转发字符串（如 `"NTDLL.RtlAllocateHeap"`、`"NTDLL.#123"` 或
+/// `"api-ms-win-core-heap-l1-1-0.HeapAlloc"`）。
 #[poly(inline = 0.2)]
-fn resolve_forwarder(ptr: *const u8, depth: usize) -> Option<usize> {
+fn resolve_forwarder(
+    ptr: *const u8,
+    parent: Option<(*const u16, usize)>,
+    depth: usize,
+) -> Option<usize> {
     // SAFETY: `ptr` 来自导出表自身区间内的转发字符串，以 NUL 结尾。
     let forward = unsafe { c_bytes(ptr, 512) }?;
-    let dot = forward.iter().position(|&b| b == b'.')?;
+    // 使用最后一个 `.` 切分，兼容模块名自身带 `.` 的转发字符串（与 Windows `LdrpSnapForwarder` 一致）。
+    let dot = forward.iter().rposition(|&b| b == b'.')?;
     let mod_stem = &forward[..dot];
     let sym = &forward[dot + 1..];
     if mod_stem.is_empty() || sym.is_empty() {
         return None;
     }
 
+    let lookup_in = |entry: &LdrEntry| {
+        if let Some(ord_bytes) = sym.strip_prefix(b"#") {
+            let ordinal = parse_decimal_u32(ord_bytes)?;
+            return lookup_export_by_ordinal(entry.base, entry.name_utf16(), ordinal, depth);
+        }
+        lookup_export_by_name(entry.base, entry.name_utf16(), sym, depth)
+    };
+
+    if apiset::is_api_set(mod_stem) {
+        let (host_ptr, host_len) = apiset::resolve_api_set(mod_stem, parent)?;
+        for entry in ModuleIter::new() {
+            if entry.matches_utf16(host_ptr, host_len) {
+                return lookup_in(&entry);
+            }
+        }
+        return None;
+    }
+
     // `LdrEntry::matches_ascii` 原生兼容无 `.dll` 后缀的模块名，无需栈缓冲区拼接。
     for entry in ModuleIter::new() {
         if entry.matches_ascii(mod_stem) {
-            if let Some(ord_bytes) = sym.strip_prefix(b"#") {
-                let ordinal = parse_decimal_u32(ord_bytes)?;
-                return lookup_export_by_ordinal(entry.base, ordinal, depth);
-            }
-            return lookup_export_by_name(entry.base, sym, depth);
+            return lookup_in(&entry);
         }
     }
     None

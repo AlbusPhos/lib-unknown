@@ -20,7 +20,7 @@ lib-unknown-polymorphism = { workspace = true }
 lib-unknown-errors = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["sys"]
 reproducible = ["lib-unknown-polymorphism/reproducible"]
 
 sys-win = []

@@ -58,7 +58,7 @@ fn is_system_library(image: &image::Image) -> bool {
 /// # Examples
 ///
 /// ```rust,no_run
-/// use lib_unknown_sys::unix::resolve;
+/// use lib_unknown_sys::resolve;
 ///
 /// let getpid = unsafe { resolve::<unsafe extern "C" fn() -> i32>(c"getpid") };
 /// let _ = getpid;
@@ -108,7 +108,7 @@ mod tests {
     fn resolve_rejects_size_mismatch() {
         // 大小不匹配时应直接返回 None，避免发出任何解析请求。
         // SAFETY: 仅验证错误分支（大小不符直接返 None），不调用解析出的指针。
-        let f: Option<u128> = unsafe { super::resolve(Wrapper(c"getpid")) };
+        let f: Option<u128> = unsafe { resolve(Wrapper(c"getpid")) };
         assert!(f.is_none());
     }
 

@@ -61,18 +61,18 @@ fn main() {}
 
 ## 核心模块与接口
 
-| 模块 / 导出项 | Feature / 平台要求                                 | 职责说明                                                                                                                |
-|:--------------|:---------------------------------------------------|:------------------------------------------------------------------------------------------------------------------------|
-| `syscall`     | 受支持目标始终可用                                 | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`                           |
-| `unix`        | `sys-unix`（Unix）                                 | Linux/Android 提供零导入 ELF 解析（`resolve`，始终系统库优先）；受支持目标提供 `unix::syscall`（macOS 暂不提供自举）  |
-| `win`         | `sys-win`（Windows）                               | 基于 PEB + PE 导出表的零导入解析（`resolve`；非 Windows 目标在 `docs.rs` 下提供文档占位）                               |
-| `resolve`     | `sys-unix`（Linux/Android）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型                 |
+| 模块 / 导出项 | Feature / 平台要求                                 | 职责说明                                                                                                   |
+|:--------------|:---------------------------------------------------|:-----------------------------------------------------------------------------------------------------------|
+| `syscall`     | 受支持目标始终可用                                 | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`              |
+| `unix`        | `sys-unix`（Unix）                                 | 受支持目标提供 `unix::syscall`（macOS 暂不提供自举）；Linux/Android 的零导入 ELF 解析只从根 `resolve` 导出 |
+| `win`         | `sys-win`（Windows）                               | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                                 |
+| `resolve`     | `sys-unix`（Linux/Android）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型    |
 
 ## 特性标志 (Feature Flags)
 
 | Feature        | 默认启用 | 说明                                                        |
 |:---------------|:--------:|:------------------------------------------------------------|
-| `sys`          |    ❌    | 聚合启用 `sys-unix` 与 `sys-win`                            |
+| `sys`          |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                     |
 | `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android 零导入符号解析       |
 | `sys-win`      |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                         |
 | `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                           |
@@ -97,7 +97,7 @@ fn main() {}
   - 仅查找已加载模块，不触发 `dlopen`。
 - **Windows（启用 `"sys-win"`）**：
   - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
-  - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
+  - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；`api-ms-*` / `ext-ms-*` 虚拟契约经 `PEB.ApiSetMap` v6 重定向到真实宿主 DLL（支持父模块特定覆盖）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
 - **macOS**：暂未实现 Mach-O 自举解析（下一大版本考虑补齐），当前仅保留 `syscall` 与 `unix::syscall`。
 
 ## 安全性边界
