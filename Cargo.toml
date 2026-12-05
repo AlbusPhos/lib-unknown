@@ -24,7 +24,7 @@ rust-version = "1.92"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
 license = "MPL-2.0"
 repository = "https://github.com/AlbusPhos/lib-unknown"
-homepage = "https://github.com/AlbusPhos"
+homepage = "https://deepwiki.com/AlbusPhos/lib-unknown"
 
 [workspace.dependencies]
 lib-unknown-seed = { path = "crates/lib-unknown-seed", version = "0.6.3", default-features = false }
