@@ -5,34 +5,45 @@
 //! **高层系统调用（`syscall`）**：在 Linux / Android / macOS 受支持架构上提供带
 //! `errno` 映射的 `sys_*` 封装，并重导出 [`crate::syscall`] 的调用号与标志位常量。
 //!
-//! Linux / Android 上的零导入 ELF 解析（`/proc/self/auxv` + `DT_DEBUG` + `.dynsym`，
-//! 始终优先系统库，内置 32 槽位 LRU 缓存）从 crate 根 `resolve` 导出，不经本模块公开。
-//!
-//! > **平台说明**：macOS 暂未实现 Mach-O 零导入自举解析，因此仅提供 `unix::syscall`，
-//! > 不导出 `resolve`（下一大版本考虑补齐）。
+//! Linux / Android 的零导入 ELF 解析（`/proc/self/auxv` + `DT_DEBUG` + `.dynsym`）
+//! 与 macOS 的 Mach-O 解析（`TASK_DYLD_INFO` / shared cache + Export Trie）均从
+//! crate 根 `resolve` 导出，不经本模块公开；两者都始终优先系统库，并共用 32
+//! 槽位 LRU 缓存。
 //!
 //! 需要启用 `"sys-unix"` 特性。
 
-#[cfg(all(
-    any(target_os = "linux", target_os = "android"),
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
 mod resolve;
 
-#[cfg(all(
-    any(target_os = "linux", target_os = "android"),
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
 pub(crate) use resolve::resolve;

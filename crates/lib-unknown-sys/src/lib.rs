@@ -32,9 +32,8 @@
 pub mod syscall;
 /// 类 Unix 平台：裸系统调用高层封装（`unix::syscall`）。
 ///
-/// Linux / Android 上的零导入 ELF 解析从 crate 根 `resolve` 导出，不经本模块公开。
-///
-/// > macOS 暂未实现 Mach-O 零导入自举解析，仅提供 `unix::syscall`（下一大版本考虑补齐）。
+/// Linux / Android 的零导入 ELF 解析与 macOS 的 Mach-O 解析均从 crate 根
+/// `resolve` 导出，不经本模块公开。
 #[cfg(all(unix, feature = "sys-unix"))]
 pub mod unix;
 /// Windows 系统封装。
@@ -49,15 +48,21 @@ pub mod win;
 ///   `/proc/self/auxv` 定位 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，解析
 ///   `.dynsym`。查找始终优先动态加载器与 C 运行库，未命中再回退其余已加载镜像，
 ///   以避免被 `LD_PRELOAD` 同名符号顶替。
+/// - **macOS**（`"sys-unix"`，x86_64 / aarch64）：通过 Mach trap
+///   `task_info(TASK_DYLD_INFO)` 取得 `dyld_all_image_infos` 并遍历 `infoArray`；
+///   若 Mach IPC 不可用则回退 `shared_region_check_np` + dyld shared cache。
+///   解析 Mach-O `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，
+///   支持 re-export 与 Stub/Resolver，拒绝 TLS 导出；查找始终优先
+///   `/usr/lib/system/` 与 `libSystem.B.dylib`，以避免被 `DYLD_INSERT_LIBRARIES`
+///   同名符号顶替。
 /// - **Windows**（`"sys-win"`，x86 / x86_64 / aarch64）：遍历 PEB
 ///   `InMemoryOrderModuleList`，解析 PE 导出表，并跟随已加载模块之间的导出转发。
 ///
 /// 内部带有 32 槽位无锁读 LRU 缓存。当前阶段不触发新共享库或 DLL 的加载。
-/// macOS 暂未实现 Mach-O 自举解析，因此不提供本函数。
 ///
 /// # Feature flags
 ///
-/// Linux / Android 需要 `"sys-unix"`；Windows 需要 `"sys-win"`。
+/// Linux / Android / macOS 需要 `"sys-unix"`；Windows 需要 `"sys-win"`。
 ///
 /// # Examples
 ///
@@ -85,6 +90,11 @@ pub mod win;
         feature = "sys-unix"
     ),
     all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        feature = "sys-unix"
+    ),
+    all(
         windows,
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
         feature = "sys-win"
@@ -93,7 +103,10 @@ pub mod win;
 #[cfg_attr(
     docsrs,
     doc(cfg(any(
-        all(feature = "sys-unix", any(target_os = "linux", target_os = "android")),
+        all(
+            feature = "sys-unix",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ),
         all(feature = "sys-win", windows)
     )))
 )]
@@ -107,6 +120,15 @@ pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<core::ffi::CStr>) -> Opt
             target_arch = "riscv64",
             target_arch = "loongarch64"
         ),
+        feature = "sys-unix"
+    ))]
+    {
+        // SAFETY: 签名与平台实现一致，`T` 的 ABI 正确性由调用方保证。
+        unsafe { unix::resolve(name) }
+    }
+    #[cfg(all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
         feature = "sys-unix"
     ))]
     {
@@ -137,6 +159,11 @@ pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<core::ffi::CStr>) -> Opt
         feature = "sys-unix"
     ),
     all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        feature = "sys-unix"
+    ),
+    all(
         windows,
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
         feature = "sys-win"
@@ -153,6 +180,11 @@ pub(crate) mod cache;
             target_arch = "riscv64",
             target_arch = "loongarch64"
         ),
+        feature = "sys-unix"
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
         feature = "sys-unix"
     ),
     all(

@@ -23,6 +23,18 @@ pub(crate) unsafe fn read_unaligned<T: Copy>(addr: usize) -> T {
     unsafe { (addr as *const T).read_unaligned() }
 }
 
+/// 向任意地址非对齐写入 `T`。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 `size_of::<T>()` 字节的可写内存，且不得跨越未映射边界。
+#[cfg(target_os = "macos")]
+#[inline]
+pub(crate) unsafe fn write_unaligned<T: Copy>(addr: usize, value: T) {
+    // SAFETY: 由调用方保证地址可写且长度足够；`write_unaligned` 允许任意对齐。
+    unsafe { (addr as *mut T).write_unaligned(value) }
+}
+
 /// 在 `max_len` 字节上限内扫描以 NUL 结尾的字节切片。
 ///
 /// 若 `ptr` 为空或在 `max_len` 字节内未遇到 NUL 终止符，则返回 `None`，避免损坏的

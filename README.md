@@ -240,7 +240,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 | 核心入口 / 类型  | 角色定位           | 职责说明                                                                                   |
 |:-----------------|:-------------------|:-------------------------------------------------------------------------------------------|
 | [`rand`]         | **随机源**         | 多源熵混合与 SplitMix64 / Xoshiro / CWG / ChaCha 四族 PRNG；`std` 下默认每线程 CWG128 取数 |
-| [`sys`]          | **系统接口**       | 裸系统调用（多架构内联汇编）、零导入 ELF 符号解析与 Windows DLL 动态符号解析               |
+| [`sys`]          | **系统接口**       | 裸系统调用（多架构内联汇编）、零导入 ELF / Mach-O 符号解析与 Windows DLL 动态符号解析               |
 | [`crypto`]       | **密码与混淆**     | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、常数时间 PKCS#7 / ISO-7816 填充                    |
 | [`types`]        | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
 | [`hide`]         | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
@@ -298,7 +298,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `sys`             |    ✅    | `sys-win`, `sys-unix`                                                                                            | 全部系统接口                                                                |
 | `sys-syscall`     |    ✅    | `dep:lib-unknown-sys`                                                                                            | 兼容别名：裸 `syscall0`–`syscall6` 已随 crate 始终可用                      |
 | `sys-win`         |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win`                                                                 | Windows DLL 动态符号解析（仅 Windows 目标编译）                             |
-| `sys-unix`        |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix 动态解析（Linux/Android 零导入 ELF 查找）与高层封装                    |
+| `sys-unix`        |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装                    |
 | `types`           |    ✅    | `types-str`, `types-buffer`, `types-cstr`                                                                        | 全部擦除式安全容器                                                          |
 | `types-buffer`    |    ✅    | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer`                                                        | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等）                      |
 | `types-str`       |    ✅    | `types-buffer`                                                                                                   | UTF-8 安全字符串容器                                                        |

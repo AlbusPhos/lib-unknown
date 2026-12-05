@@ -15,7 +15,7 @@
 
 - **Linux / Android**：通过内置裸系统调用读取 `/proc/self/auxv`（`AT_PHDR` / `AT_PHENT` / `AT_PHNUM`）定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，直接解析进程内已加载镜像的 `.dynsym` + GNU/SysV 哈希表，不依赖 `unsafe extern "C"`、链接器符号（如 `__ehdr_start`）、`dlopen`/`dlsym` 或 `libc`。
 - **Windows**：通过内联汇编读取 TEB/PEB（`gs:[0x60]` / `fs:[0x30]` / `[x18 + 0x60]`）遍历 `PEB_LDR_DATA.InMemoryOrderModuleList`，直接解析已加载 DLL 的 PE 导出表（`IMAGE_EXPORT_DIRECTORY`，支持已加载模块之间的名称与 `#序号` 导出转发），不依赖 `GetModuleHandleA` / `LoadLibraryA` / `GetProcAddress` 等 IAT 导入。
-- **macOS**：暂未实现 Mach-O 零导入自举解析，仅提供裸系统调用（`syscall` 与 `unix::syscall`），不导出 `resolve`（下一大版本考虑补齐）。
+- **macOS**：通过 Mach trap `task_info(TASK_DYLD_INFO)` 取得 `dyld_all_image_infos` 并遍历 `infoArray`，若 Mach IPC 不可用则回退 `shared_region_check_np` + dyld shared cache；直接解析 Mach-O `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，支持 re-export 与 Stub/Resolver，拒绝 TLS 导出；不依赖 `dlsym` / `libc` / `unsafe extern "C"`。
 - **当前阶段边界**：`resolve(name)` 仅在进程内**已加载**模块中查找导出符号（无需传入库名），不触发新共享库/DLL 的动态加载（动态加载与模块句柄计划在下一大版本提供）。
 
 ## 快速开始
@@ -42,7 +42,7 @@ fn main() {
 fn main() {}
 ```
 
-零导入自举符号解析（Linux / Android / Windows 通用根路径 `resolve`，无需指定模块名）：
+零导入自举符号解析（Linux / Android / macOS / Windows 通用根路径 `resolve`，无需指定模块名）：
 
 ```rust
 #[cfg(all(feature = "sys-unix", any(target_os = "linux", target_os = "android")))]
@@ -61,19 +61,19 @@ fn main() {}
 
 ## 核心模块与接口
 
-| 模块 / 导出项 | Feature / 平台要求                                 | 职责说明                                                                                                   |
-|:--------------|:---------------------------------------------------|:-----------------------------------------------------------------------------------------------------------|
-| `syscall`     | 受支持目标始终可用                                 | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`              |
-| `unix`        | `sys-unix`（Unix）                                 | 受支持目标提供 `unix::syscall`（macOS 暂不提供自举）；Linux/Android 的零导入 ELF 解析只从根 `resolve` 导出 |
-| `win`         | `sys-win`（Windows）                               | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                                 |
-| `resolve`     | `sys-unix`（Linux/Android）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型    |
+| 模块 / 导出项 | Feature / 平台要求                                       | 职责说明                                                                                                |
+|:--------------|:---------------------------------------------------------|:--------------------------------------------------------------------------------------------------------|
+| `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
+| `unix`        | `sys-unix`（Unix）                                       | 受支持目标提供 `unix::syscall`；Linux/Android 的 ELF 与 macOS 的 Mach-O 零导入解析只从根 `resolve` 导出 |
+| `win`         | `sys-win`（Windows）                                     | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                              |
+| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
 
 ## 特性标志 (Feature Flags)
 
 | Feature        | 默认启用 | 说明                                                        |
 |:---------------|:--------:|:------------------------------------------------------------|
-| `sys`          |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                     |
-| `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android 零导入符号解析       |
+| `sys`          |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                    |
+| `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析 |
 | `sys-win`      |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                         |
 | `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                           |
 
@@ -98,13 +98,17 @@ fn main() {}
 - **Windows（启用 `"sys-win"`）**：
   - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
   - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；`api-ms-*` / `ext-ms-*` 虚拟契约经 `PEB.ApiSetMap` v6 重定向到真实宿主 DLL（支持父模块特定覆盖）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
-- **macOS**：暂未实现 Mach-O 自举解析（下一大版本考虑补齐），当前仅保留 `syscall` 与 `unix::syscall`。
+- **macOS（启用 `"sys-unix"`）**：
+  - 通过 Mach trap `task_info(TASK_DYLD_INFO)`（MIG 消息 3405、flavor 17）取得 `dyld_all_image_infos`，遍历 `infoArray` 获得进程内全部镜像；`task_info` 被沙箱拒绝或 `infoArray` 不可用时回退 `shared_region_check_np`（BSD syscall 294）读取 dyld shared cache 的 `imagesText` / `images` 列表，此时仅覆盖系统库。
+  - 每个镜像解析 `mach_header_64` → `__TEXT` / `__LINKEDIT`，按 `slide + linkedit.vmaddr - linkedit.fileoff + export_off` 定位导出 Trie；支持 `LC_DYLD_EXPORTS_TRIE` 与 `LC_DYLD_INFO_ONLY` / `LC_DYLD_INFO`。
+  - Export Trie 支持 regular、Absolute、Re-export（按 load command 依赖序号转发）、`STUB_AND_RESOLVER`（等价 `STT_GNU_IFUNC`），拒绝 TLS；符号名同时接受 C 名（`getpid`）与 Mach-O 名（`_getpid`）。
+  - `resolve` 始终按系统库优先：先 `/usr/lib/system/`、`/usr/lib/libSystem.B.dylib`、dyld，未命中再查主程序与第三方镜像，以规避 `DYLD_INSERT_LIBRARIES` 顶替；仅查找已加载模块，不触发 `dlopen`。
 
 ## 安全性边界
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；
-- Linux/Android 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
+- Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 
 ## 开源协议 (License)
 

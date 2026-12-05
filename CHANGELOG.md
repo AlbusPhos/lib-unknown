@@ -13,6 +13,13 @@
 
 ## [Unreleased]
 
+### Added
+- `lib-unknown-sys` 新增 macOS Mach-O 零导入自举符号解析（`"sys-unix"`，x86_64 / aarch64）：
+  - 通过 Mach trap `task_info(TASK_DYLD_INFO)`（MIG 消息 3405、flavor 17）取得 `dyld_all_image_infos` 并遍历 `infoArray`；Mach IPC 不可用时回退 `shared_region_check_np`（BSD syscall 294）+ dyld shared cache 的 `imagesText` / `images` 列表。
+  - 解析 Mach-O `__TEXT` / `__LINKEDIT` 与 `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，支持 regular、Absolute、Re-export、`STUB_AND_RESOLVER`（等价 `STT_GNU_IFUNC`），拒绝 TLS；C 名与 Mach-O 名（带前导 `_`）均可查询。
+  - `resolve` 在 macOS 上同样按系统库优先（`/usr/lib/system/`、`libSystem.B.dylib`、dyld）查找，以规避 `DYLD_INSERT_LIBRARIES` 同名符号顶替；与 ELF / PE 实现共用 32 槽位 LRU 缓存。
+- `lib-unknown-sys` 新增 macOS Mach trap 内部封装（`mach_trap0/2/4`、`mach_msg_trap`）与 `constants::macos::mach` 编号表。
+
 ---
 
 ## [0.6.3] - 2026-12-03

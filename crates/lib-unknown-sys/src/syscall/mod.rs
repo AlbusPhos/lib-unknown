@@ -77,6 +77,15 @@ mod imp;
 
 // 不支持的目标不会编译本模块（见 crate 根的 `#[cfg]`），因此不需要占位 `imp`。
 
+/// macOS 专用 Mach trap 原语（crate 内部使用，不对外公开）。
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) mod mach {
+    pub(crate) use super::imp::{mach_msg_trap, mach_trap0, mach_trap2, mach_trap4};
+}
+
 // =========================================================================
 // 纯数值常量表：不依赖 `lib-unknown-errors`
 // =========================================================================

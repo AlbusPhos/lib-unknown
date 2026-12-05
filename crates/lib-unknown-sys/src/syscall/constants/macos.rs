@@ -47,3 +47,18 @@ pub const RENAMEAT: usize = 465;
 pub const FSTATAT: usize = 469;
 pub const READLINKAT: usize = 473;
 pub const PTRACE: usize = 26;
+
+/// `shared_region_check_np`：返回进程内 dyld shared cache 首个 mapping 的基址。
+pub const SHARED_REGION_CHECK_NP: usize = 294;
+
+/// Mach trap 编号（正数；实际调用在 aarch64 上取负，在 x86_64 上 OR `0x1000000`）。
+pub mod mach {
+    #![allow(missing_docs)] // trap 号表：语义由 XNU `syscall_sw.h` 统一说明
+
+    pub const PORT_DEALLOCATE: usize = 18;
+    pub const PORT_MOD_REFS: usize = 19;
+    pub const REPLY_PORT: usize = 26;
+    pub const TASK_SELF: usize = 28;
+    pub const MSG_TRAP: usize = 31;
+    pub const MSG2_TRAP: usize = 47;
+}
