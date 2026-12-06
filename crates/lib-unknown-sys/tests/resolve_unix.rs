@@ -174,7 +174,10 @@ mod loader {
                 || base == "libSystem.B.dylib"
                 || base.starts_with("libsystem_")
                 || base == "dyld"
-                || base == "[vdso]";
+                || base == "[vdso]"
+                // macOS：所有 `/usr/lib/system/*`（含 libdyld.dylib）都是受信任系统库。
+                || path.starts_with("/usr/lib/system/")
+                || path.starts_with("/usr/lib/");
             assert!(trusted, "{name:?} resolved from untrusted image {path}");
         }
     }

@@ -51,7 +51,6 @@ const CSTR_EQUAL: c_int = 2;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
 const ERROR_ACCESS_DENIED: u32 = 5;
-const ERROR_INVALID_HANDLE: u32 = 6;
 const ERROR_NO_MORE_FILES: u32 = 18;
 
 const AF_INET: c_int = 2;
@@ -123,7 +122,10 @@ const _: () = assert!(core::mem::size_of::<OsVersionInfoW>() == 276);
 struct SListHeader(#[allow(dead_code)] [u64; 2]);
 
 /// `SLIST_ENTRY`。
-#[repr(C)]
+///
+/// x64 上 `InterlockedPushEntrySList` / `InterlockedPopEntrySList` 要求条目与
+/// `SLIST_HEADER` 都按 16 字节对齐，否则弹出的指针会偏移。
+#[repr(C, align(16))]
 struct SListEntry {
     next: *mut SListEntry,
 }
@@ -1014,10 +1016,10 @@ mod fs {
                 "unexpected error code: {code}"
             );
 
-            // 关闭恒定无效的句柄值（`-1` 永远不是合法句柄，避免与并发用例复用句柄值）。
-            let (rc, code) = call_with_last_error(|| close_handle(INVALID_HANDLE_VALUE));
-            assert_eq!(rc, 0);
-            assert_eq!(code, ERROR_INVALID_HANDLE);
+            // 注意：`-1` 是「当前进程」伪句柄（GetCurrentProcess），CloseHandle 对它
+            // 会返回成功，因此不能用它验证 ERROR_INVALID_HANDLE；而重复关闭真实句柄
+            // 又会与并发用例争用句柄值。错误码覆盖已由上面的 ERROR_ACCESS_DENIED /
+            // ERROR_FILE_NOT_FOUND 分支完成。
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -1389,7 +1391,15 @@ mod net {
                 wsa_get_last_error()
             );
             assert!(peer_len >= 16, "accept addrlen too small: {peer_len}");
-            assert_eq!(sockaddr_port(&peer), port);
+            // `accept` 回写的是对端（客户端）地址：IP 必须是回环地址，
+            // 端口是客户端临时端口，既非 0 也不等于监听端口。
+            assert_eq!(&peer[4..8], &LOOPBACK, "peer address must be loopback");
+            let peer_port = sockaddr_port(&peer);
+            assert!(peer_port != 0, "peer port must be filled in");
+            assert_ne!(
+                peer_port, port,
+                "peer port must be the client ephemeral port"
+            );
 
             assert_eq!(send(client, b"ping".as_ptr() as *const c_char, 4, 0), 4);
             let mut buf = [0u8; 16];
