@@ -47,7 +47,7 @@ cargo add lib-unknown
 
 ```toml
 [dependencies]
-lib-unknown = "0.6"
+lib-unknown = "0.7"
 ```
 
 基本用法（默认特性已包含 `types`）：
@@ -241,11 +241,11 @@ Feature，因此其他依赖仍可能额外启用功能。
 | 核心入口 / 类型  | 角色定位           | 职责说明                                                                                   |
 |:-----------------|:-------------------|:-------------------------------------------------------------------------------------------|
 | [`rand`]         | **随机源**         | 多源熵混合与 SplitMix64 / Xoshiro / CWG / ChaCha 四族 PRNG；`std` 下默认每线程 CWG128 取数 |
-| [`sys`]          | **系统接口**       | 裸系统调用（多架构内联汇编）、零导入 ELF / Mach-O 符号解析与 Windows DLL 动态符号解析               |
+| [`sys`]          | **系统接口**       | 裸系统调用（多架构内联汇编）、零导入 ELF / Mach-O 符号解析与 Windows DLL 动态符号解析      |
 | [`crypto`]       | **密码与混淆**     | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、常数时间 PKCS#7 / ISO-7816 填充                    |
 | [`types`]        | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
 | [`hide`]         | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
-| [`lock`]         | **惰性初始化**     | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；默认自旋，`std` 下自动切换阻塞包装              |
+| [`lock`]         | **惰性初始化**     | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；默认自旋，`std` 下自动切换阻塞包装           |
 | [`opaque`]       | **不透明谓词**     | 编译期随机恒真 / 恒假谓词、`verify` 校验分发与 `cfg_if!` / `cfg_match!` 宏                 |
 | [`polymorphism`] | **编译期多态**     | `#[poly]` 内联 / 冷热属性与 `poly_branch!` / `poly_select!` / `const_random!` 过程宏       |
 | [`hash`]         | **轻量哈希**       | 混淆轮函数强化的 `LightHasher` 与无 std 定容 `SHashMap`                                    |
@@ -258,7 +258,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 [`crypto`]: https://docs.rs/lib-unknown/latest/lib_unknown/crypto/index.html
 [`types`]: https://docs.rs/lib-unknown/latest/lib_unknown/types/index.html
 [`hide`]: https://docs.rs/lib-unknown/latest/lib_unknown/hide/index.html
-[`lock`]: https://docs.rs/lib-unknown/latest/lib_unknown/lazy/index.html
+[`lock`]: https://docs.rs/lib-unknown/latest/lib_unknown/lock/index.html
 [`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
 [`polymorphism`]: https://docs.rs/lib-unknown/latest/lib_unknown/polymorphism/index.html
 [`hash`]: https://docs.rs/lib-unknown/latest/lib_unknown/hash/index.html
@@ -283,44 +283,44 @@ Feature，因此其他依赖仍可能额外启用功能。
 
 本项目支持以下 [Cargo features](https://doc.rust-lang.org/cargo/reference/features.html)：
 
-| Feature           | 默认启用 | 依赖                                                                                                             | 说明                                                                        |
-|:------------------|:--------:|:-----------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------|
-| `default`         |    ✅    | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding`                                                     | 默认启用的标准特性集合                                                      |
-| `std`             |    ❌    | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std`                                                         | 启用标准库；关闭 `no_std`，同步原语切换为 `std::sync` 阻塞实现              |
-| `alloc`           |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件                            |
-| `rand`            |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`                                                                    | 全部随机数能力；`rand-cwg` 由 `rand-default` 启用                           |
-| `rand-default`    |    ✅    | `rand-seed`, `rand-core`, `rand-cwg`                                                                             | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG）                       |
-| `rand-seed`       |    ✅    | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed`                                                      | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
-| `rand-core`       |    ✅    | `rand-splitmix64`, `crypto-core`, `lib-unknown-rand/rand-core`                                                   | `RngCore` / `Rng` 等核心 trait 与全局便捷接口                               |
-| `rand-splitmix64` |    ✅    | `crypto-core`                                                                                                    | SplitMix64 生成器（含原子共享变体）                                         |
-| `rand-cwg`        |    ✅    | `crypto-core`                                                                                                    | CWG 64 / 128 位生成器                                                       |
-| `rand-chacha`     |    ✅    | `crypto-core`                                                                                                    | ChaCha 8 / 12 / 14 / 20 轮生成器                                            |
-| `rand-xoshiro`    |    ✅    | `crypto-core`                                                                                                    | xoshiro256 / xoroshiro128 四种变体                                          |
-| `sys`             |    ✅    | `sys-win`, `sys-unix`                                                                                            | 全部系统接口                                                                |
-| `sys-syscall`     |    ✅    | `dep:lib-unknown-sys`                                                                                            | 兼容别名：裸 `syscall0`–`syscall6` 已随 crate 始终可用                      |
-| `sys-win`         |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win`                                                                 | Windows DLL 动态符号解析（仅 Windows 目标编译）                             |
-| `sys-unix`        |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装                    |
-| `sys-win-evasion-fsgsbase` |    ❌    | `sys-win`, `lib-unknown-sys/sys-win-evasion-fsgsbase`                                                                     | 仅 Windows x86_64：用 `RDGSBASE` 取代 `gs:[0x60]` 读取 PEB；需 FSGSBASE，无运行时回退 |
-| `types`           |    ✅    | `types-str`, `types-buffer`, `types-cstr`                                                                        | 全部擦除式安全容器                                                          |
-| `types-buffer`    |    ✅    | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer`                                                        | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等）                      |
-| `types-str`       |    ✅    | `types-buffer`                                                                                                   | UTF-8 安全字符串容器                                                        |
-| `types-cstr`      |    ✅    | `types-buffer`                                                                                                   | NUL 结尾 C 字符串容器                                                       |
-| `crypto`          |    ✅    | `crypto-core`, `crypto-mse`, `crypto-chacha20`, `crypto-mse2`                                                    | 全部密码与混淆能力                                                          |
-| `crypto-core`     |    ✅    | `lock`, `dep:lib-unknown-crypto`, `lib-unknown-crypto/crypto-core`                                               | S/P 盒、填充、置换与混合原语（`mix` / `mix2` 可逆置换族）                   |
-| `crypto-mse`      |    ✅    | `crypto-core`                                                                                                    | MSE 第一代字节级混淆                                                        |
-| `crypto-mse2`     |    ✅    | `crypto-core`                                                                                                    | MSE2 64 字节分组混淆                                                        |
-| `crypto-chacha20` |    ✅    | `crypto-core`                                                                                                    | RFC 8439 ChaCha20                                                           |
-| `hash`            |    ✅    | `hash-core`, `hash-hashmap`, `lib-unknown-hash/hash-seed`                                                        | 轻量哈希与定容哈希表                                                        |
-| `hash-core`       |    ✅    | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
-| `hash-hashmap`    |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                      |
-| `lock`            |    ✅    | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy`                                                             | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装          |
-| `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                    |
-| `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                      |
-| `encoding`        |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                   |
-| `encoding-hex`    |    ✅    | —                                                                                                                | 十六进制编解码                                                              |
-| `encoding-hb2`    |    ✅    | `crypto-core`                                                                                                    | HB2 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写）                    |
-| `encoding-base64` |    ✅    | —                                                                                                                | Base64 编解码（含 URL-safe 字母表）                                         |
-| `compiletest`     |    ❌    | `dep:lib-unknown-compiletest`, `std`                                                                             | 动态编译运行代码片段（仅开发期）                                            |
+| Feature                    | 默认启用 | 依赖                                                                                                             | 说明                                                                                  |
+|:---------------------------|:--------:|:-----------------------------------------------------------------------------------------------------------------|:--------------------------------------------------------------------------------------|
+| `default`                  |    ✅    | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding`                                                     | 默认启用的标准特性集合                                                                |
+| `std`                      |    ❌    | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std`                                                        | 启用标准库；关闭 `no_std`，同步原语切换为 `std::sync` 阻塞实现                        |
+| `alloc`                    |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件                                      |
+| `rand`                     |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`                                                                    | 全部随机数能力；`rand-cwg` 由 `rand-default` 启用                                     |
+| `rand-default`             |    ✅    | `rand-seed`, `rand-core`, `rand-cwg`                                                                             | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG）                                 |
+| `rand-seed`                |    ✅    | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed`                                                      | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed`           |
+| `rand-core`                |    ✅    | `rand-splitmix64`, `crypto-core`, `lib-unknown-rand/rand-core`                                                   | `RngCore` / `Rng` 等核心 trait 与全局便捷接口                                         |
+| `rand-splitmix64`          |    ✅    | `crypto-core`                                                                                                    | SplitMix64 生成器（含原子共享变体）                                                   |
+| `rand-cwg`                 |    ✅    | `crypto-core`                                                                                                    | CWG 64 / 128 位生成器                                                                 |
+| `rand-chacha`              |    ✅    | `crypto-core`                                                                                                    | ChaCha 8 / 12 / 14 / 20 轮生成器                                                      |
+| `rand-xoshiro`             |    ✅    | `crypto-core`                                                                                                    | xoshiro256 / xoroshiro128 四种变体                                                    |
+| `sys`                      |    ✅    | `sys-win`, `sys-unix`                                                                                            | 全部系统接口                                                                          |
+| `sys-syscall`              |    ✅    | `dep:lib-unknown-sys`                                                                                            | 兼容别名：裸 `syscall0`–`syscall6` 已随 crate 始终可用                                |
+| `sys-win`                  |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win`                                                                 | Windows DLL 动态符号解析（仅 Windows 目标编译）                                       |
+| `sys-unix`                 |    ✅    | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix`                                                                | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装                 |
+| `sys-win-evasion-fsgsbase` |    ❌    | `sys-win`, `lib-unknown-sys/sys-win-evasion-fsgsbase`                                                            | 仅 Windows x86_64：用 `RDGSBASE` 取代 `gs:[0x60]` 读取 PEB；需 FSGSBASE，无运行时回退 |
+| `types`                    |    ✅    | `types-str`, `types-buffer`, `types-cstr`                                                                        | 全部擦除式安全容器                                                                    |
+| `types-buffer`             |    ✅    | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer`                                                        | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等）                                |
+| `types-str`                |    ✅    | `types-buffer`                                                                                                   | UTF-8 安全字符串容器                                                                  |
+| `types-cstr`               |    ✅    | `types-buffer`                                                                                                   | NUL 结尾 C 字符串容器                                                                 |
+| `crypto`                   |    ✅    | `crypto-core`, `crypto-mse`, `crypto-chacha20`, `crypto-mse2`                                                    | 全部密码与混淆能力                                                                    |
+| `crypto-core`              |    ✅    | `lock`, `dep:lib-unknown-crypto`, `lib-unknown-crypto/crypto-core`                                               | S/P 盒、填充、置换与混合原语（`mix` / `mix2` 可逆置换族）                             |
+| `crypto-mse`               |    ✅    | `crypto-core`                                                                                                    | MSE 第一代字节级混淆                                                                  |
+| `crypto-mse2`              |    ✅    | `crypto-core`                                                                                                    | MSE2 64 字节分组混淆                                                                  |
+| `crypto-chacha20`          |    ✅    | `crypto-core`                                                                                                    | RFC 8439 ChaCha20                                                                     |
+| `hash`                     |    ✅    | `hash-core`, `hash-hashmap`, `lib-unknown-hash/hash-seed`                                                        | 轻量哈希与定容哈希表                                                                  |
+| `hash-core`                |    ✅    | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                                       |
+| `hash-hashmap`             |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                                |
+| `lock`                     |    ✅    | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy`                                                             | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装                    |
+| `opaque`                   |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                              |
+| `reproducible`             |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                                |
+| `encoding`                 |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                             |
+| `encoding-hex`             |    ✅    | —                                                                                                                | 十六进制编解码                                                                        |
+| `encoding-hb2`             |    ✅    | `crypto-core`                                                                                                    | HB2 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写）                              |
+| `encoding-base64`          |    ✅    | —                                                                                                                | Base64 编解码（含 URL-safe 字母表）                                                   |
+| `compiletest`              |    ❌    | `dep:lib-unknown-compiletest`, `std`                                                                             | 动态编译运行代码片段（仅开发期）                                                      |
 
 最小化构建示例：
 

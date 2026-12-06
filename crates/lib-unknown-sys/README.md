@@ -24,7 +24,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-sys = { version = "0.6", features = ["sys"] }
+lib-unknown-sys = { version = "0.7", features = ["sys"] }
 ```
 
 基本用法（以 Linux 下调用 `sys_getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：
@@ -70,13 +70,13 @@ fn main() {}
 
 ## 特性标志 (Feature Flags)
 
-| Feature        | 默认启用 | 说明                                                        |
-|:---------------|:--------:|:------------------------------------------------------------|
-| `sys`          |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                    |
-| `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析 |
-| `sys-win`      |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                         |
-| `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                           |
-| `sys-win-evasion-fsgsbase` | ❌    | 仅 Windows x86_64：用 `RDGSBASE` 取 TEB 基址后取 PEB，移除 `gs:[0x60]` 机器码特征；需 FSGSBASE 可用 |
+| Feature                    | 默认启用 | 说明                                                                                                |
+|:---------------------------|:--------:|:----------------------------------------------------------------------------------------------------|
+| `sys`                      |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                                                            |
+| `sys-unix`                 |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析                                         |
+| `sys-win`                  |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                                                                 |
+| `reproducible`             |    ❌    | 固定内部 `#[poly]` 编译期多态决策                                                                   |
+| `sys-win-evasion-fsgsbase` |    ❌    | 仅 Windows x86_64：用 `RDGSBASE` 取 TEB 基址后取 PEB，移除 `gs:[0x60]` 机器码特征；需 FSGSBASE 可用 |
 
 > 裸系统调用 `syscall` 模块不再受任何 feature 门控：在受支持目标上始终可用。
 

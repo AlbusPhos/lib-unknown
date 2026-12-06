@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-hide = "0.6"
+lib-unknown-hide = "0.7"
 ```
 
 基本用法：

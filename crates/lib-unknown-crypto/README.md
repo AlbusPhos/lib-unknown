@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-crypto = "0.6"
+lib-unknown-crypto = "0.7"
 ```
 
 基本用法（默认启用 `"crypto"` 聚合（含 `"crypto-chacha20"`）；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：

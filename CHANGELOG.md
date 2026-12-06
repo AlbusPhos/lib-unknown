@@ -13,6 +13,10 @@
 
 ## [Unreleased]
 
+---
+
+## [0.7.0] - 2026-12-06
+
 ### Added
 - `lib-unknown-lock` 新增可选 `"std"` feature：默认 `no_std` 原子自旋实现保持不变，启用后 `OnceLock` / `LazyLock` / `Mutex` / `RwLock` 自动切换为 `std::sync` 阻塞包装，等待与加锁复用操作系统级原语；两种模式共享公开签名，`OnceLock` / `LazyLock` 的中毒语义保持一致，`std` 锁在检测到中毒时 panic。
 - `lib-unknown-lock` 新增 `Mutex` / `MutexGuard` 与 `RwLock` / `RwLockReadGuard` / `RwLockWriteGuard`：默认模式基于原子自旋，`std` 模式包装 `std::sync` 对应类型；支持 `const fn new`、`try_lock` / `try_read` / `try_write`、`get_mut`、`into_inner`，并在 `no_std` 模式提供 `RwLockWriteGuard::downgrade`。
@@ -449,7 +453,10 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.3...v0.7.0
+[0.6.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.4.2...v0.5.0

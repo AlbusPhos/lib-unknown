@@ -93,15 +93,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
       - name: Extract changelog section
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
           awk -v ver="$VERSION" '
             index($0, "## [" ver "]") == 1 { found = 1; next }
             found && (/^## \[/ || /^\[[^]]+\]:/ || /^---[[:space:]]*$/) { exit }
@@ -113,18 +109,16 @@ jobs:
               for (i = start; i <= n; i++) print lines[i]
             }
           ' CHANGELOG.md > release-notes.md
+
           if [ -s release-notes.md ]; then
             echo "Using CHANGELOG entry for $VERSION"
+            printf '\n' >> release-notes.md
           else
             echo "::warning::CHANGELOG.md has no entry for $VERSION, falling back to Full Changelog"
-            if [ -n "$PREV_TAG" ]; then
-              printf '**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
-                "$GITHUB_REPOSITORY" "$PREV_TAG" "$GITHUB_REF_NAME" > release-notes.md
-            else
-              printf '**Full Changelog**: https://github.com/%s/commits/%s\n' \
-                "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" > release-notes.md
-            fi
           fi
+
+          printf '**Full Changelog**: https://github.com/%s/commits/%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> release-notes.md
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
