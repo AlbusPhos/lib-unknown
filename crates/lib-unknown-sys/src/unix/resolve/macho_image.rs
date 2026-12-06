@@ -761,6 +761,17 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
         return None;
     }
 
+    #[cfg(test)]
+    {
+        let raw_id = unsafe { read_unaligned::<i32>(base.wrapping_add(MACH_MSG_ID_OFFSET)) };
+        let raw_size = unsafe { read_unaligned::<u32>(base.wrapping_add(MACH_MSG_SIZE_OFFSET)) };
+        let raw_rc = unsafe { read_unaligned::<i32>(base.wrapping_add(TASK_INFO_RET_OFFSET)) };
+        let raw_cnt = unsafe { read_unaligned::<u32>(base.wrapping_add(TASK_INFO_COUNT_OFFSET)) };
+        std::eprintln!(
+            "task_info raw reply: id={raw_id:#x} size={raw_size} rc={raw_rc} cnt={raw_cnt}"
+        );
+    }
+
     // SAFETY: 回复由内核写入同一缓冲区，`msgh_size` 已校验。
     let msgh_id = unsafe { read_unaligned::<i32>(base.wrapping_add(MACH_MSG_ID_OFFSET)) };
     if msgh_id != TASK_INFO_MSG_ID as i32 {
