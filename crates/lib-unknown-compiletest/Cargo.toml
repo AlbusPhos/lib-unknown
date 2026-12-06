@@ -16,6 +16,9 @@ categories = ["development-tools::testing"]
 [dependencies]
 lib-unknown-errors = { workspace = true }
 
+[features]
+default = []
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

@@ -18,9 +18,9 @@ lib-unknown-polymorphism = { workspace = true, optional = true }
 lib-unknown-crypto = { workspace = true, optional = true }
 
 [features]
-default = ["encoding-hex", "encoding-base64"]
+default = ["encoding"]
 alloc = []
-reproducible = ["lib-unknown-polymorphism?/reproducible"]
+reproducible = ["lib-unknown-polymorphism?/reproducible", "lib-unknown-crypto?/reproducible"]
 
 encoding-hex = ["dep:lib-unknown-polymorphism"]
 encoding-hb2 = [

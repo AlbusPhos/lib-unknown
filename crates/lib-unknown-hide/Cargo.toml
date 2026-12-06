@@ -19,8 +19,8 @@ lib-unknown-lock = { workspace = true, optional = true }
 
 [features]
 default = []
-lazy = ["dep:lib-unknown-lock"]
-reproducible = ["lib-unknown-polymorphism/reproducible"]
+hide-lazy = ["dep:lib-unknown-lock"]
+reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock?/reproducible"]
 
 [package.metadata.docs.rs]
 all-features = true

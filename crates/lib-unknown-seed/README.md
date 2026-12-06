@@ -9,7 +9,7 @@
 
 ---
 
-`lib-unknown-seed` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供无标准库、无 libc 的运行时硬件熵采集与种子派生能力（在门面启用 `"rand-seed"` / `"rand"` 时经 `lib_unknown::rand::seed` 导出，亦可在 `"hash"` 的 `"seed"` 特性下使用）。
+`lib-unknown-seed` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供无标准库、无 libc 的运行时硬件熵采集与种子派生能力（在门面启用 `"rand-seed"` / `"rand"` 时经 `lib_unknown::rand::seed` 导出，亦可在 `"hash"` 的 `"hash-seed"` 特性下使用）。
 
 它通过内联汇编直接读取多架构时间戳/计数器（`probe`）、ASLR 寄存器与栈地址特征、以及硬件 TRNG 指令（`trng`），再经多轮缓存读写抖动与混淆混合生成 64 位与 128 位种子（`seed` / `seed128`）。
 

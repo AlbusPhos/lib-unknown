@@ -34,11 +34,11 @@ impl<K, V, const N: usize> SHashMap<K, V, N> {
         K: Hash + Eq,
     {
         Self::with_seed({
-            #[cfg(feature = "seed")]
+            #[cfg(feature = "hash-seed")]
             {
                 lib_unknown_seed::seed()
             }
-            #[cfg(not(feature = "seed"))]
+            #[cfg(not(feature = "hash-seed"))]
             {
                 0x9e3779b97f4a7c15
             }

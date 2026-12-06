@@ -14,7 +14,7 @@
 /// `lib_unknown_hide::const_random!` 与 `hide_array!` 内部路径兼容。
 pub use lib_unknown_polymorphism::const_random;
 
-#[cfg(feature = "lazy")]
+#[cfg(feature = "hide-lazy")]
 /// 惰性容器，供 `hide_array_lazy!` 展开使用。
 pub use lib_unknown_lock as lazy;
 
@@ -63,8 +63,8 @@ macro_rules! hide_array {
 
 /// 声明一个以 [`hide_array!`] 初始化、首次访问才还原的 `static LazyLock<[T; N]>`。
 ///
-/// 需要启用 `"lazy"` 特性。
-#[cfg(feature = "lazy")]
+/// 需要启用 `"hide-lazy"` 特性。
+#[cfg(feature = "hide-lazy")]
 #[macro_export]
 macro_rules! hide_array_lazy {
     (

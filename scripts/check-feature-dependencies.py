@@ -48,10 +48,10 @@ def check(label, package, features, required=(), excluded=(), target=None):
 facade = "lib-unknown"
 for package, expected, excluded in [
     ("lib-unknown-types", ["types", "types-buffer", "types-str", "types-cstr"], ["alloc"]),
-    ("lib-unknown-encoding", ["encoding-hex", "encoding-base64"], ["encoding-hb2", "alloc"]),
-    ("lib-unknown-hash", ["hash", "hash-core", "hash-hashmap"], ["seed"]),
-    ("lib-unknown-rand", ["rand-default", "rand-core", "rand-seed", "rand-cwg"], ["std", "rand-chacha", "rand-xoshiro"]),
-    ("lib-unknown-crypto", ["crypto-core", "crypto-chacha20"], ["crypto-mse", "crypto-mse2"]),
+    ("lib-unknown-encoding", ["encoding", "encoding-hex", "encoding-base64", "encoding-hb2"], ["alloc"]),
+    ("lib-unknown-hash", ["hash", "hash-core", "hash-hashmap", "hash-seed"], []),
+    ("lib-unknown-rand", ["rand", "rand-default", "rand-core", "rand-seed", "rand-cwg", "rand-chacha", "rand-xoshiro"], ["std"]),
+    ("lib-unknown-crypto", ["crypto", "crypto-core", "crypto-chacha20", "crypto-mse", "crypto-mse2"], []),
 ]:
     data = graph(package, [], defaults=True)
     for feature in expected:

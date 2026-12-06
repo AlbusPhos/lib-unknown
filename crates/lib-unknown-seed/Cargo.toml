@@ -21,6 +21,10 @@ wasm-bindgen = { workspace = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "wasi"))'.dependencies]
 wasi = { workspace = true }
 
+[features]
+default = []
+reproducible = []
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

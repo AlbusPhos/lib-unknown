@@ -22,7 +22,7 @@
 lib-unknown-rand = "0.6"
 ```
 
-基本用法（默认启用 `"rand-default"`；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
+基本用法（默认启用 `"rand"` 聚合；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
 
 ```rust
 #[cfg(all(feature = "rand-core", feature = "rand-cwg", feature = "rand-seed"))]
@@ -58,12 +58,12 @@ fn main() {}
 |:--------|:--------:|:-----|
 | `std` | ❌ | 启用标准库并蕴含 `alloc`；全局默认接口切换为 `thread_local!` 每线程独立 `Cwg128`（`no_std` 下回退为原子 `SplitMix64Atomic`） |
 | `alloc` | ❌ | 为 `Rng` 启用依赖 `Vec` 的分配辅助方法 |
-| `rand` | ❌ | 聚合启用 `rand-default`、`rand-chacha`、`rand-xoshiro`、`rand-cwg` |
+| `rand` | ✅ | 聚合启用 `rand-default`、`rand-chacha`、`rand-xoshiro`、`rand-cwg` |
 | `rand-default` | ✅ | 聚合启用 `rand-seed`、`rand-core`、`rand-cwg` |
 | `rand-seed` | ✅ | 启用运行时硬件熵源 `lib-unknown-seed` |
 | `rand-core` | ✅ | 启用核心 trait 与全局便捷接口 |
 | `rand-splitmix64` / `rand-cwg` | ✅ | 启用 SplitMix64 和 CWG 生成器 |
-| `rand-chacha` / `rand-xoshiro` | ❌ | 按需启用 ChaCha 和 Xoshiro 生成器 |
+| `rand-chacha` / `rand-xoshiro` | ✅ | ChaCha 和 Xoshiro 生成器（由 `rand` 聚合启用） |
 | `reproducible` | ❌ | 固定内部 `#[poly]` 编译期多态决策 |
 
 ## 平台与环境支持

@@ -22,14 +22,14 @@ lib-unknown-hide = { workspace = true, optional = true }
 lib-unknown-rand = { path = "../lib-unknown-rand", default-features = false, features = ["rand-seed", "rand-core", "rand-cwg", "std"] }
 
 [features]
-default = ["crypto-chacha20"]
-reproducible = ["lib-unknown-polymorphism?/reproducible"]
+default = ["crypto"]
+reproducible = ["lib-unknown-polymorphism?/reproducible", "lib-unknown-hide?/reproducible"]
 
 crypto-core = [
     "dep:lib-unknown-polymorphism",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
-    "lib-unknown-hide/lazy",
+    "lib-unknown-hide/hide-lazy",
 ]
 crypto-mse = ["crypto-core"]
 crypto-mse2 = ["crypto-core"]

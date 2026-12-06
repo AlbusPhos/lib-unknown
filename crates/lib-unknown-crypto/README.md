@@ -22,7 +22,7 @@
 lib-unknown-crypto = "0.6"
 ```
 
-基本用法（默认启用 `"crypto-chacha20"`；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
+基本用法（默认启用 `"crypto"` 聚合（含 `"crypto-chacha20"`）；示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
 
 ```rust
 #[cfg(feature = "crypto-chacha20")]
@@ -54,11 +54,11 @@ fn main() {}
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
-| `crypto` | ❌ | 聚合启用 `crypto-core`、`crypto-mse`、`crypto-mse2` 与 `crypto-chacha20` |
+| `crypto` | ✅ | 聚合启用 `crypto-core`、`crypto-mse`、`crypto-mse2` 与 `crypto-chacha20` |
 | `crypto-core` | ✅ | 启用基础置换、填充、混洗与浮点替身原语（由 `crypto-chacha20` 启用） |
 | `crypto-chacha20` | ✅ | 启用 ChaCha20 模块 |
-| `crypto-mse` | ❌ | 启用 MSE 字节级混淆模块 |
-| `crypto-mse2` | ❌ | 启用 MSE2 分组混淆模块 |
+| `crypto-mse` | ✅ | 启用 MSE 字节级混淆模块 |
+| `crypto-mse2` | ✅ | 启用 MSE2 分组混淆模块 |
 | `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
 
 ## 平台与环境支持

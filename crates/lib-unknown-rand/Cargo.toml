@@ -24,10 +24,16 @@ lib-unknown-seed = { workspace = true, optional = true }
 lib-unknown-seed = { path = "../lib-unknown-seed" }
 
 [features]
-default = ["rand-default"]
+default = ["rand"]
 std = ["alloc"]
 alloc = []
-reproducible = ["lib-unknown-polymorphism?/reproducible"]
+reproducible = [
+    "lib-unknown-polymorphism?/reproducible",
+    "lib-unknown-hide?/reproducible",
+    "lib-unknown-lock?/reproducible",
+    "lib-unknown-crypto?/reproducible",
+    "lib-unknown-seed?/reproducible",
+]
 
 rand-seed = ["dep:lib-unknown-seed"]
 rand-core = [

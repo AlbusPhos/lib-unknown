@@ -31,6 +31,9 @@
 - `lib-unknown-sys` 新增 macOS Mach trap 内部封装（`mach_trap0/2/4`、`mach_msg_trap`）与 `constants::macos::mach` 编号表。
 
 ### Changed
+- 按 `CONTRIBUTING.md` §2.2 统一子 crate 默认聚合：`lib-unknown-crypto` / `lib-unknown-encoding` / `lib-unknown-rand` 的 `default` 分别改为 `crypto` / `encoding` / `rand` 聚合特性；`lib-unknown-seed` / `lib-unknown-compiletest` 补齐显式 `default`。
+- **[BREAKING]** `lib-unknown-hash` 的 `seed` 子特性更名为 `hash-seed` 并纳入 `hash` 聚合；`lib-unknown-hide` 的 `lazy` 子特性更名为 `hide-lazy`；门面 `rand-seed` / `hash` / `lock` 与 `lib-unknown-crypto` / `hash` / `opaque` 同步更新引用。
+- `lib-unknown-crypto` / `encoding` / `hash` / `rand` / `hide` 的 `reproducible` 转发补齐已启用的可选依赖（`?/reproducible`）；`lib-unknown-rand` 转发 `lib-unknown-seed?/reproducible`，确保可复现构建覆盖整条依赖链。
 - `lib-unknown-sys` 的 `resolve` 冷路径引入 `lib-unknown-lock::OnceLock` 做非阻塞一次性缓存：Linux/Android 缓存 `r_debug.r_map` 链表头（后续符号缓存未命中不再触发 `/proc/self/auxv` 的 open/read/close），macOS 缓存 `dyld_all_image_infos` 地址与只读的 dyld shared cache 镜像表；全部经 `OnceLock::set` 最佳努力发布，竞争失败立即返回，保持冷路径「绝不阻塞」的既有约束。
 - 门面 `lib-unknown` 的 `"std"` feature 现在转发 `lib-unknown-lock?/std`，启用标准库时惰性初始化与同步原语自动切换到 `std::sync` 阻塞实现。
 - **[BREAKING]** `lib-unknown-lazy` 更名为 `lib-unknown-lock`，门面 `lib-unknown` 的 `"lazy"` feature 同步更名为 `"lock"`；`lib_unknown::lazy` 模块名保持不变，底层依赖改名为 `lib-unknown-lock`。

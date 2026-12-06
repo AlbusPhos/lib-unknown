@@ -11,7 +11,7 @@
 
 `lib-unknown-hash` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供 32 字节分块多泳道乘法链哈希器 `LightHasher` 与无 `std` / 无 `alloc` 定容开放寻址哈希表 `SHashMap`（在门面启用 `"hash"` 系列 feature 时经 `lib_unknown::hash` 导出）。
 
-内部轮常数通过 `hide_array_lazy!` 在编译期混淆存储、首次使用时还原；在启用 `"seed"` 特性时，`SHashMap::new()` 会调用 `lib-unknown-seed` 动态采样运行时种子以缓解哈希碰撞攻击。
+内部轮常数通过 `hide_array_lazy!` 在编译期混淆存储、首次使用时还原；在启用 `"hash-seed"` 特性时，`SHashMap::new()` 会调用 `lib-unknown-seed` 动态采样运行时种子以缓解哈希碰撞攻击。
 
 ## 快速开始
 
@@ -53,10 +53,10 @@ fn main() {}
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
-| `hash` | ✅ | 聚合启用 `hash-core` 与 `hash-hashmap` |
+| `hash` | ✅ | 聚合启用 `hash-core`、`hash-hashmap` 与 `hash-seed` |
 | `hash-core` | ✅ | 启用 `LightHasher` 与 `LightBuildHasher` |
 | `hash-hashmap` | ✅ | 启用 `SHashMap` 定容哈希表（蕴含 `hash-core`） |
-| `seed` | ❌ | 使 `SHashMap::new()` 使用 `lib-unknown-seed` 动态播种（蕴含 `hash-hashmap`） |
+| `hash-seed` | ✅ | 使 `SHashMap::new()` 使用 `lib-unknown-seed` 动态播种（蕴含 `hash-hashmap`） |
 | `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
 
 ## 平台与环境支持

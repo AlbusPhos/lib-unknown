@@ -15,7 +15,7 @@
 
 ## 快速开始
 
-添加依赖（默认启用 hex 与 base64；HB2 需额外开启 `encoding-hb2` 或 `encoding`）：
+添加依赖（默认启用 `encoding` 聚合，含 hex / base64 / hb2）：
 
 ```toml
 [dependencies]
@@ -55,10 +55,10 @@ fn main() {}
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
 | `alloc` | ❌ | 为各模块启用返回 `Vec<u8>` / `String` 的堆分配便捷接口 |
-| `encoding` | ❌ | 聚合启用 `encoding-hex`、`encoding-base64` 与 `encoding-hb2` |
+| `encoding` | ✅ | 聚合启用 `encoding-hex`、`encoding-base64` 与 `encoding-hb2` |
 | `encoding-hex` | ✅ | 启用 `hex` 模块 |
 | `encoding-base64` | ✅ | 启用 `base64` 模块 |
-| `encoding-hb2` | ❌ | 启用 `hb2` 模块（依赖 `lib-unknown-crypto/crypto-core`） |
+| `encoding-hb2` | ✅ | 启用 `hb2` 模块（依赖 `lib-unknown-crypto/crypto-core`） |
 | `reproducible` | ❌ | 固定内部 `#[poly]` 编译期多态决策 |
 
 ## 平台与环境支持

@@ -23,19 +23,21 @@ default = ["hash"]
 reproducible = [
     "lib-unknown-polymorphism?/reproducible",
     "lib-unknown-hide?/reproducible",
+    "lib-unknown-seed?/reproducible",
 ]
 
 hash-core = [
     "dep:lib-unknown-hide",
     "dep:lib-unknown-polymorphism",
-    "lib-unknown-hide/lazy",
+    "lib-unknown-hide/hide-lazy",
 ]
 hash-hashmap = ["hash-core"]
 hash = [
     "hash-core",
     "hash-hashmap",
+    "hash-seed",
 ]
-seed = ["hash-hashmap", "dep:lib-unknown-seed"]
+hash-seed = ["hash-hashmap", "dep:lib-unknown-seed"]
 
 [package.metadata.docs.rs]
 all-features = true

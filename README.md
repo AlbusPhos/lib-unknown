@@ -178,7 +178,7 @@ fn main() {}
 ### 核心原则
 
 1. **常规目标零第三方依赖，体积最小化。** 非 WASM 目标上的 `no_std` 构建不引入任何
-   `crates.io` 依赖；只有启用运行时熵源（`rand-seed` / `hash` 的 `seed`）时，
+   `crates.io` 依赖；只有启用运行时熵源（`rand-seed` / `hash` 的 `hash-seed`）时，
    `wasm32-unknown-unknown` 才在 `lib-unknown-seed` 中引入 `wasm-bindgen`，
    `wasm32-wasip1` / `wasm32-wasip2` 通过 `wasi`（WASI 0.2）绑定读取单调时钟。
 2. **编译期多态，逐次构建差异化。** 过程宏在编译期使用内部 Xoshiro256++ 为每个调用点
@@ -224,8 +224,9 @@ fn main() {}
 | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest)   | `compiletest`（❌，需 `std`） | 开发期动态生成临时 Cargo 工程并编译运行测试片段的运行器                                                                |
 
 直接依赖子 crate 时，其默认 Feature 与门面默认集合不同：`types` 默认启用全部栈容器，
-`encoding` 默认启用 hex / base64，`hash` 默认启用哈希与定容表，`rand` 默认启用
-`rand-default`，`crypto` 默认启用 ChaCha20；`sys` 默认不启用平台功能。门面及工作区内部
+`encoding` 默认启用 `encoding` 聚合（hex / base64 / hb2），`hash` 默认启用 `hash`
+聚合（含 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto`
+聚合；`sys` 默认不启用平台功能。门面及工作区内部
 依赖关闭子 crate 默认 Feature，按门面所选功能显式启用。Cargo 会合并依赖图中同一 crate 的
 Feature，因此其他依赖仍可能额外启用功能。
 
@@ -289,7 +290,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `alloc`           |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件                            |
 | `rand`            |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`                                                                    | 全部随机数能力；`rand-cwg` 由 `rand-default` 启用                           |
 | `rand-default`    |    ✅    | `rand-seed`, `rand-core`, `rand-cwg`                                                                             | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG）                       |
-| `rand-seed`       |    ✅    | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/seed`                                                           | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
+| `rand-seed`       |    ✅    | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed`                                                      | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
 | `rand-core`       |    ✅    | `rand-splitmix64`, `crypto-core`, `lib-unknown-rand/rand-core`                                                   | `RngCore` / `Rng` 等核心 trait 与全局便捷接口                               |
 | `rand-splitmix64` |    ✅    | `crypto-core`                                                                                                    | SplitMix64 生成器（含原子共享变体）                                         |
 | `rand-cwg`        |    ✅    | `crypto-core`                                                                                                    | CWG 64 / 128 位生成器                                                       |
@@ -309,10 +310,10 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `crypto-mse`      |    ✅    | `crypto-core`                                                                                                    | MSE 第一代字节级混淆                                                        |
 | `crypto-mse2`     |    ✅    | `crypto-core`                                                                                                    | MSE2 64 字节分组混淆                                                        |
 | `crypto-chacha20` |    ✅    | `crypto-core`                                                                                                    | RFC 8439 ChaCha20                                                           |
-| `hash`            |    ✅    | `hash-core`, `hash-hashmap`                                                                                      | 轻量哈希与定容哈希表                                                        |
+| `hash`            |    ✅    | `hash-core`, `hash-hashmap`, `lib-unknown-hash/hash-seed`                                                        | 轻量哈希与定容哈希表                                                        |
 | `hash-core`       |    ✅    | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
 | `hash-hashmap`    |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                      |
-| `lock`            |    ✅    | `dep:lib-unknown-lock`, `lib-unknown-hide/lazy`                                                                  | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装          |
+| `lock`            |    ✅    | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy`                                                             | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装          |
 | `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                    |
 | `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                      |
 | `encoding`        |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                   |

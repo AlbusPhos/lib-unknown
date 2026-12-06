@@ -16,7 +16,7 @@ categories = ["no-std"]
 [dependencies]
 lib-unknown-polymorphism = { workspace = true }
 lib-unknown-errors = { workspace = true }
-lib-unknown-hide = { workspace = true, features = ["lazy"] }
+lib-unknown-hide = { workspace = true, features = ["hide-lazy"] }
 
 [features]
 default = []

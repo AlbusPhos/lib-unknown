@@ -60,13 +60,13 @@ alloc = [
     "lib-unknown-encoding?/alloc",
 ]
 
-lock = ["dep:lib-unknown-lock", "lib-unknown-hide/lazy"]
+lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 
 rand-seed = [
     "dep:lib-unknown-rand",
     "lib-unknown-rand/rand-seed",
-    "lib-unknown-hash?/seed",
+    "lib-unknown-hash?/hash-seed",
 ]
 rand-core = [
     "dep:lib-unknown-rand",
@@ -140,6 +140,7 @@ hash-hashmap = ["hash-core", "lib-unknown-hash/hash-hashmap"]
 hash = [
     "hash-core",
     "hash-hashmap",
+    "lib-unknown-hash/hash-seed",
 ]
 
 encoding-hex = ["dep:lib-unknown-encoding", "lib-unknown-encoding/encoding-hex"]
