@@ -120,13 +120,13 @@ fn fold_ascii_u16(u: u16) -> u16 {
 
 /// 通过内联汇编获取当前进程的 `PEB` 指针。
 ///
-/// - `x86_64`：默认 `gs:[0x60]`；启用 `"evasion-fsgsbase"` 时改为
+/// - `x86_64`：默认 `gs:[0x60]`；启用 `"sys-win-evasion-fsgsbase"` 时改为
 ///   `RDGSBASE` 读取 TEB 基址后取 `[TEB + 0x60]`，从而不在机器码中留下
 ///   `gs:[0x60]` 前缀特征。
 /// - `x86`：`fs:[0x30]`
 /// - `aarch64`：`[x18 + 0x60]`（TEB 指针保存在 `x18`）
 ///
-/// # `"evasion-fsgsbase"` 的约束
+/// # `"sys-win-evasion-fsgsbase"` 的约束
 ///
 /// 该路径仅适用于 **Windows x86_64**，并依赖 CPU 的 FSGSBASE 扩展与操作系统
 /// 将 `CR4.FSGSBASE` 置位（Windows 10 1607+ 在支持的 CPU 上通常已启用）。
@@ -138,12 +138,12 @@ fn fold_ascii_u16(u: u16) -> u16 {
 #[inline]
 pub(crate) fn current_peb() -> usize {
     let peb: usize;
-    #[cfg(all(target_arch = "x86_64", not(feature = "evasion-fsgsbase")))]
+    #[cfg(all(target_arch = "x86_64", not(feature = "sys-win-evasion-fsgsbase")))]
     // SAFETY: Windows x64 ABI 下 `gs` 段基址固定指向当前线程 TEB，偏移 `0x60` 为 `PEB*`。
     unsafe {
         asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, pure, readonly));
     }
-    #[cfg(all(target_arch = "x86_64", feature = "evasion-fsgsbase"))]
+    #[cfg(all(target_arch = "x86_64", feature = "sys-win-evasion-fsgsbase"))]
     // SAFETY: Windows x64 的 GS 基址即当前线程 TEB，`RDGSBASE` 读取该基址后
     // 以 `+0x60` 取得 `PEB*`，与 `gs:[0x60]` 等价；调用方需保证 FSGSBASE 可用。
     unsafe {
@@ -273,7 +273,7 @@ impl Iterator for ModuleIter {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64", feature = "evasion-fsgsbase"))]
+#[cfg(all(test, target_arch = "x86_64", feature = "sys-win-evasion-fsgsbase"))]
 mod tests {
     use super::current_peb;
     use crate::utils::read_unaligned;

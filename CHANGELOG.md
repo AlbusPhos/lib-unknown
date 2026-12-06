@@ -18,7 +18,7 @@
 - `lib-unknown-lock` 新增 `Mutex` / `MutexGuard` 与 `RwLock` / `RwLockReadGuard` / `RwLockWriteGuard`：默认模式基于原子自旋，`std` 模式包装 `std::sync` 对应类型；支持 `const fn new`、`try_lock` / `try_read` / `try_write`、`get_mut`、`into_inner`，并在 `no_std` 模式提供 `RwLockWriteGuard::downgrade`。
 - `lib-unknown-lock` 新增覆盖两种模式的集成测试（单次初始化、失败重试、panic 中毒、惰性求值与 `Mutex` / `RwLock` 并发行为）。
 - `lib-unknown-lock` 新增 `OnceLock::set`：**非阻塞**的一次性发布接口，竞争到已初始化/正在初始化状态时立即返回 `Err(value)`，从不自旋或阻塞；`no_std` 模式经 `INCOMPLETE -> RUNNING -> COMPLETE` 状态机实现，`std` 模式通过 `try_lock` 探测进行中的初始化，两者中毒语义一致（初始化曾 panic 时 panic）。
-- `lib-unknown-sys` 新增 `"evasion-fsgsbase"` feature（仅 Windows x86_64）：用 `RDGSBASE` 读取 TEB 基址后取 `[TEB + 0x60]`，替代 `mov gs:[0x60]`，机器码中不再包含该经典前缀特征。该路径依赖 CPU FSGSBASE 与操作系统置位 `CR4.FSGSBASE`（Windows 10 1607+ 通常已启用），不满足时触发 `#UD`，且不提供运行时回退；x86 / aarch64 路径不受影响。门面 `lib-unknown` 增加同名转发 feature。
+- `lib-unknown-sys` 新增 `"sys-win-evasion-fsgsbase"` feature（仅 Windows x86_64）：用 `RDGSBASE` 读取 TEB 基址后取 `[TEB + 0x60]`，替代 `mov gs:[0x60]`，机器码中不再包含该经典前缀特征。该路径依赖 CPU FSGSBASE 与操作系统置位 `CR4.FSGSBASE`（Windows 10 1607+ 通常已启用），不满足时触发 `#UD`，且不提供运行时回退；x86 / aarch64 路径不受影响。门面 `lib-unknown` 增加同名转发 feature。
 - `lib-unknown-sys` 新增 `tests/` 黑盒集成测试（`resolve_unix.rs` / `resolve_macos.rs` / `resolve_windows.rs` 与共享的 `resolve_common/`），全部通过 `resolve` 取函数指针并**真实执行**，不引入任何新依赖：
   - 与系统动态加载器对拍：POSIX 侧 `dlsym(RTLD_DEFAULT)` + `dladdr` 二次校验，Windows 侧 `GetModuleHandleExW(FROM_ADDRESS)` + `GetProcAddress`；同时校验系统库优先（Trusted）策略与命中模块归属。
   - `resolve` 边界：空名 / 超长名 / 不存在符号 / 未加载库符号（不得触发 `dlopen` / `LoadLibrary`）、`T` 尺寸不符、任意 `AsRef<CStr>`、PE 导出名大小写敏感、Mach-O 前导下划线规则、TLS 符号拒绝、Linux vDSO（`__vdso_*`）解析与调用，以及 32 槽 LRU 淘汰与 8 线程并发一致性。

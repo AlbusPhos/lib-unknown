@@ -113,7 +113,7 @@ sys = [
     "sys-win",
     "sys-unix",
 ]
-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/evasion-fsgsbase"]
+sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]
 
 types-buffer = ["dep:lib-unknown-types", "lib-unknown-types/types-buffer"]
 types-str = ["types-buffer", "lib-unknown-types/types-str"]

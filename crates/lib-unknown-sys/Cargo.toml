@@ -33,7 +33,7 @@ sys = [
 
 # 仅影响 Windows x86_64：用 RDGSBASE 读取 GS 基址（TEB）后取 PEB，
 # 从而不在机器码中留下 `gs:[0x60]` 特征。需要 CPU/OS 启用 FSGSBASE。
-evasion-fsgsbase = ["sys-win"]
+sys-win-evasion-fsgsbase = ["sys-win"]
 
 [package.metadata.docs.rs]
 all-features = true

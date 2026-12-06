@@ -13,7 +13,7 @@
    - 新功能先放入对应职责的独立子 crate，再由门面 crate [`lib-unknown`](crates/lib-unknown) 按细粒度 feature 重导出；
    - 新增或变更公开 feature 时，需同时核对子 crate、`lib-unknown` 门面、根 `README.md` 与对应子 crate `README.md`。
 3. **编译期多态与可复现约束**：
-   - 除lib-unknown-compiletest外其他新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个函数添加上#[poly]，并且在crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
+   - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个函数添加上#[poly]，并且在crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
    - 所有受影响 crate 必须提供 `reproducible` feature 并正确转发到底层依赖。对可选依赖使用 `dep?/reproducible`，避免仅启用修饰性 feature 时引入该依赖；对始终启用的依赖使用 `dep/reproducible`。组合测试必须确认依赖启用时转发仍然生效。
 4. **开发依赖与发布顺序**：
    - 测试、示例或基准测试需要使用工作区内的随机数或编译测试工具时，在该 crate 的 `[dev-dependencies]` 中使用相对路径，按需选择特性；不要使用 `workspace = true` 继承带版本号的依赖，也不要为仅本地使用的开发依赖填写 `version`。
@@ -26,7 +26,59 @@
 
 ---
 
-## 2. `unsafe` 与内存安全规范
+## 2. Cargo Feature 命名与层级规范
+
+为避免 Cargo 依赖图发生非预期的 Feature 合并污染，所有子 crate 与门面 crate `lib-unknown` 必须严格遵守以下特性设计规范：
+
+### 2.1 基础通用特性（Base Features）
+
+每个子 crate 根据自身职责，在 `Cargo.toml` 中按需提供以下基础特性：
+
+1. **`default`（必需）**：
+   - 所有子 crate 必须显式声明 `default = [...]`（即使为空数组 `default = []`，也不得省略）。
+   - 子 crate 的 `default` 应包含其核心聚合特性（见 2.2 节）。
+2. **`reproducible`（除 [lib-unknown-compiletest](crates/lib-unknown-compiletest) 和 [lib-unknown-errors](crates/lib-unknown-errors) 外必需，并应用[lib-unknown-polymorphism](crates/lib-unknown-polymorphism) (见1.3)）**：
+   - 固定编译期多态与常量隐藏的随机决策，不得单独激活任何可选功能模块。
+   - 转发规则：对始终存在的依赖使用 `"dep/reproducible"`；对可选依赖使用 `"dep?/reproducible"`，严禁使用 `"dep/reproducible"` 导致可选依赖被隐式拉入。
+3. **`alloc` 与 `std`（按需提供）**：
+   - 涉及堆分配接口的 crate 必须提供 `alloc = ["dep?/alloc", ...]`，将堆支持传递给已启用的依赖，不得单独激活可选子功能。
+   - 涉及标准库能力的 crate 必须提供 `std = ["alloc", "dep?/std", ...]`（若该 crate 支持 `alloc`，`std` 必须显式包含 `"alloc"`）。
+
+### 2.2 子 crate 功能划分与命名规范
+
+设子 crate 名称为 `lib-unknown-<name>`（去掉 `lib-unknown-` 前缀后的短名为 `<name>`）：
+
+1. **功能较丰富、可正交拆分的子 crate**（如 `types`、`crypto`、`rand`、`encoding`、`hash`、`sys`）：
+   - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-hb2`）。
+   - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
+   - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
+   ```toml
+   # 示例：crates/lib-unknown-encoding/Cargo.toml
+   [features]
+   default = ["encoding"]
+   encoding = ["encoding-hex", "encoding-base64", "encoding-hb2"]
+   encoding-hex = []
+   encoding-base64 = []
+   encoding-hb2 = ["lib-unknown-crypto/crypto-core"]
+   alloc = []
+   reproducible = ["lib-unknown-hide/reproducible", "lib-unknown-crypto?/reproducible"]
+   ```
+### 2.3 独立 Flag 与特殊行为特性
+
+对于不属于常规功能模块划分的独立特性，必须按其行为语义进行命名与隔离，**严禁纳入 `default` 聚合特性中**（除非明确作为默认行为且无硬件/平台副作用）：
+
+> 统一格式： `<name>-<subfeature(可选)>-<flag(可含-)>`
+
+1. **硬件/架构扩展与高危对抗特性**：
+   - **适用场景**：依赖特定 CPU 指令集扩展、特定 OS 内核版本行为、或具有明显对抗性/侵入性副作用（如禁用运行时回退、直接读取架构特权寄存器）的特性。
+   - **隔离原则**：
+      - 必须保持 **Opt-in（默认关闭）**，绝不能被 `<name>` 聚合特性或 `default` 包含；
+      - 在 `Cargo.toml` 中必须显式声明其前置功能依赖（如 `sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]`），确保单独开启该 Flag 时也能正常编译；
+
+2. **算法/后端实现切换（Backend & Strategy Flags）**：
+   - **适用场景**：同一抽象接口下的底层实现替换。
+
+## 3. `unsafe` 与内存安全规范
 
 本项目通过 `[workspace.lints]` 强制执行以下规则：
 
@@ -38,7 +90,7 @@
 
 ---
 
-## 3. Rustdoc 与 `docs.rs` 规范（MSRV 1.92+）
+## 4. Rustdoc 与 `docs.rs` 规范（MSRV 1.92+）
 
 1. **公开 API 完整性**：
    - 所有公开模块、结构体、枚举、字段、Trait、函数与宏均需有准确文档（`missing_docs`）。
@@ -88,7 +140,7 @@
 
 ---
 
-## 4. 双层 README 规范（唯一事实源）
+## 5. 双层 README 规范（唯一事实源）
 
 1. **根 `README.md`（与 `crates/lib-unknown/README.md`）**：
    - 描述整个 `lib-unknown` 项目的设计哲学、Workspace 架构与子 crate 索引、门面 `lib-unknown` 的用法、全量 Feature 矩阵、平台支持矩阵与威胁模型。
@@ -103,7 +155,7 @@
 
 ---
 
-## 5. 提交前本地检查清单
+## 6. 提交前本地检查清单
 
 提交 PR 或发布前，请在仓库根目录依次通过以下验证：
 
