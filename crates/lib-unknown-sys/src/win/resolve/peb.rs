@@ -120,16 +120,41 @@ fn fold_ascii_u16(u: u16) -> u16 {
 
 /// 通过内联汇编获取当前进程的 `PEB` 指针。
 ///
-/// - `x86_64`：`gs:[0x60]`
+/// - `x86_64`：默认 `gs:[0x60]`；启用 `"evasion-fsgsbase"` 时改为
+///   `RDGSBASE` 读取 TEB 基址后取 `[TEB + 0x60]`，从而不在机器码中留下
+///   `gs:[0x60]` 前缀特征。
 /// - `x86`：`fs:[0x30]`
 /// - `aarch64`：`[x18 + 0x60]`（TEB 指针保存在 `x18`）
+///
+/// # `"evasion-fsgsbase"` 的约束
+///
+/// 该路径仅适用于 **Windows x86_64**，并依赖 CPU 的 FSGSBASE 扩展与操作系统
+/// 将 `CR4.FSGSBASE` 置位（Windows 10 1607+ 在支持的 CPU 上通常已启用）。
+/// 不满足时执行 `RDGSBASE` 会触发 `#UD`。
+///
+/// 本 crate 为 `no_std` 且不依赖 SEH/导入表，无法在运行时探测或回退，因此该
+/// 特性属于**编译期选择**：启用后二进制不再包含 `gs:[0x60]` 的可执行路径，
+/// 也不会保留运行时回退（回退会重新引入静态特征）。
 #[inline]
 pub(crate) fn current_peb() -> usize {
     let peb: usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "evasion-fsgsbase")))]
     // SAFETY: Windows x64 ABI 下 `gs` 段基址固定指向当前线程 TEB，偏移 `0x60` 为 `PEB*`。
     unsafe {
         asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, pure, readonly));
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "evasion-fsgsbase"))]
+    // SAFETY: Windows x64 的 GS 基址即当前线程 TEB，`RDGSBASE` 读取该基址后
+    // 以 `+0x60` 取得 `PEB*`，与 `gs:[0x60]` 等价；调用方需保证 FSGSBASE 可用。
+    unsafe {
+        let base: usize;
+        asm!("rdgsbase {}", out(reg) base, options(nostack, nomem, preserves_flags));
+        asm!(
+            "mov {}, [{} + 0x60]",
+            out(reg) peb,
+            in(reg) base,
+            options(nostack, readonly, preserves_flags)
+        );
     }
     #[cfg(target_arch = "x86")]
     // SAFETY: Windows x86 ABI 下 `fs` 段基址固定指向当前线程 TEB，偏移 `0x30` 为 `PEB*`。
@@ -245,5 +270,30 @@ impl Iterator for ModuleIter {
             }
         }
         None
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "evasion-fsgsbase"))]
+mod tests {
+    use super::current_peb;
+    use crate::utils::read_unaligned;
+
+    /// `RDGSBASE` 路径必须到达真实 PEB：`PEB.ImageBaseAddress`（`+0x10`）指向 MZ。
+    #[test]
+    fn rdgsbase_path_reaches_a_valid_peb() {
+        let peb = current_peb();
+        assert_ne!(peb, 0, "PEB pointer must not be null");
+
+        // SAFETY: `peb` 来自当前线程 TEB；Windows 保证 PEB 在进程生命周期内可读，
+        // `+0x10` 为 `ImageBaseAddress`。
+        let image_base = unsafe { read_unaligned::<usize>(peb.wrapping_add(0x10)) };
+        assert_ne!(image_base, 0, "PEB.ImageBaseAddress must not be null");
+
+        // SAFETY: `image_base` 指向主程序映射起始页，`IMAGE_DOS_HEADER.e_magic` 可读。
+        let dos_magic = unsafe { read_unaligned::<u16>(image_base) };
+        assert_eq!(
+            dos_magic, 0x5a4d,
+            "PEB.ImageBaseAddress must point at an MZ header"
+        );
     }
 }

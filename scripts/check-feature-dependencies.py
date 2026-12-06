@@ -94,7 +94,8 @@ check("rand core with reproducible", "lib-unknown-rand", ["rand-core", "reproduc
 for feature, package in [
     ("lock", "lib-unknown-lock"), ("crypto-core", "lib-unknown-crypto"),
     ("rand-core", "lib-unknown-rand"), ("types-buffer", "lib-unknown-types"),
-    ("sys-unix", "lib-unknown-sys"), ("hash-core", "lib-unknown-hash"),
+    ("sys-unix", "lib-unknown-sys"), ("evasion-fsgsbase", "lib-unknown-sys"),
+    ("hash-core", "lib-unknown-hash"),
     ("encoding-hex", "lib-unknown-encoding"), ("opaque", "lib-unknown-opaque"),
 ]:
     check(f"{feature} forwards reproducible", facade, [feature, "reproducible"],

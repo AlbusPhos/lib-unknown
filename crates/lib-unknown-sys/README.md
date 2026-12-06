@@ -76,6 +76,7 @@ fn main() {}
 | `sys-unix`     |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析 |
 | `sys-win`      |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                         |
 | `reproducible` |    ❌    | 固定内部 `#[poly]` 编译期多态决策                           |
+| `evasion-fsgsbase` | ❌    | 仅 Windows x86_64：用 `RDGSBASE` 取 TEB 基址后取 PEB，移除 `gs:[0x60]` 机器码特征；需 FSGSBASE 可用 |
 
 > 裸系统调用 `syscall` 模块不再受任何 feature 门控：在受支持目标上始终可用。
 
@@ -97,6 +98,7 @@ fn main() {}
   - 仅查找已加载模块，不触发 `dlopen`。
 - **Windows（启用 `"sys-win"`）**：
   - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
+  - 启用 `"evasion-fsgsbase"` 后，x86_64 改用 `RDGSBASE` 读取 GS 基址（TEB）再取 `[TEB + 0x60]`，机器码中不再包含 `gs:[0x60]` 前缀；该路径依赖 CPU FSGSBASE 与操作系统置位 `CR4.FSGSBASE`（Windows 10 1607+ 通常已启用），不满足时会触发 `#UD`，且**没有运行时回退**（回退会重新引入静态特征）。x86 与 aarch64 不受该特性影响。
   - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；`api-ms-*` / `ext-ms-*` 虚拟契约经 `PEB.ApiSetMap` v6 重定向到真实宿主 DLL（支持父模块特定覆盖）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
 - **macOS（启用 `"sys-unix"`）**：
   - 通过 Mach trap `task_info(TASK_DYLD_INFO)`（MIG 消息 3405、flavor 17）取得 `dyld_all_image_infos`，遍历 `infoArray` 获得进程内全部镜像；`task_info` 被沙箱拒绝或 `infoArray` 不可用时回退 `shared_region_check_np`（BSD syscall 294）读取 dyld shared cache 的 `imagesText` / `images` 列表，此时仅覆盖系统库。
@@ -107,6 +109,7 @@ fn main() {}
 ## 安全性边界
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
+- `"evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 
