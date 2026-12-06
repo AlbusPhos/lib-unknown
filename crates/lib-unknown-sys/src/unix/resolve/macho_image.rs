@@ -18,16 +18,15 @@ use crate::syscall::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 use crate::utils::{c_bytes, read_unaligned, write_unaligned};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-extern crate std;
-
 /// 路径字符串最大长度。
 const MAX_PATH_LEN: usize = 4096;
 /// 依赖库 install name 最大长度。
 const MAX_DEP_NAME_LEN: usize = 1024;
 
-/// `task_info` MIG 消息 ID（`task` 子系统 3400 + routine 5）。
+/// `task_info` MIG 请求消息 ID（`task` 子系统 3400 + routine 5）。
 const TASK_INFO_MSG_ID: u32 = 3405;
+/// MIG 回复消息 ID 为请求 ID + 100。
+const TASK_INFO_REPLY_MSG_ID: u32 = TASK_INFO_MSG_ID + 100;
 /// `TASK_DYLD_INFO` flavor。
 const TASK_DYLD_INFO_FLAVOR: u32 = 17;
 /// `TASK_DYLD_INFO_COUNT`（20 字节 / 4）。
@@ -756,25 +755,12 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
         )
     };
     if ret != 0 {
-        #[cfg(test)]
-        std::eprintln!("mach_msg2_trap failed: ret={ret:#x} options={MACH64_OPTIONS:#x}");
         return None;
-    }
-
-    #[cfg(test)]
-    {
-        let raw_id = unsafe { read_unaligned::<i32>(base.wrapping_add(MACH_MSG_ID_OFFSET)) };
-        let raw_size = unsafe { read_unaligned::<u32>(base.wrapping_add(MACH_MSG_SIZE_OFFSET)) };
-        let raw_rc = unsafe { read_unaligned::<i32>(base.wrapping_add(TASK_INFO_RET_OFFSET)) };
-        let raw_cnt = unsafe { read_unaligned::<u32>(base.wrapping_add(TASK_INFO_COUNT_OFFSET)) };
-        std::eprintln!(
-            "task_info raw reply: id={raw_id:#x} size={raw_size} rc={raw_rc} cnt={raw_cnt}"
-        );
     }
 
     // SAFETY: 回复由内核写入同一缓冲区，`msgh_size` 已校验。
     let msgh_id = unsafe { read_unaligned::<i32>(base.wrapping_add(MACH_MSG_ID_OFFSET)) };
-    if msgh_id != TASK_INFO_MSG_ID as i32 {
+    if msgh_id != TASK_INFO_REPLY_MSG_ID as i32 && msgh_id != TASK_INFO_MSG_ID as i32 {
         return None;
     }
     // SAFETY: 同上。
@@ -802,11 +788,6 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
         unsafe { read_unaligned::<u64>(base.wrapping_add(TASK_DYLD_INFO_OFFSET + 8)) } as usize;
     // SAFETY: 同上。
     let format = unsafe { read_unaligned::<i32>(base.wrapping_add(TASK_DYLD_INFO_OFFSET + 16)) };
-
-    #[cfg(test)]
-    std::eprintln!(
-        "task_info reply: id={msgh_id:#x} size={msgh_size} ret={ret_code} count={count} addr={address:#x} info_size={size} fmt={format}"
-    );
 
     if address == 0 || size < 16 || format != TASK_DYLD_INFO_FORMAT_64 {
         return None;
