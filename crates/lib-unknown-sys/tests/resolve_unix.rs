@@ -1068,33 +1068,25 @@ mod fs {
     const O_ACCMODE: c_int = 3;
 
     /// `dirent.d_reclen` 在 Linux 与 macOS 上都位于偏移 16。
-    const DIRENT_RECLEN_OFFSET: usize = 16;
-    /// `dirent.d_name` 偏移：Linux 为 19，macOS 为 21。
-    #[cfg(target_os = "macos")]
-    const DIRENT_NAME_OFFSET: usize = 21;
-    #[cfg(not(target_os = "macos"))]
-    const DIRENT_NAME_OFFSET: usize = 19;
-
     fn cpath(path: &Path) -> std::ffi::CString {
         std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path without NUL")
     }
 
-    /// 从 `readdir` 返回的记录中安全读取文件名（严格限制在 `d_reclen` 之内）。
+    /// Linux / Android `dirent`：`d_reclen`@16、`d_type`@18、`d_name`@19。
     ///
     /// # Safety
     ///
     /// `entry` 必须指向 `readdir` 返回的有效 `dirent` 记录。
-    unsafe fn dirent_name(entry: *const u8) -> Option<Vec<u8>> {
+    #[cfg(not(target_os = "macos"))]
+    unsafe fn dirent_name_linux(entry: *const u8) -> Option<Vec<u8>> {
         // SAFETY: `d_reclen` 位于记录内固定偏移，调用方保证记录可读。
-        let reclen =
-            unsafe { core::ptr::read_unaligned(entry.add(DIRENT_RECLEN_OFFSET) as *const u16) }
-                as usize;
-        if reclen <= DIRENT_NAME_OFFSET {
+        let reclen = unsafe { core::ptr::read_unaligned(entry.add(16) as *const u16) } as usize;
+        if reclen <= 19 {
             return None;
         }
-        let max = reclen - DIRENT_NAME_OFFSET;
+        let max = reclen - 19;
         // SAFETY: `d_name` 位于记录内，且 `max` 保证不越过记录边界。
-        let name_ptr = unsafe { entry.add(DIRENT_NAME_OFFSET) };
+        let name_ptr = unsafe { entry.add(19) };
         let mut out = Vec::new();
         for index in 0..max {
             // SAFETY: `index < max`，仍在记录范围内。
@@ -1105,6 +1097,83 @@ mod fs {
             out.push(byte);
         }
         None
+    }
+
+    /// macOS `readdir$INODE64`（arm64 与 x86_64 的 64 位 inode 变体）：
+    /// `d_reclen`@16、`d_namlen`@18（`u16`）、`d_name`@21。
+    ///
+    /// # Safety
+    ///
+    /// `entry` 必须指向 `readdir` 返回的有效 `dirent` 记录。
+    #[cfg(target_os = "macos")]
+    unsafe fn dirent_name_inode64(entry: *const u8) -> Option<Vec<u8>> {
+        // SAFETY: 两个字段都位于记录内固定偏移，调用方保证记录可读。
+        let (reclen, namlen) = unsafe {
+            (
+                core::ptr::read_unaligned(entry.add(16) as *const u16) as usize,
+                core::ptr::read_unaligned(entry.add(18) as *const u16) as usize,
+            )
+        };
+        if reclen <= 21 || namlen == 0 || namlen > reclen - 21 {
+            return None;
+        }
+        // SAFETY: `d_name` 位于记录内，`namlen <= reclen - 21` 保证不越界。
+        Some(unsafe { core::slice::from_raw_parts(entry.add(21), namlen) }.to_vec())
+    }
+
+    /// macOS x86_64 旧式 `readdir`（32 位 inode 变体）：
+    /// `d_reclen`@4、`d_namlen`@7（`u8`）、`d_name`@8。
+    ///
+    /// # Safety
+    ///
+    /// `entry` 必须指向 `readdir` 返回的有效 `dirent` 记录。
+    #[cfg(target_os = "macos")]
+    unsafe fn dirent_name_legacy(entry: *const u8) -> Option<Vec<u8>> {
+        // SAFETY: 两个字段都位于记录内固定偏移，调用方保证记录可读。
+        let (reclen, namlen) = unsafe {
+            (
+                core::ptr::read_unaligned(entry.add(4) as *const u16) as usize,
+                *entry.add(7) as usize,
+            )
+        };
+        if reclen <= 8 || namlen == 0 || namlen > reclen - 8 {
+            return None;
+        }
+        // SAFETY: `d_name` 位于记录内，`namlen <= reclen - 8` 保证不越界。
+        Some(unsafe { core::slice::from_raw_parts(entry.add(8), namlen) }.to_vec())
+    }
+
+    /// 遍历目录并用指定布局解析文件名；解析失败时返回 `None`。
+    fn collect_dir_names(
+        c_dir: &std::ffi::CStr,
+        parse: unsafe fn(*const u8) -> Option<Vec<u8>>,
+    ) -> Option<std::collections::BTreeSet<Vec<u8>>> {
+        let opendir = sym::<OpendirFn>(c"opendir");
+        let readdir = sym::<ReaddirFn>(c"readdir");
+        let closedir = sym::<ClosedirFn>(c"closedir");
+
+        let mut names = std::collections::BTreeSet::new();
+        // SAFETY: `c_dir` 为 NUL 结尾路径；`readdir` 返回的记录在下次调用前有效，
+        // 这里立即拷贝文件名，不跨调用持有指针；句柄由 `closedir` 释放。
+        unsafe {
+            let handle = opendir(c_dir.as_ptr());
+            assert!(!handle.is_null(), "opendir failed");
+            loop {
+                let entry = readdir(handle);
+                if entry.is_null() {
+                    break;
+                }
+                let Some(name) = parse(entry as *const u8) else {
+                    closedir(handle);
+                    return None;
+                };
+                if name != b"." && name != b".." {
+                    names.insert(name);
+                }
+            }
+            assert_eq!(closedir(handle), 0);
+        }
+        Some(names)
     }
 
     #[test]
@@ -1444,9 +1513,6 @@ mod fs {
         if !dynamic_loader_available() {
             return;
         }
-        let opendir = sym::<OpendirFn>(c"opendir");
-        let readdir = sym::<ReaddirFn>(c"readdir");
-        let closedir = sym::<ClosedirFn>(c"closedir");
 
         let dir = temp_path("fs-readdir");
         std::fs::create_dir(&dir).expect("create dir");
@@ -1455,30 +1521,29 @@ mod fs {
         }
         let c_dir = cpath(&dir);
 
-        let mut raw_names = std::collections::BTreeSet::new();
-        // SAFETY: `c_dir` 为 NUL 结尾路径；`readdir` 返回的记录在下次调用前有效，
-        // 这里立即拷贝文件名，不跨调用持有指针。
-        unsafe {
-            let handle = opendir(c_dir.as_ptr());
-            assert!(!handle.is_null(), "opendir failed");
-            loop {
-                let entry = readdir(handle);
-                if entry.is_null() {
-                    break;
-                }
-                let name = dirent_name(entry as *const u8).expect("dirent name");
-                if name != b"." && name != b".." {
-                    raw_names.insert(name);
-                }
-            }
-            assert_eq!(closedir(handle), 0);
-        }
-
         let expected: std::collections::BTreeSet<Vec<u8>> = std::fs::read_dir(&dir)
             .expect("read_dir")
             .map(|entry| entry.expect("entry").file_name().as_bytes().to_vec())
             .collect();
-        assert_eq!(raw_names, expected);
+
+        // macOS x86_64 同时导出 `readdir`（32 位 inode 旧布局）与
+        // `readdir$INODE64`，`resolve` 可能命中任意一个；两种布局都尝试，
+        // 只要其中一种与 `std::fs::read_dir` 完全一致即通过。
+        #[cfg(not(target_os = "macos"))]
+        {
+            let names = collect_dir_names(&c_dir, dirent_name_linux)
+                .expect("linux dirent layout should parse");
+            assert_eq!(names, expected);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let inode64 = collect_dir_names(&c_dir, dirent_name_inode64);
+            let legacy = collect_dir_names(&c_dir, dirent_name_legacy);
+            assert!(
+                inode64.as_ref() == Some(&expected) || legacy.as_ref() == Some(&expected),
+                "readdir layout mismatch: inode64={inode64:?} legacy={legacy:?} expected={expected:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
