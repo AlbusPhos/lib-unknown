@@ -14,7 +14,7 @@
 use super::macho;
 use super::trie;
 use crate::syscall::constants;
-use crate::syscall::mach::{mach_msg_trap, mach_trap0, mach_trap2, mach_trap4};
+use crate::syscall::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 use crate::utils::{c_bytes, read_unaligned, write_unaligned};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -33,10 +33,20 @@ const TASK_DYLD_INFO_COUNT: u32 = 5;
 const TASK_DYLD_INFO_FORMAT_64: i32 = 1;
 
 const MACH_MSG_BITS: u32 = 0x1513;
-const MACH_SEND_RCV: usize = 3;
 const MACH_MSG_SIZE: usize = 40;
 const MACH_MSG_RCV_SIZE: usize = 1024;
 const MACH_PORT_RIGHT_RECEIVE: usize = 1;
+
+// `mach_msg2_trap` 的 64 位 option 位：发送/接收，以及原始调用者所需的
+// `MACH64_SEND_ANY` CFI 选项（libsyscall 之外的调用必须显式指定）。
+const MACH64_SEND_MSG: u64 = 0x1;
+const MACH64_RCV_MSG: u64 = 0x2;
+const MACH64_SEND_TIMEOUT: u64 = 0x10;
+const MACH64_RCV_TIMEOUT: u64 = 0x100;
+const MACH64_SEND_ANY: u64 = 0x0000_0008_0000_0000;
+const MACH64_OPTIONS: u64 =
+    MACH64_SEND_MSG | MACH64_RCV_MSG | MACH64_SEND_TIMEOUT | MACH64_RCV_TIMEOUT | MACH64_SEND_ANY;
+const MACH_MSG_TIMEOUT_MS: u64 = 1000;
 
 const MACH_MSG_HEADER_SIZE: usize = 24;
 const NDR_SIZE: usize = 8;
@@ -686,6 +696,12 @@ fn task_info_dyld_info() -> Option<usize> {
     result
 }
 
+/// 将两个 32 位值打包成 `mach_msg2_trap` 使用的 64 位参数。
+#[inline]
+fn pack(lo: u32, hi: u32) -> u64 {
+    u64::from(lo) | (u64::from(hi) << 32)
+}
+
 /// 构造并发送 `task_info` MIG 请求，解析回复中的 `task_dyld_info_data_t`。
 fn send_task_info(task: u32, reply: u32) -> Option<usize> {
     #[repr(align(8))]
@@ -722,15 +738,18 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
     }
 
     // SAFETY: 消息缓冲区在调用期间有效，发送/接收长度与缓冲区匹配，reply 为
-    // 当前任务内的合法 receive right 名称。
+    // 当前任务内的合法 receive right 名称。参数按 `mach_msg2_trap` 的
+    // packed 64 位格式（lo | hi << 32）传入。
     let ret = unsafe {
-        mach_msg_trap(
+        mach_msg2_trap(
             base,
-            MACH_SEND_RCV,
-            MACH_MSG_SIZE,
-            MACH_MSG_RCV_SIZE,
-            reply as usize,
-            0,
+            MACH64_OPTIONS,
+            pack(MACH_MSG_BITS, MACH_MSG_SIZE as u32),
+            pack(task, reply),
+            pack(0, TASK_INFO_MSG_ID),
+            pack(0, reply),
+            pack(MACH_MSG_RCV_SIZE as u32, 0),
+            MACH_MSG_TIMEOUT_MS,
         )
     };
     if ret != 0 {

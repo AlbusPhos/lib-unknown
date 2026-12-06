@@ -291,38 +291,44 @@ pub(crate) unsafe fn mach_trap4(n: usize, a1: usize, a2: usize, a3: usize, a4: u
     ret
 }
 
-/// 执行 `mach_msg_trap`（7 参数，x86_64 第 7 个参数在栈上）。
+/// 执行 `mach_msg2_trap`（8 参数，x86_64 第 7、8 个参数在栈上）。
 ///
 /// # Safety
 ///
-/// `msg` 必须指向在发送/接收期间有效的消息缓冲区；`send_size`/`rcv_size` 必须
-/// 与实际缓冲区匹配；端口名必须是当前任务内的合法端口。
+/// `data` 必须指向在发送/接收期间有效的消息缓冲区；各参数必须与实际消息
+/// 布局一致；端口名必须是当前任务内的合法端口。
+#[allow(clippy::too_many_arguments)]
 #[poly(inline = 0.9)]
-pub(crate) unsafe fn mach_msg_trap(
-    msg: usize,
-    option: usize,
-    send_size: usize,
-    rcv_size: usize,
-    rcv_name: usize,
-    timeout: usize,
+pub(crate) unsafe fn mach_msg2_trap(
+    data: usize,
+    options: u64,
+    msgh_bits_and_send_size: u64,
+    msgh_remote_and_local_port: u64,
+    msgh_voucher_and_id: u64,
+    desc_count_and_rcv_name: u64,
+    rcv_size_and_priority: u64,
+    timeout: u64,
 ) -> isize {
     let ret: isize;
 
-    // SAFETY: 调用前提由外层 `unsafe fn` 的 `# Safety` 文档约定。`push 0` 提供
-    // 第 7 个参数 `notify = MACH_PORT_NULL`；不使用 `options(nostack)`，避免编译器
-    // 使用会被 `push` 覆盖的 red zone。
+    // SAFETY: 调用前提由外层 `unsafe fn` 的 `# Safety` 文档约定。第 7、8 个参数
+    // 通过栈传递，依次为 `rcv_size_and_priority`、`timeout`；不使用
+    // `options(nostack)`，避免编译器使用会被 `push` 覆盖的 red zone。
     unsafe {
         core::arch::asm!(
-            "push 0",
+            "push {timeout}",
+            "push {rcv_size_and_priority}",
             "syscall",
-            "add rsp, 8",
-            in("rax") 0x1000000usize | 31,
-            in("rdi") msg,
-            in("rsi") option,
-            in("rdx") send_size,
-            in("r10") rcv_size,
-            in("r8") rcv_name,
-            in("r9") timeout,
+            "add rsp, 16",
+            in("rax") 0x1000000usize | 47,
+            in("rdi") data,
+            in("rsi") options,
+            in("rdx") msgh_bits_and_send_size,
+            in("r10") msgh_remote_and_local_port,
+            in("r8") msgh_voucher_and_id,
+            in("r9") desc_count_and_rcv_name,
+            timeout = in(reg) timeout,
+            rcv_size_and_priority = in(reg) rcv_size_and_priority,
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,

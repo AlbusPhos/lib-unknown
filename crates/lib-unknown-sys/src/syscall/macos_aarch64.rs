@@ -256,36 +256,39 @@ pub(crate) unsafe fn mach_trap4(n: usize, a1: usize, a2: usize, a3: usize, a4: u
     ret
 }
 
-/// 执行 `mach_msg_trap`（7 参数，aarch64 全部使用 `x0`–`x6`）。
+/// 执行 `mach_msg2_trap`（8 参数，aarch64 全部使用 `x0`–`x7`）。
 ///
 /// # Safety
 ///
-/// `msg` 必须指向在发送/接收期间有效的消息缓冲区；`send_size`/`rcv_size` 必须
-/// 与实际缓冲区匹配；端口名必须是当前任务内的合法端口。
+/// `data` 必须指向在发送/接收期间有效的消息缓冲区；各参数必须与实际消息
+/// 布局一致；端口名必须是当前任务内的合法端口。
+#[allow(clippy::too_many_arguments)]
 #[poly(inline = 0.9)]
-pub(crate) unsafe fn mach_msg_trap(
-    msg: usize,
-    option: usize,
-    send_size: usize,
-    rcv_size: usize,
-    rcv_name: usize,
-    timeout: usize,
+pub(crate) unsafe fn mach_msg2_trap(
+    data: usize,
+    options: u64,
+    msgh_bits_and_send_size: u64,
+    msgh_remote_and_local_port: u64,
+    msgh_voucher_and_id: u64,
+    desc_count_and_rcv_name: u64,
+    rcv_size_and_priority: u64,
+    timeout: u64,
 ) -> isize {
     let ret: isize;
 
-    // SAFETY: 调用前提由外层 `unsafe fn` 的 `# Safety` 文档约定；第 7 个参数
-    // `notify` 固定为 `MACH_PORT_NULL`。
+    // SAFETY: 调用前提由外层 `unsafe fn` 的 `# Safety` 文档约定。
     unsafe {
         core::arch::asm!(
             "svc #0x80",
-            in("x16") 31usize.wrapping_neg(),
-            inlateout("x0") msg => ret,
-            in("x1") option,
-            in("x2") send_size,
-            in("x3") rcv_size,
-            in("x4") rcv_name,
-            in("x5") timeout,
-            in("x6") 0usize,
+            in("x16") 47usize.wrapping_neg(),
+            inlateout("x0") data => ret,
+            in("x1") options,
+            in("x2") msgh_bits_and_send_size,
+            in("x3") msgh_remote_and_local_port,
+            in("x4") msgh_voucher_and_id,
+            in("x5") desc_count_and_rcv_name,
+            in("x6") rcv_size_and_priority,
+            in("x7") timeout,
             options(nostack)
         );
     }

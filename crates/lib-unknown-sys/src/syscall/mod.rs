@@ -83,7 +83,7 @@ mod imp;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) mod mach {
-    pub(crate) use super::imp::{mach_msg_trap, mach_trap0, mach_trap2, mach_trap4};
+    pub(crate) use super::imp::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 }
 
 // =========================================================================
