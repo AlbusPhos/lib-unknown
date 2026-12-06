@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "crates/lib-unknown",
     "crates/lib-unknown-seed",
-    "crates/lib-unknown-lazy",
+    "crates/lib-unknown-lock",
     "crates/lib-unknown-polymorphism",
     "crates/lib-unknown-errors",
     "crates/lib-unknown-hide",
@@ -28,7 +28,7 @@ homepage = "https://deepwiki.com/AlbusPhos/lib-unknown"
 
 [workspace.dependencies]
 lib-unknown-seed = { path = "crates/lib-unknown-seed", version = "0.6.3", default-features = false }
-lib-unknown-lazy = { path = "crates/lib-unknown-lazy", version = "0.6.3", default-features = false }
+lib-unknown-lock = { path = "crates/lib-unknown-lock", version = "0.6.3", default-features = false }
 lib-unknown-polymorphism = { path = "crates/lib-unknown-polymorphism", version = "0.6.3", default-features = false }
 lib-unknown-errors = { path = "crates/lib-unknown-errors", version = "0.6.3", default-features = false }
 lib-unknown-hide = { path = "crates/lib-unknown-hide", version = "0.6.3", default-features = false }

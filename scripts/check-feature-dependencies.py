@@ -74,7 +74,7 @@ for facade_feature, package, expected, excluded in [
     print(f"ok: facade {facade_feature} does not enable {package} defaults")
 
 optional = [
-    "lib-unknown-lazy", "lib-unknown-crypto", "lib-unknown-rand",
+    "lib-unknown-lock", "lib-unknown-crypto", "lib-unknown-rand",
     "lib-unknown-types", "lib-unknown-sys", "lib-unknown-hash",
     "lib-unknown-encoding", "lib-unknown-opaque", "lib-unknown-compiletest",
 ]
@@ -92,7 +92,7 @@ check("rand core with reproducible", "lib-unknown-rand", ["rand-core", "reproduc
       [("lib-unknown-polymorphism", "reproducible")])
 
 for feature, package in [
-    ("lazy", "lib-unknown-lazy"), ("crypto-core", "lib-unknown-crypto"),
+    ("lock", "lib-unknown-lock"), ("crypto-core", "lib-unknown-crypto"),
     ("rand-core", "lib-unknown-rand"), ("types-buffer", "lib-unknown-types"),
     ("sys-unix", "lib-unknown-sys"), ("hash-core", "lib-unknown-hash"),
     ("encoding-hex", "lib-unknown-encoding"), ("opaque", "lib-unknown-opaque"),

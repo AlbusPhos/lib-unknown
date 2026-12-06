@@ -1,5 +1,5 @@
 [package]
-name = "lib-unknown-lazy"
+name = "lib-unknown-lock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,10 +7,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "no_std OnceLock / LazyLock primitives for lib-unknown."
-documentation = "https://docs.rs/lib-unknown-lazy"
+description = "no_std OnceLock / LazyLock / Mutex / RwLock primitives for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-lock"
 readme = "README.md"
-keywords = ["no-std", "lazy", "oncelock", "concurrency"]
+keywords = ["no-std", "lazy", "lock", "oncelock", "concurrency"]
 categories = ["no-std"]
 
 [dependencies]
@@ -18,6 +18,7 @@ lib-unknown-polymorphism = { workspace = true }
 
 [features]
 default = []
+std = []
 reproducible = ["lib-unknown-polymorphism/reproducible"]
 
 [package.metadata.docs.rs]

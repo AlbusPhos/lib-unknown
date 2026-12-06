@@ -17,7 +17,7 @@ categories = ["no-std", "cryptography", "os"]
 lib-unknown-errors = { workspace = true }
 lib-unknown-hide = { workspace = true }
 lib-unknown-polymorphism = { workspace = true }
-lib-unknown-lazy = { workspace = true, optional = true }
+lib-unknown-lock = { workspace = true, optional = true }
 lib-unknown-rand = { workspace = true, optional = true }
 lib-unknown-sys = { workspace = true, optional = true }
 lib-unknown-types = { workspace = true, optional = true }
@@ -34,12 +34,12 @@ default = [
     "types",
     "crypto",
     "hash",
-    "lazy",
+    "lock",
     "encoding",
 ]
 reproducible = [
     "lib-unknown-hide/reproducible",
-    "lib-unknown-lazy?/reproducible",
+    "lib-unknown-lock?/reproducible",
     "lib-unknown-crypto?/reproducible",
     "lib-unknown-rand?/reproducible",
     "lib-unknown-types?/reproducible",
@@ -50,6 +50,7 @@ reproducible = [
 ]
 std = [
     "alloc",
+    "lib-unknown-lock?/std",
     "lib-unknown-rand?/std",
 ]
 alloc = [
@@ -59,7 +60,7 @@ alloc = [
     "lib-unknown-encoding?/alloc",
 ]
 
-lazy = ["dep:lib-unknown-lazy", "lib-unknown-hide/lazy"]
+lock = ["dep:lib-unknown-lock", "lib-unknown-hide/lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 
 rand-seed = [
@@ -122,7 +123,7 @@ types = [
     "types-cstr",
 ]
 
-crypto-core = ["lazy", "dep:lib-unknown-crypto", "lib-unknown-crypto/crypto-core"]
+crypto-core = ["lock", "dep:lib-unknown-crypto", "lib-unknown-crypto/crypto-core"]
 crypto-mse = ["crypto-core", "lib-unknown-crypto/crypto-mse"]
 crypto-mse2 = ["crypto-core", "lib-unknown-crypto/crypto-mse2"]
 crypto-chacha20 = ["crypto-core", "lib-unknown-crypto/crypto-chacha20"]
@@ -133,7 +134,7 @@ crypto = [
     "crypto-mse2",
 ]
 
-hash-core = ["lazy", "dep:lib-unknown-hash", "lib-unknown-hash/hash-core"]
+hash-core = ["lock", "dep:lib-unknown-hash", "lib-unknown-hash/hash-core"]
 hash-hashmap = ["hash-core", "lib-unknown-hash/hash-hashmap"]
 hash = [
     "hash-core",

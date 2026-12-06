@@ -16,7 +16,7 @@ use super::trie;
 use crate::syscall::constants;
 use crate::syscall::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 use crate::utils::{c_bytes, read_unaligned, write_unaligned};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use lib_unknown_lock::OnceLock;
 
 /// 路径字符串最大长度。
 const MAX_PATH_LEN: usize = 4096;
@@ -81,8 +81,18 @@ const DYLD_CACHE_IMAGE_TEXT_INFO_SIZE: usize = 32;
 const DYLD_CACHE_IMAGE_INFO_SIZE: usize = 32;
 const DYLD_CACHE_MAX_MAPPINGS: usize = 16;
 
-/// `dyld_all_image_infos` 地址缓存（0 表示尚未成功取得）。
-static ALL_IMAGE_INFO_ADDR: AtomicUsize = AtomicUsize::new(0);
+/// `dyld_all_image_infos` 地址缓存。
+///
+/// 地址由 dyld 在进程生命周期内保持稳定；`infoArray` 本身可能按需重新分配，
+/// 因此只缓存该结构地址，不缓存镜像表内容。失败（如沙箱拒绝 Mach IPC）不会被
+/// 缓存，后续调用可重试。
+static ALL_IMAGE_INFO_ADDR: OnceLock<usize> = OnceLock::new();
+
+/// dyld shared cache 镜像表缓存。
+///
+/// shared cache 在进程生命周期内不可变，因此可安全地一次性缓存；仅在成功解析后
+/// 发布，避免把瞬时的 `shared_region_check_np` 失败永久固化。
+static SHARED_CACHE_TABLE: OnceLock<ImageTable> = OnceLock::new();
 
 /// 一个已加载镜像的原始条目：Mach-O 头地址 + 路径指针。
 #[derive(Clone, Copy)]
@@ -643,13 +653,16 @@ fn all_image_infos_table() -> Option<ImageTable> {
 }
 
 /// 返回缓存的 `dyld_all_image_infos` 地址。
+///
+/// 地址稳定，但 `infoArray` 可能被 dyld 重新分配，因此只缓存地址本身。
+/// 取得失败时不做缓存，允许后续调用重试。
 fn all_image_info_address() -> Option<usize> {
-    let cached = ALL_IMAGE_INFO_ADDR.load(Ordering::Relaxed);
-    if cached != 0 {
-        return Some(cached);
+    if let Some(&address) = ALL_IMAGE_INFO_ADDR.get() {
+        return Some(address);
     }
     let address = task_info_dyld_info()?;
-    ALL_IMAGE_INFO_ADDR.store(address, Ordering::Relaxed);
+    // 最佳努力发布：并发线程抢先完成时直接复用本地结果。
+    let _ = ALL_IMAGE_INFO_ADDR.set(address);
     Some(address)
 }
 
@@ -796,7 +809,19 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
 }
 
 /// 通过 `shared_region_check_np` 枚举 dyld shared cache 内的系统库。
+///
+/// 结果在进程内不可变，因此缓存成功解析出的镜像表；失败不缓存，保留回退重试。
 fn shared_cache_table() -> Option<ImageTable> {
+    if let Some(&table) = SHARED_CACHE_TABLE.get() {
+        return Some(table);
+    }
+    let table = build_shared_cache_table()?;
+    let _ = SHARED_CACHE_TABLE.set(table);
+    Some(table)
+}
+
+/// 解析 dyld shared cache 头并构造镜像表。
+fn build_shared_cache_table() -> Option<ImageTable> {
     let base = shared_region_base()?;
 
     let magic = b"dyld_v1";

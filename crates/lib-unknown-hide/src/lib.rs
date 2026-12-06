@@ -16,7 +16,7 @@ pub use lib_unknown_polymorphism::const_random;
 
 #[cfg(feature = "lazy")]
 /// 惰性容器，供 `hide_array_lazy!` 展开使用。
-pub use lib_unknown_lazy as lazy;
+pub use lib_unknown_lock as lazy;
 
 /// 将一个常量数组以 XOR 掩码形式存入 `.rodata`，并在运行时经 `black_box` 还原。
 ///

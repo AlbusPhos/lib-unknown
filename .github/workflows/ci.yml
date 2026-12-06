@@ -38,7 +38,7 @@ jobs:
       - name: check (facade no_std + alloc feature set)
         run: >-
           cargo check -p lib-unknown --no-default-features --locked
-          --features alloc,rand,sys,types,crypto,hash,lazy,opaque,encoding
+          --features alloc,rand,sys,types,crypto,hash,lock,opaque,encoding
       - name: clippy (workspace all-features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: test (workspace all-features, includes doctests)
@@ -94,7 +94,7 @@ jobs:
         run: >-
           cargo hack --workspace
           --exclude lib-unknown-seed
-          --exclude lib-unknown-lazy
+          --exclude lib-unknown-lock
           --exclude lib-unknown-compiletest
           test --each-feature --locked
       - name: Check facade feature powerset (depth 2)
@@ -209,13 +209,13 @@ jobs:
           for target in x86_64-unknown-none riscv32imac-unknown-none-elf; do
             echo "::group::Checking bare-metal $target"
             cargo check -p lib-unknown --locked --target "$target" \
-              --no-default-features --features alloc,rand,types,crypto,hash,lazy,opaque,encoding
+              --no-default-features --features alloc,rand,types,crypto,hash,lock,opaque,encoding
             echo "::endgroup::"
           done
       - name: Check non-sys targets (ARMv7, PowerPC & WASM)
         run: |
           set -euo pipefail
-          NON_SYS_FEATURES="rand,types,crypto,hash,lazy,opaque,encoding"
+          NON_SYS_FEATURES="rand,types,crypto,hash,lock,opaque,encoding"
           TARGETS=(
             armv7-linux-androideabi
             powerpc64le-unknown-linux-gnu

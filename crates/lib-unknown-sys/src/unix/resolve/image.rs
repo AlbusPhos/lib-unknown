@@ -8,6 +8,16 @@ use lib_unknown_polymorphism::poly;
 use super::elf;
 use crate::utils::read_unaligned;
 use core::ffi::{CStr, c_char};
+use lib_unknown_lock::OnceLock;
+
+/// `r_debug.r_map` 链表头地址缓存。
+///
+/// 该地址由加载器在进程生命周期内保持稳定：`dlopen` 只会向链表尾部追加节点，
+/// 不会改变头指针，因此缓存后依然能发现后续新加载的镜像。
+///
+/// 使用 [`OnceLock::set`] 做非阻塞发布：并发首次解析时即使竞争失败也不会等待，
+/// 保持 `resolve` 冷路径「绝不阻塞」的既有约束。
+static R_MAP_HEAD: OnceLock<usize> = OnceLock::new();
 
 /// 单个已加载 ELF 镜像的动态符号表视图。
 ///
@@ -218,11 +228,18 @@ pub(crate) fn images() -> ImageIter {
 
 /// 返回 `r_debug.r_map` 指向的链表头。
 ///
-/// 完全通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR` / `AT_PHENT` / `AT_PHNUM`
-/// 定位主程序动态段，不依赖链接器符号（如 `__ehdr_start`）或 `libc`。
+/// 首次调用通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR` / `AT_PHENT` /
+/// `AT_PHNUM` 定位主程序动态段，不依赖链接器符号（如 `__ehdr_start`）或 `libc`；
+/// 结果随后由 [`R_MAP_HEAD`] 缓存，后续未命中不再触发系统调用。
 #[poly(inline = 0.2)]
 fn head() -> Option<usize> {
-    auxv_dynamic().and_then(map_head)
+    if let Some(&head) = R_MAP_HEAD.get() {
+        return Some(head);
+    }
+    let head = auxv_dynamic().and_then(map_head)?;
+    // 最佳努力发布：若并发线程已抢先完成，本次直接使用自己算出的值。
+    let _ = R_MAP_HEAD.set(head);
+    Some(head)
 }
 
 /// 从动态段读取 `r_debug.r_map`。

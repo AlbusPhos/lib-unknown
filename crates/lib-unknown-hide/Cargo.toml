@@ -15,11 +15,11 @@ categories = ["no-std"]
 
 [dependencies]
 lib-unknown-polymorphism = { workspace = true }
-lib-unknown-lazy = { workspace = true, optional = true }
+lib-unknown-lock = { workspace = true, optional = true }
 
 [features]
 default = []
-lazy = ["dep:lib-unknown-lazy"]
+lazy = ["dep:lib-unknown-lock"]
 reproducible = ["lib-unknown-polymorphism/reproducible"]
 
 [package.metadata.docs.rs]

@@ -367,6 +367,37 @@ mod cache {
             handle.join().expect("worker thread panicked");
         }
     }
+
+    /// 引导信息缓存（`r_debug.r_map` 头）不得遮蔽后续 `dlopen` 的模块。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cached_bootstrap_does_not_hide_later_dlopen_modules() {
+        use core::ffi::{c_char, c_int};
+
+        if !dynamic_loader_available() {
+            return;
+        }
+        // `openpty` 只由 `libutil.so.1` 导出；若进程已加载它则无法验证增量可见性。
+        if addr(c"openpty").is_some() {
+            return;
+        }
+        // 先完成一次解析，确保内部的 `r_map` 头缓存已经建立。
+        assert!(addr(c"getpid").is_some());
+
+        type DlopenFn = unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void;
+        let dlopen = sym::<DlopenFn>(c"dlopen");
+        // SAFETY: `libutil.so.1` 为合法库名，`RTLD_NOW` 是有效标志。
+        let handle = unsafe { dlopen(c"libutil.so.1".as_ptr(), resolve_common::posix::RTLD_NOW) };
+        if handle.is_null() {
+            // 环境没有 `libutil.so.1` 时跳过，不把环境差异误报为缓存缺陷。
+            return;
+        }
+
+        let ours = addr(c"openpty").expect("openpty should be visible after dlopen");
+        let loader = resolve_common::posix::loader_addr(c"openpty")
+            .expect("dlsym should find openpty after dlopen");
+        assert_eq!(ours, loader);
+    }
 }
 
 // =========================================================================

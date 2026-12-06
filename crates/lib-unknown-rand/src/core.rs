@@ -4,7 +4,7 @@ use lib_unknown_polymorphism::poly;
 
 use crate::rngs::splitmix64::SplitMix64Atomic;
 use lib_unknown_crypto::core::shuffle_with;
-use lib_unknown_lazy::LazyLock;
+use lib_unknown_lock::LazyLock;
 #[cfg(feature = "rand-seed")]
 use lib_unknown_seed::seed;
 

@@ -18,13 +18,14 @@ lib-unknown-polymorphism = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 lib-unknown-errors = { workspace = true, optional = true }
+lib-unknown-lock = { workspace = true, optional = true }
 
 [features]
 default = ["sys"]
-reproducible = ["lib-unknown-polymorphism/reproducible"]
+reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock?/reproducible"]
 
 sys-win = []
-sys-unix = ["dep:lib-unknown-errors"]
+sys-unix = ["dep:lib-unknown-errors", "dep:lib-unknown-lock"]
 sys = [
     "sys-win",
     "sys-unix",

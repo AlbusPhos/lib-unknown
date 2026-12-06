@@ -14,6 +14,10 @@
 ## [Unreleased]
 
 ### Added
+- `lib-unknown-lock` 新增可选 `"std"` feature：默认 `no_std` 原子自旋实现保持不变，启用后 `OnceLock` / `LazyLock` / `Mutex` / `RwLock` 自动切换为 `std::sync` 阻塞包装，等待与加锁复用操作系统级原语；两种模式共享公开签名，`OnceLock` / `LazyLock` 的中毒语义保持一致，`std` 锁在检测到中毒时 panic。
+- `lib-unknown-lock` 新增 `Mutex` / `MutexGuard` 与 `RwLock` / `RwLockReadGuard` / `RwLockWriteGuard`：默认模式基于原子自旋，`std` 模式包装 `std::sync` 对应类型；支持 `const fn new`、`try_lock` / `try_read` / `try_write`、`get_mut`、`into_inner`，并在 `no_std` 模式提供 `RwLockWriteGuard::downgrade`。
+- `lib-unknown-lock` 新增覆盖两种模式的集成测试（单次初始化、失败重试、panic 中毒、惰性求值与 `Mutex` / `RwLock` 并发行为）。
+- `lib-unknown-lock` 新增 `OnceLock::set`：**非阻塞**的一次性发布接口，竞争到已初始化/正在初始化状态时立即返回 `Err(value)`，从不自旋或阻塞；`no_std` 模式经 `INCOMPLETE -> RUNNING -> COMPLETE` 状态机实现，`std` 模式通过 `try_lock` 探测进行中的初始化，两者中毒语义一致（初始化曾 panic 时 panic）。
 - `lib-unknown-sys` 新增 `tests/` 黑盒集成测试（`resolve_unix.rs` / `resolve_macos.rs` / `resolve_windows.rs` 与共享的 `resolve_common/`），全部通过 `resolve` 取函数指针并**真实执行**，不引入任何新依赖：
   - 与系统动态加载器对拍：POSIX 侧 `dlsym(RTLD_DEFAULT)` + `dladdr` 二次校验，Windows 侧 `GetModuleHandleExW(FROM_ADDRESS)` + `GetProcAddress`；同时校验系统库优先（Trusted）策略与命中模块归属。
   - `resolve` 边界：空名 / 超长名 / 不存在符号 / 未加载库符号（不得触发 `dlopen` / `LoadLibrary`）、`T` 尺寸不符、任意 `AsRef<CStr>`、PE 导出名大小写敏感、Mach-O 前导下划线规则、TLS 符号拒绝、Linux vDSO（`__vdso_*`）解析与调用，以及 32 槽 LRU 淘汰与 8 线程并发一致性。
@@ -24,6 +28,11 @@
   - 解析 Mach-O `__TEXT` / `__LINKEDIT` 与 `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，支持 regular、Absolute、Re-export、`STUB_AND_RESOLVER`（等价 `STT_GNU_IFUNC`），拒绝 TLS；C 名与 Mach-O 名（带前导 `_`）均可查询。
   - `resolve` 在 macOS 上同样按系统库优先（`/usr/lib/system/`、`libSystem.B.dylib`、dyld）查找，以规避 `DYLD_INSERT_LIBRARIES` 同名符号顶替；与 ELF / PE 实现共用 32 槽位 LRU 缓存。
 - `lib-unknown-sys` 新增 macOS Mach trap 内部封装（`mach_trap0/2/4`、`mach_msg_trap`）与 `constants::macos::mach` 编号表。
+
+### Changed
+- `lib-unknown-sys` 的 `resolve` 冷路径引入 `lib-unknown-lock::OnceLock` 做非阻塞一次性缓存：Linux/Android 缓存 `r_debug.r_map` 链表头（后续符号缓存未命中不再触发 `/proc/self/auxv` 的 open/read/close），macOS 缓存 `dyld_all_image_infos` 地址与只读的 dyld shared cache 镜像表；全部经 `OnceLock::set` 最佳努力发布，竞争失败立即返回，保持冷路径「绝不阻塞」的既有约束。
+- 门面 `lib-unknown` 的 `"std"` feature 现在转发 `lib-unknown-lock?/std`，启用标准库时惰性初始化与同步原语自动切换到 `std::sync` 阻塞实现。
+- **[BREAKING]** `lib-unknown-lazy` 更名为 `lib-unknown-lock`，门面 `lib-unknown` 的 `"lazy"` feature 同步更名为 `"lock"`；`lib_unknown::lazy` 模块名保持不变，底层依赖改名为 `lib-unknown-lock`。
 
 ---
 

@@ -14,10 +14,10 @@ pub use lib_unknown_hide as hide;
 pub use lib_unknown_hide::{const_random, hide_array};
 pub use lib_unknown_polymorphism as polymorphism;
 
-#[cfg(feature = "lazy")]
+#[cfg(feature = "lock")]
 pub use lib_unknown_hide::hide_array_lazy;
-#[cfg(feature = "lazy")]
-pub use lib_unknown_lazy as lazy;
+#[cfg(feature = "lock")]
+pub use lib_unknown_lock as lazy;
 
 #[cfg(feature = "opaque")]
 /// 编译期随机不透明谓词与校验分发。详见 [`opaque`]。

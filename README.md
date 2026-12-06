@@ -212,7 +212,7 @@ fn main() {}
 | [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors)             | `errors`（始终启用）          | 统一 `Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏                                     |
 | [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | `polymorphism`（始终启用）    | 编译期多态过程宏（`#[poly]` / `#[poly_attr]` / `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!`） |
 | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide)                 | `hide`（始终启用）            | 编译期常量隐藏宏（`const_random!` / `hide_array!` / `hide_array_lazy!`）                                               |
-| [`lib-unknown-lazy`](https://docs.rs/lib-unknown-lazy)                 | `lazy`（✅）                  | 无 `std` 线程安全 `OnceLock` / `LazyLock`（支持失败重试与 panic 中毒）                                                 |
+| [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock)                 | `lock`（✅）                  | 线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；默认原子自旋，`std` 下切换阻塞包装                              |
 | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed)                 | `rand::seed`（✅）            | 跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`）                               |
 | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand)                 | `rand`（✅）                  | `Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG                                   |
 | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys)                   | `sys`（✅）                   | 多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量与 Unix/Windows 动态符号解析                            |
@@ -244,7 +244,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 | [`crypto`]       | **密码与混淆**     | RFC 8439 ChaCha20、MSE / MSE2 混淆密码、常数时间 PKCS#7 / ISO-7816 填充                    |
 | [`types`]        | **安全内存**       | `StackBytes` / `StackStr` / `StackCStr` 等擦除式定容容器，`ct_eq`、零拷贝转换与跨位宽视图  |
 | [`hide`]         | **编译期混淆**     | `const_random!` / `hide_array!` 及惰性变体                                                 |
-| [`lazy`]         | **惰性初始化**     | 手写 `OnceLock` / `LazyLock`，支持失败重试与 panic 中毒恢复                                |
+| [`lock`]         | **惰性初始化**     | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；默认自旋，`std` 下自动切换阻塞包装              |
 | [`opaque`]       | **不透明谓词**     | 编译期随机恒真 / 恒假谓词、`verify` 校验分发与 `cfg_if!` / `cfg_match!` 宏                 |
 | [`polymorphism`] | **编译期多态**     | `#[poly]` 内联 / 冷热属性与 `poly_branch!` / `poly_select!` / `const_random!` 过程宏       |
 | [`hash`]         | **轻量哈希**       | 混淆轮函数强化的 `LightHasher` 与无 std 定容 `SHashMap`                                    |
@@ -257,7 +257,7 @@ Feature，因此其他依赖仍可能额外启用功能。
 [`crypto`]: https://docs.rs/lib-unknown/latest/lib_unknown/crypto/index.html
 [`types`]: https://docs.rs/lib-unknown/latest/lib_unknown/types/index.html
 [`hide`]: https://docs.rs/lib-unknown/latest/lib_unknown/hide/index.html
-[`lazy`]: https://docs.rs/lib-unknown/latest/lib_unknown/lazy/index.html
+[`lock`]: https://docs.rs/lib-unknown/latest/lib_unknown/lazy/index.html
 [`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
 [`polymorphism`]: https://docs.rs/lib-unknown/latest/lib_unknown/polymorphism/index.html
 [`hash`]: https://docs.rs/lib-unknown/latest/lib_unknown/hash/index.html
@@ -284,8 +284,8 @@ Feature，因此其他依赖仍可能额外启用功能。
 
 | Feature           | 默认启用 | 依赖                                                                                                             | 说明                                                                        |
 |:------------------|:--------:|:-----------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------|
-| `default`         |    ✅    | `rand`, `sys`, `types`, `crypto`, `hash`, `lazy`, `encoding`                                                     | 默认启用的标准特性集合                                                      |
-| `std`             |    ❌    | `alloc`, `lib-unknown-rand?/std`                                                                                 | 启用标准库；关闭 `no_std`                                                   |
+| `default`         |    ✅    | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding`                                                     | 默认启用的标准特性集合                                                      |
+| `std`             |    ❌    | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std`                                                         | 启用标准库；关闭 `no_std`，同步原语切换为 `std::sync` 阻塞实现              |
 | `alloc`           |    ❌    | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件                            |
 | `rand`            |    ✅    | `rand-default`, `rand-chacha`, `rand-xoshiro`                                                                    | 全部随机数能力；`rand-cwg` 由 `rand-default` 启用                           |
 | `rand-default`    |    ✅    | `rand-seed`, `rand-core`, `rand-cwg`                                                                             | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG）                       |
@@ -304,14 +304,14 @@ Feature，因此其他依赖仍可能额外启用功能。
 | `types-str`       |    ✅    | `types-buffer`                                                                                                   | UTF-8 安全字符串容器                                                        |
 | `types-cstr`      |    ✅    | `types-buffer`                                                                                                   | NUL 结尾 C 字符串容器                                                       |
 | `crypto`          |    ✅    | `crypto-core`, `crypto-mse`, `crypto-chacha20`, `crypto-mse2`                                                    | 全部密码与混淆能力                                                          |
-| `crypto-core`     |    ✅    | `lazy`, `dep:lib-unknown-crypto`, `lib-unknown-crypto/crypto-core`                                               | S/P 盒、填充、置换与混合原语（`mix` / `mix2` 可逆置换族）                   |
+| `crypto-core`     |    ✅    | `lock`, `dep:lib-unknown-crypto`, `lib-unknown-crypto/crypto-core`                                               | S/P 盒、填充、置换与混合原语（`mix` / `mix2` 可逆置换族）                   |
 | `crypto-mse`      |    ✅    | `crypto-core`                                                                                                    | MSE 第一代字节级混淆                                                        |
 | `crypto-mse2`     |    ✅    | `crypto-core`                                                                                                    | MSE2 64 字节分组混淆                                                        |
 | `crypto-chacha20` |    ✅    | `crypto-core`                                                                                                    | RFC 8439 ChaCha20                                                           |
 | `hash`            |    ✅    | `hash-core`, `hash-hashmap`                                                                                      | 轻量哈希与定容哈希表                                                        |
-| `hash-core`       |    ✅    | `lazy`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
+| `hash-core`       |    ✅    | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core`                                                     | `LightHasher` 轻量哈希与 `BuildHasher` 便捷接口                             |
 | `hash-hashmap`    |    ✅    | `hash-core`, `lib-unknown-hash/hash-hashmap`                                                                     | 无 std 定容 `SHashMap`                                                      |
-| `lazy`            |    ✅    | `dep:lib-unknown-lazy`, `lib-unknown-hide/lazy`                                                                  | 手写 `OnceLock` / `LazyLock`                                                |
+| `lock`            |    ✅    | `dep:lib-unknown-lock`, `lib-unknown-hide/lazy`                                                                  | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装          |
 | `opaque`          |    ❌    | `dep:lib-unknown-opaque`                                                                                         | 编译期随机不透明谓词与 `verify` 校验分发                                    |
 | `reproducible`    |    ❌    | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible`                                               | 固定编译期随机决策，不单独激活可选组件                                      |
 | `encoding`        |    ✅    | `encoding-hb2`, `encoding-hex`, `encoding-base64`                                                                | hex / base64 / HB2 编解码                                                   |
@@ -406,7 +406,7 @@ cargo build --release --no-default-features \
 
 ## 安全性 (Security)
 
-- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lazy`）、
+- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、
   哈希未对齐读取、编码指针运算、MSE 混淆原语及 `hide_array!` 展开等受控边界，相关代码块均附
   `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
 - **敏感数据擦除**：`types` 模块容器在 `Drop` 与显式 `wipe_data` 时对整块存储执行
