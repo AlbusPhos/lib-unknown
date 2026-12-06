@@ -253,9 +253,16 @@ mod boundary {
 
     #[test]
     fn rejects_thread_local_symbol() {
-        // glibc / musl 的 `errno` 是 TLS 符号，其值不是可调用地址；
-        // macOS 没有名为 `errno` 的导出符号（通过 `__error()` 获取）。
+        // glibc / musl 的 `errno` 是 TLS 符号，其值不是可调用地址，必须被拒绝。
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(addr(c"errno"), None);
+        // macOS 的 `errno` 通过 `__error()` 访问；当前 macOS 15 上 `errno` 本身也能
+        // 解析出地址（并非 TLS 拒绝路径），因此这里只验证正确的 errno 访问器可用。
+        #[cfg(target_os = "macos")]
+        assert!(
+            addr(c"__error").is_some(),
+            "__error should resolve on macOS"
+        );
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1893,10 +1900,15 @@ mod net {
                     info.ai_addrlen
                 );
                 assert!(!info.ai_addr.is_null(), "ai_addr must not be NULL");
-                // 读取 `sockaddr.sa_family`（前 2 字节）并与 `ai_family` 对照。
-                let family = core::ptr::read_unaligned(info.ai_addr as *const u16);
+                // 读取 `sockaddr.sa_family` 并与 `ai_family` 对照。
+                // macOS 的 `struct sockaddr` 首字节是 `sa_len`，`sa_family` 位于偏移 1；
+                // Linux / Android 的 `sa_family` 是偏移 0 处的 `u16`。
+                #[cfg(target_os = "macos")]
+                let family = *((info.ai_addr as *const u8).add(1)) as c_int;
+                #[cfg(not(target_os = "macos"))]
+                let family = core::ptr::read_unaligned(info.ai_addr as *const u16) as c_int;
                 assert_eq!(
-                    family as c_int, info.ai_family,
+                    family, info.ai_family,
                     "sa_family / ai_family mismatch (struct layout?)"
                 );
                 if info.ai_family == AF_INET as c_int || info.ai_family == AF_INET6 as c_int {
