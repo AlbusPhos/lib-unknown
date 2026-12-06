@@ -14,6 +14,11 @@
 ## [Unreleased]
 
 ### Added
+- `lib-unknown-sys` 新增 `tests/` 黑盒集成测试（`resolve_unix.rs` / `resolve_macos.rs` / `resolve_windows.rs` 与共享的 `resolve_common/`），全部通过 `resolve` 取函数指针并**真实执行**，不引入任何新依赖：
+  - 与系统动态加载器对拍：POSIX 侧 `dlsym(RTLD_DEFAULT)` + `dladdr` 二次校验，Windows 侧 `GetModuleHandleExW(FROM_ADDRESS)` + `GetProcAddress`；同时校验系统库优先（Trusted）策略与命中模块归属。
+  - `resolve` 边界：空名 / 超长名 / 不存在符号 / 未加载库符号（不得触发 `dlopen` / `LoadLibrary`）、`T` 尺寸不符、任意 `AsRef<CStr>`、PE 导出名大小写敏感、Mach-O 前导下划线规则、TLS 符号拒绝、Linux vDSO（`__vdso_*`）解析与调用，以及 32 槽 LRU 淘汰与 8 线程并发一致性。
+  - 五大领域真实调用并与 `std` / 裸系统调用交叉对拍：进程（`getpid` / `getppid` / `getuid` / `getenv` / `sysconf` / `uname` / `pthread_create` / `fork` + `waitpid` 等）、文件系统（`open` / `read` / `write` / `lseek` / `pread` / `pwrite` / `dup` / `fcntl` / `fopen` / `opendir` / `mmap` / `realpath` 及 errno 断言）、网络（loopback TCP / UDP 往返、`getsockname`、`inet_pton` / `inet_ntop`、`getaddrinfo` 与错误码）、内存分配（`malloc` / `calloc` / `realloc` / `posix_memalign` / `mem*` / `str*` / 变参 `snprintf`）、时钟（`time` / `gettimeofday` / `clock_gettime` / `nanosleep` / `gmtime_r` / `strftime` / `mktime`）。
+  - 系统特有 API：macOS 的 dyld 镜像枚举与 Mach-O 头魔数交叉验证、`mach_absolute_time` / `mach_timebase_info`、`sysctlbyname`、`__error`、`arc4random` / `getentropy`、`pthread_threadid_np`；Windows 的 `RtlGetVersion`、`GlobalMemoryStatusEx`、转发导出 `InitializeSListHead` / `InterlockedPushEntrySList`、Unicode 转换与 `CompareStringOrdinal`、Winsock 全链路。
 - `lib-unknown-sys` 新增 macOS Mach-O 零导入自举符号解析（`"sys-unix"`，x86_64 / aarch64）：
   - 通过 Mach trap `task_info(TASK_DYLD_INFO)`（MIG 消息 3405、flavor 17）取得 `dyld_all_image_infos` 并遍历 `infoArray`；Mach IPC 不可用时回退 `shared_region_check_np`（BSD syscall 294）+ dyld shared cache 的 `imagesText` / `images` 列表。
   - 解析 Mach-O `__TEXT` / `__LINKEDIT` 与 `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，支持 regular、Absolute、Re-export、`STUB_AND_RESOLVER`（等价 `STT_GNU_IFUNC`），拒绝 TLS；C 名与 Mach-O 名（带前导 `_`）均可查询。
