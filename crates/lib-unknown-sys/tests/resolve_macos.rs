@@ -94,7 +94,9 @@ const MACOS_NAMES: &[&CStr] = &[
     c"pthread_create",
     c"pthread_join",
     c"pthread_self",
-    c"_dyld_get_image_count",
+    c"_dyld_image_count",
+    c"_dyld_get_image_name",
+    c"_dyld_get_image_header",
     c"mach_absolute_time",
     c"mach_timebase_info",
     c"sysctlbyname",
@@ -103,18 +105,6 @@ const MACOS_NAMES: &[&CStr] = &[
     c"getentropy",
     c"pthread_threadid_np",
 ];
-
-/// 取 dyld 自身导出的函数指针：优先 `resolve`，退化到系统加载器 `dlsym`。
-///
-/// dyld 自身的导出（`_dyld_get_image_count` 等）位于 `/usr/lib/dyld`，不在
-/// `dyld_all_image_infos.infoArray` 中，因此 `resolve` 目前查不到；本测试的目的
-/// 是拿 dyld 的真实镜像列表与我们的枚举结果交叉验证，所以允许回退到 `dlsym`。
-fn dyld_fn<T: Copy>(name: &CStr) -> Option<T> {
-    const { assert!(core::mem::size_of::<T>() == core::mem::size_of::<usize>()) };
-    let target = addr(name).or_else(|| resolve_common::posix::loader_addr(name))?;
-    // SAFETY: 调用方保证 `T` 与该符号真实签名一致；此处仅做地址位模式转换。
-    Some(unsafe { core::mem::transmute_copy(&target) })
-}
 
 #[test]
 fn matches_dlsym_for_macos_symbols() {
@@ -129,15 +119,13 @@ fn dyld_image_enumeration_matches_macho_headers() {
     if !dynamic_loader_available() {
         return;
     }
-    let Some(image_count) = dyld_fn::<DyldImageCountFn>(c"_dyld_get_image_count") else {
-        return;
-    };
-    let Some(image_name) = dyld_fn::<DyldImageNameFn>(c"_dyld_get_image_name") else {
-        return;
-    };
-    let Some(image_header) = dyld_fn::<DyldImageHeaderFn>(c"dyld_get_image_header") else {
-        return;
-    };
+    // dyld 公开 API（<mach-o/dyld.h>）：
+    //   uint32_t _dyld_image_count(void)
+    //   const char *_dyld_get_image_name(uint32_t)
+    //   const struct mach_header *_dyld_get_image_header(uint32_t)
+    let image_count = sym::<DyldImageCountFn>(c"_dyld_image_count");
+    let image_name = sym::<DyldImageNameFn>(c"_dyld_get_image_name");
+    let image_header = sym::<DyldImageHeaderFn>(c"_dyld_get_image_header");
 
     // SAFETY: 三个 dyld 接口按值接收下标；`_dyld_get_image_name` 返回的字符串在
     // 下次调用前有效，这里立即拷贝；头部指针只读取前 4 字节魔数。
@@ -160,7 +148,7 @@ fn dyld_image_enumeration_matches_macho_headers() {
             let header = image_header(index);
             assert!(
                 !header.is_null(),
-                "dyld_get_image_header({index}) returned NULL"
+                "_dyld_get_image_header({index}) returned NULL"
             );
             let magic = core::ptr::read_unaligned(header as *const u32);
             assert_eq!(magic, MH_MAGIC_64, "image {index} is not a 64-bit Mach-O");
@@ -381,25 +369,55 @@ fn leading_underscore_names_resolve_to_same_address() {
 }
 
 #[test]
-fn dyld_own_exports_are_outside_the_image_list() {
+fn dyld_apis_match_dlsym() {
     if !dynamic_loader_available() {
         return;
     }
-    // dyld 自身的导出（`_dyld_get_image_count` 等）位于 `/usr/lib/dyld`，不在
-    // `dyld_all_image_infos.infoArray` 中，因此 `resolve` 目前查不到，而系统加载器
-    // 可以。这里记录该已知限制，并保证一旦将来支持，两侧地址必须一致。
-    let ours = addr(c"_dyld_get_image_count");
-    let loader = resolve_common::posix::loader_addr(c"_dyld_get_image_count");
-    match (ours, loader) {
-        (Some(ours), Some(loader)) => assert_eq!(ours, loader),
-        (None, Some(_)) => {
-            eprintln!("known limitation: resolve cannot see dyld's own exports");
-        }
-        (Some(_), None) => panic!("resolve found a dyld export that dlsym cannot"),
-        (None, None) => {}
+    // dyld 的公开 API 位于 libdyld.dylib（位于 dyld shared cache，属于
+    // `dyld_all_image_infos.infoArray`），因此 `resolve` 必须能找到，且与 `dlsym` 一致。
+    //
+    // 注意：C 名本身就是 `_dyld_image_count` 等（不是 `_dyld_get_image_count`）；
+    // 其 Mach-O 导出名是 `__dyld_image_count`，因此只补一个隐式下划线的
+    // `dyld_image_count` 必须查不到。
+    for name in [
+        c"_dyld_image_count",
+        c"_dyld_get_image_name",
+        c"_dyld_get_image_header",
+    ] {
+        let ours = addr(name).unwrap_or_else(|| panic!("resolve({name:?}) should succeed"));
+        let loader = resolve_common::posix::loader_addr(name)
+            .unwrap_or_else(|| panic!("dlsym should find {name:?}"));
+        assert_eq!(ours, loader, "{name:?}");
     }
-    // 导出名是 `__dyld_get_image_count`：只补一个下划线的名字必须查不到。
-    assert_eq!(addr(c"dyld_get_image_count"), None);
+    assert_eq!(addr(c"dyld_image_count"), None);
+}
+
+#[test]
+fn errno_is_a_regular_export_consistent_with_dlsym() {
+    if !dynamic_loader_available() {
+        return;
+    }
+    // macOS 15 的 libsystem_kernel 确实导出一个名为 `errno` 的常规符号
+    // （不是 TLS 导出，也不是每线程 errno 存储）。`resolve` 必须与 `dlsym`
+    // 给出一致地址；Mach-O 的普通导出不区分函数/变量，因此调用方仍需自行
+    // 保证 ABI 正确。
+    let ours = addr(c"errno");
+    let loader = resolve_common::posix::loader_addr(c"errno");
+    match (ours, loader) {
+        (Some(ours), Some(loader)) => assert_eq!(ours, loader, "errno address mismatch"),
+        (None, None) => {}
+        (None, Some(_)) => panic!("dlsym found errno but resolve did not"),
+        (Some(_), None) => panic!("resolve found errno but dlsym did not"),
+    }
+    if let Some(errno_addr) = ours {
+        let error = sym::<unsafe extern "C" fn() -> *mut c_int>(c"__error");
+        // SAFETY: `__error` 返回当前线程 errno 的有效指针。
+        let thread_slot = unsafe { error() } as usize;
+        assert_ne!(
+            errno_addr, thread_slot,
+            "errno symbol must not coincide with the per-thread TLS slot"
+        );
+    }
 }
 
 #[test]
