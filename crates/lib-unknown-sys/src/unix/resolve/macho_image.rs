@@ -18,6 +18,9 @@ use crate::syscall::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 use crate::utils::{c_bytes, read_unaligned, write_unaligned};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(test)]
+extern crate std;
+
 /// 路径字符串最大长度。
 const MAX_PATH_LEN: usize = 4096;
 /// 依赖库 install name 最大长度。
@@ -753,6 +756,8 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
         )
     };
     if ret != 0 {
+        #[cfg(test)]
+        std::eprintln!("mach_msg2_trap failed: ret={ret:#x} options={MACH64_OPTIONS:#x}");
         return None;
     }
 
@@ -786,6 +791,11 @@ fn send_task_info(task: u32, reply: u32) -> Option<usize> {
         unsafe { read_unaligned::<u64>(base.wrapping_add(TASK_DYLD_INFO_OFFSET + 8)) } as usize;
     // SAFETY: 同上。
     let format = unsafe { read_unaligned::<i32>(base.wrapping_add(TASK_DYLD_INFO_OFFSET + 16)) };
+
+    #[cfg(test)]
+    std::eprintln!(
+        "task_info reply: id={msgh_id:#x} size={msgh_size} ret={ret_code} count={count} addr={address:#x} info_size={size} fmt={format}"
+    );
 
     if address == 0 || size < 16 || format != TASK_DYLD_INFO_FORMAT_64 {
         return None;
