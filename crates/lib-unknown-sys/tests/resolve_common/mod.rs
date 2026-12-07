@@ -72,6 +72,7 @@ pub(crate) fn basename(path: &str) -> &str {
 pub(crate) mod posix {
     use super::{addr, sym};
     use core::ffi::{CStr, c_char, c_int, c_void};
+    use lib_unknown_sys::resolve;
     use lib_unknown_sys::syscall::flags::AF_INET;
 
     // ---- errno 常量：Linux/Android 与 macOS 取值不同 ----
@@ -149,6 +150,24 @@ pub(crate) mod posix {
         let handle = core::ptr::null_mut(); // glibc / bionic: RTLD_DEFAULT = NULL
         // SAFETY: `handle` 为 `RTLD_DEFAULT`，`name` 为合法 NUL 结尾字符串。
         let found = unsafe { dlsym(handle, name.as_ptr()) };
+        (!found.is_null()).then_some(found as usize)
+    }
+
+    /// `dlvsym(RTLD_DEFAULT, name, version)`：glibc 扩展，按版本名精确查找符号。
+    ///
+    /// 返回 `None` 表示当前平台没有 `dlvsym`（如 musl / macOS），或该符号不存在
+    /// 指定版本。测试用它取得非默认版本的真实地址，作为 `resolve` 非默认版本
+    /// 回退逻辑的对拍基准。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn loader_versioned_addr(name: &CStr, version: &CStr) -> Option<usize> {
+        // SAFETY: 仅取函数地址，不解引用；签名与 glibc `dlvsym` 一致。
+        let dlvsym = unsafe {
+            resolve::<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *mut c_void>(
+                c"dlvsym",
+            )
+        }?;
+        // SAFETY: `RTLD_DEFAULT` 在 glibc 中为 NULL；两个参数均为合法 NUL 结尾字符串。
+        let found = unsafe { dlvsym(core::ptr::null_mut(), name.as_ptr(), version.as_ptr()) };
         (!found.is_null()).then_some(found as usize)
     }
 

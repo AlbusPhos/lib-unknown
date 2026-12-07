@@ -59,6 +59,23 @@ fn main() {
 fn main() {}
 ```
 
+解析仅有非默认版本的兼容导出（适用于 glibc 的 `pthread_atfork@GLIBC_2.2.5` 等符号；优先默认版本，仅在默认版本缺失时回退）：
+
+```rust
+#[cfg(all(feature = "sys-unix", any(target_os = "linux", target_os = "android")))]
+fn main() {
+    use core::ffi::c_void;
+    use lib_unknown_sys::resolve;
+
+    // SAFETY: 只比较地址，不调用解析出的指针。
+    let atfork = unsafe { resolve::<*mut c_void>(c"pthread_atfork") };
+    let _ = atfork;
+}
+
+#[cfg(not(all(feature = "sys-unix", any(target_os = "linux", target_os = "android"))))]
+fn main() {}
+```
+
 ## 核心模块与接口
 
 | 模块 / 导出项 | Feature / 平台要求                                       | 职责说明                                                                                                |
@@ -66,7 +83,7 @@ fn main() {}
 | `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
 | `unix`        | `sys-unix`（Unix）                                       | 受支持目标提供 `unix::syscall`；Linux/Android 的 ELF 与 macOS 的 Mach-O 零导入解析只从根 `resolve` 导出 |
 | `win`         | `sys-win`（Windows）                                     | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                              |
-| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
+| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
 
 ## 特性标志 (Feature Flags)
 
@@ -94,7 +111,9 @@ fn main() {}
 - **Linux / Android（启用 `"sys-unix"`）**：
   - 通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，不依赖 `__ehdr_start`、`dl_iterate_phdr` 或 `libc`。
   - `resolve` 始终按系统库优先（Trusted）顺序查找（先 `libc`/`ld.so`/`linker`，未命中再查其余镜像），以规避 `LD_PRELOAD` 顶替。
-  - 符号匹配遵循与 `dlsym` 一致的规则：跳过 `SHN_UNDEF`、非 `GLOBAL`/`WEAK`/`GNU_UNIQUE` 绑定、`HIDDEN`/`INTERNAL` 可见性、TLS 符号，以及 `.gnu.version` 中带隐藏位的非默认版本；`STT_GNU_IFUNC` 会调用其解析器取得最终实现地址。
+  - `resolve` 的符号匹配遵循与 `dlsym` 基本一致的规则：跳过 `SHN_UNDEF`、非 `GLOBAL`/`WEAK`/`GNU_UNIQUE` 绑定、`HIDDEN`/`INTERNAL` 可见性以及 TLS 符号；`STT_GNU_IFUNC` 会调用其解析器取得最终实现地址。
+  - 同名符号存在多个 ELF 符号版本时，`resolve` 始终优先默认版本：先以默认版本语义扫描整个进程的全部已加载镜像，只有整个进程都不存在默认版本时，才回退到首个带隐藏位（`VERSYM_HIDDEN`）的非默认版本。因此可解析 glibc 中只有 `@GLIBC_2.2.5` 等兼容版本的导出（如 `pthread_atfork`、`cfree`、`pthread_kill_other_threads_np`），同时不会误用 `memcpy@GLIBC_2.2.5` 之类的旧 ABI；回退版本可能对应旧语义，调用方需自行确认签名。
+  - 运行期动态导入改写桩（例如将外部声明改写成按名称解析的跳板）可直接使用 `resolve`，并在 `None` 时终止或报错，绝不能把空指针当作可调用地址。
   - 仅查找已加载模块，不触发 `dlopen`。
 - **Windows（启用 `"sys-win"`）**：
   - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
@@ -110,7 +129,7 @@ fn main() {}
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
-- 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；
+- 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；回退到的非默认版本可能对应旧 ABI/旧语义，调用前需自行确认；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 
 ## 开源协议 (License)

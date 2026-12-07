@@ -16,6 +16,10 @@
 //! `libSystem.B.dylib`，从而规避 `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` 同名
 //! 符号顶替。
 //!
+//! Linux / Android 上，同名符号存在多个 ELF 符号版本时优先默认版本；仅当
+//! 整个进程的已加载镜像中都不存在默认版本时，才回退到首个非默认
+//! （`VERSYM_HIDDEN`）版本，用于 glibc 中只有 `@GLIBC_2.2.5` 等兼容版本的导出。
+//!
 //! 当前阶段仅解析进程内**已加载**镜像的导出符号，不触发新共享库的动态加载。
 
 #[allow(unused_imports)]
@@ -39,6 +43,16 @@ mod macho;
 mod macho_image;
 #[cfg(target_os = "macos")]
 mod trie;
+
+/// ELF 符号版本的取舍策略。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VersionPolicy {
+    /// 只接受默认版本：跳过 `.gnu.version` 中带隐藏位的条目（第一轮全局扫描）。
+    Default,
+    /// 优先默认版本；仅当整条哈希冲突链都没有默认版本时回退到首个非默认版本
+    /// （第二轮回退扫描）。
+    Any,
+}
 
 /// 判断 ELF 镜像是否属于动态加载器或 C 运行库。
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -75,6 +89,13 @@ fn is_system_library(image: &macho_image::RawImage) -> bool {
 ///
 /// 该策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 ///
+/// Linux / Android 上，同名符号存在多个 ELF 符号版本时始终优先默认版本；
+/// 只有整个进程的已加载镜像中都不存在默认版本时，才回退到首个非默认
+/// （`VERSYM_HIDDEN`）版本。因此可解析 glibc 中只有 `@GLIBC_2.2.5` 等兼容
+/// 版本的导出（如 `pthread_atfork`、`cfree`），同时不会误用
+/// `memcpy@GLIBC_2.2.5` 之类的旧 ABI；回退版本可能对应旧语义，调用方需自行
+/// 确认签名。macOS 与 Windows 没有 ELF 符号版本概念。
+///
 /// 内部带有 32 槽位无锁读 LRU 缓存，重复解析同一符号时直接命中缓存。
 ///
 /// # Feature flags
@@ -93,44 +114,76 @@ fn is_system_library(image: &macho_image::RawImage) -> bool {
 /// # Safety
 ///
 /// `T` 必须与该符号真实 ABI/签名一致；若签名不匹配，调用返回的函数指针会导致
-/// 未定义行为。
+/// 未定义行为。回退到的非默认版本可能对应旧 ABI，调用方需自行确认其语义。
 #[poly(inline = 0.2, cold = 0.15)]
 pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<CStr>) -> Option<T> {
+    // SAFETY: `resolve_with` 与公开函数具有相同的签名与 ABI 契约。
+    unsafe { resolve_with(name.as_ref()) }
+}
+
+/// 解析入口：先查符号缓存，未命中再按版本策略遍历镜像。
+///
+/// # Safety
+///
+/// `T` 必须与该符号真实 ABI/签名一致。
+#[poly(inline = 0.2, cold = 0.2)]
+unsafe fn resolve_with<T: Sized + Copy>(name: &CStr) -> Option<T> {
     if !is_ptr_sized::<T>() {
         return None;
     }
-    let want = name.as_ref().to_bytes();
+    let want = name.to_bytes();
     let addr = crate::cache::get_or_insert(want, || {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            // 仅读取一次 `/proc/self/auxv`，复用迭代器视图执行两轮查找。
-            let images = image::images();
-            images
-                .filter(is_system_library)
-                .find_map(|image| image.lookup(want))
-                .or_else(|| {
-                    images
-                        .filter(|image| !is_system_library(image))
-                        .find_map(|image| image.lookup(want))
-                })
+            lookup_linux(want)
         }
         #[cfg(target_os = "macos")]
         {
-            let images = macho_image::images()?;
-            images
-                .iter()
-                .filter(is_system_library)
-                .find_map(|raw| raw.image().and_then(|image| image.lookup(&images, want)))
-                .or_else(|| {
-                    images
-                        .iter()
-                        .filter(|raw| !is_system_library(raw))
-                        .find_map(|raw| raw.image().and_then(|image| image.lookup(&images, want)))
-                })
+            lookup_macos(want)
         }
     })?;
     // SAFETY: 上方已检查尺寸，非零地址的 ABI 正确性由调用方保证。
     unsafe { addr_to_symbol(addr) }
+}
+
+/// 按系统库优先顺序遍历 Linux / Android 镜像。
+///
+/// 先以 [`VersionPolicy::Default`] 完整扫描一遍，确保任意镜像中的默认版本都优先
+/// 于其它镜像的非默认版本；只有整个进程都不存在默认版本时，才以
+/// [`VersionPolicy::Any`] 进行第二轮允许隐藏版本的回退查找。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[poly(inline = 0.2)]
+fn lookup_linux(name: &[u8]) -> Option<usize> {
+    // 仅读取一次 `/proc/self/auxv`，复用迭代器视图执行多轮查找。
+    let images = image::images();
+    let lookup = |policy| {
+        images
+            .filter(is_system_library)
+            .find_map(|image| image.lookup(name, policy))
+            .or_else(|| {
+                images
+                    .filter(|image| !is_system_library(image))
+                    .find_map(|image| image.lookup(name, policy))
+            })
+    };
+    lookup(VersionPolicy::Default).or_else(|| lookup(VersionPolicy::Any))
+}
+
+/// 按系统库优先顺序遍历 macOS 镜像。
+#[cfg(target_os = "macos")]
+#[poly(inline = 0.2)]
+fn lookup_macos(name: &[u8]) -> Option<usize> {
+    let images = macho_image::images()?;
+    images
+        .iter()
+        .filter(is_system_library)
+        .find_map(|raw| raw.image().and_then(|image| image.lookup(&images, name)))
+        .or_else(|| {
+            images
+                .iter()
+                .filter(|raw| !is_system_library(raw))
+                .find_map(|raw| raw.image().and_then(|image| image.lookup(&images, name)))
+        })
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
+use super::VersionPolicy;
 use super::elf;
 use super::hash;
 use super::image::Image;
@@ -18,19 +19,20 @@ const MAX_CHAIN_STEPS: usize = 1 << 20;
 
 /// 在镜像中查找符号并返回可用于调用的地址。
 ///
-/// 返回的地址已按符号类型做最终化处理：`STT_GNU_IFUNC` 会调用其解析器取得真实
-/// 实现地址；`STT_TLS` 与未定义符号一律视为不可解析。
+/// `policy` 决定非默认版本的取舍；返回的地址已按符号类型做最终化处理：
+/// `STT_GNU_IFUNC` 会调用其解析器取得真实实现地址；`STT_TLS` 与未定义符号
+/// 一律视为不可解析。
 #[poly(inline = 0.2)]
-pub(crate) fn symbol(image: &Image, name: &[u8]) -> Option<usize> {
+pub(crate) fn symbol(image: &Image, name: &[u8], policy: VersionPolicy) -> Option<usize> {
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         return None;
     }
     let index = if image.gnu != 0 {
         // SAFETY: `gnu` 来自镜像动态段的 `DT_GNU_HASH`，指向加载器填写的哈希表。
-        unsafe { gnu_lookup(image, name) }
+        unsafe { gnu_lookup(image, name, policy) }
     } else if image.sysv != 0 {
         // SAFETY: `sysv` 来自镜像动态段的 `DT_HASH`，指向加载器填写的哈希表。
-        unsafe { sysv_lookup(image, name) }
+        unsafe { sysv_lookup(image, name, policy) }
     } else {
         None
     }?;
@@ -80,11 +82,15 @@ unsafe fn version_hidden(image: &Image, index: usize) -> bool {
 
 /// 在 GNU 扩展哈希表中查找符号下标。
 ///
+/// 同一条目链上可能同时存在同名符号的默认版本与非默认版本。`VersionPolicy::Any`
+/// 会记录首个非默认版本作为回退，但仍优先返回默认版本；只有整条链都没有默认
+/// 版本时才使用回退项。
+///
 /// # Safety
 ///
 /// `image.gnu` 必须指向有效的 `.gnu.hash` 表。
 #[poly(inline = 0.2)]
-unsafe fn gnu_lookup(image: &Image, name: &[u8]) -> Option<usize> {
+unsafe fn gnu_lookup(image: &Image, name: &[u8], policy: VersionPolicy) -> Option<usize> {
     let header = image.gnu;
     // SAFETY: GNU 哈希表头部由 4 个 `u32` 组成，调用方保证表可读。
     let buckets_count = unsafe { read_unaligned::<u32>(header) } as usize;
@@ -125,6 +131,7 @@ unsafe fn gnu_lookup(image: &Image, name: &[u8]) -> Option<usize> {
     // GNU 哈希的链节点按符号下标连续排列，因此这里逐个推进下标；`steps` 仅用于
     // 防御损坏哈希表导致的死循环。
     let mut steps = 0usize;
+    let mut fallback = None;
     while steps < MAX_CHAIN_STEPS {
         let chain_index = index - symbols_offset;
         // SAFETY: 链节点按符号顺序连续排列，`chain_index` 由链表推进得到。
@@ -133,27 +140,35 @@ unsafe fn gnu_lookup(image: &Image, name: &[u8]) -> Option<usize> {
         if chain_hash | 1 == hash | 1 {
             // SAFETY: `index` 指向 `.dynsym` 内的条目。
             let matches = unsafe { symbol_name(image, index) } == Some(name);
-            // SAFETY: 同上，`versym` 与 `.dynsym` 一一对应。
-            if matches && !unsafe { version_hidden(image, index) } {
-                return Some(index);
+            if matches {
+                // SAFETY: 同上，`versym` 与 `.dynsym` 一一对应。
+                if !unsafe { version_hidden(image, index) } {
+                    return Some(index);
+                }
+                if policy == VersionPolicy::Any && fallback.is_none() {
+                    fallback = Some(index);
+                }
             }
         }
         if chain_hash & 1 != 0 {
-            return None;
+            return fallback;
         }
         index = index.wrapping_add(1);
         steps += 1;
     }
-    None
+    fallback
 }
 
 /// 在 SysV 哈希表中查找符号下标。
+///
+/// 与 [`gnu_lookup`] 相同，`VersionPolicy::Any` 会优先返回默认版本，仅在整条
+/// 冲突链都没有默认版本时回退到首个非默认版本。
 ///
 /// # Safety
 ///
 /// `image.sysv` 必须指向有效的 `.hash` 表。
 #[poly(inline = 0.2)]
-unsafe fn sysv_lookup(image: &Image, name: &[u8]) -> Option<usize> {
+unsafe fn sysv_lookup(image: &Image, name: &[u8], policy: VersionPolicy) -> Option<usize> {
     let header = image.sysv;
     // SAFETY: SysV 哈希表以 `nbucket`、`nchain` 两个 `u32` 开头。
     let buckets_count = unsafe { read_unaligned::<u32>(header) } as usize;
@@ -170,21 +185,27 @@ unsafe fn sysv_lookup(image: &Image, name: &[u8]) -> Option<usize> {
     let mut index = unsafe {
         read_unaligned::<u32>(buckets.wrapping_add((hash as usize % buckets_count).wrapping_mul(4)))
     } as usize;
+    let mut fallback = None;
     for _ in 0..MAX_CHAIN_STEPS {
         if index == 0 || index >= chains_count {
-            return None;
+            return fallback;
         }
         // SAFETY: `index` 小于 `nchain`，同时 `.dynsym` 条目数与 `nchain` 一致。
         let matches = unsafe { symbol_name(image, index) } == Some(name);
-        // SAFETY: 同上，`versym` 与 `.dynsym` 一一对应。
-        if matches && !unsafe { version_hidden(image, index) } {
-            return Some(index);
+        if matches {
+            // SAFETY: 同上，`versym` 与 `.dynsym` 一一对应。
+            if !unsafe { version_hidden(image, index) } {
+                return Some(index);
+            }
+            if policy == VersionPolicy::Any && fallback.is_none() {
+                fallback = Some(index);
+            }
         }
         // SAFETY: `index` 小于 `nchain`，位于 chains 数组内。
         index =
             unsafe { read_unaligned::<u32>(chains.wrapping_add(index.wrapping_mul(4))) } as usize;
     }
-    None
+    fallback
 }
 
 /// 把符号表条目转换为最终可调用地址。

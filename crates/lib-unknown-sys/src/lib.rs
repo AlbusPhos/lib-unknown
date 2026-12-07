@@ -58,6 +58,14 @@ pub mod win;
 /// - **Windows**（`"sys-win"`，x86 / x86_64 / aarch64）：遍历 PEB
 ///   `InMemoryOrderModuleList`，解析 PE 导出表，并跟随已加载模块之间的导出转发。
 ///
+/// 该策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
+///
+/// Linux / Android 上，同名符号存在多个 ELF 符号版本时始终优先默认版本；
+/// 只有整个进程的已加载镜像中都不存在默认版本时，才回退到首个非默认
+/// （`VERSYM_HIDDEN`）版本。因此可解析 glibc 中只有 `@GLIBC_2.2.5` 等兼容
+/// 版本的导出（如 `pthread_atfork`、`cfree`），同时不会误用
+/// `memcpy@GLIBC_2.2.5` 之类的旧 ABI。macOS 与 Windows 没有 ELF 符号版本概念。
+///
 /// 内部带有 32 槽位无锁读 LRU 缓存。当前阶段不触发新共享库或 DLL 的加载。
 ///
 /// # Feature flags
@@ -76,7 +84,7 @@ pub mod win;
 /// # Safety
 ///
 /// `T` 必须与该符号真实 ABI/签名一致；若签名不匹配，调用返回的函数指针会导致
-/// 未定义行为。
+/// 未定义行为。回退到的非默认版本可能对应旧 ABI，调用方需自行确认其语义。
 #[cfg(any(
     all(
         any(target_os = "linux", target_os = "android"),

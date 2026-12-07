@@ -182,8 +182,8 @@ impl Image {
 
     /// 在 `.dynsym` 中查找名称并返回最终可调用地址。
     #[inline]
-    pub(crate) fn lookup(&self, name: &[u8]) -> Option<usize> {
-        super::lookup::symbol(self, name)
+    pub(crate) fn lookup(&self, name: &[u8], policy: super::VersionPolicy) -> Option<usize> {
+        super::lookup::symbol(self, name, policy)
     }
 }
 

@@ -15,6 +15,13 @@
 
 ---
 
+## [0.7.1] - 2026-12-07
+
+### Changed
+- `lib-unknown-sys` 的 crate 根 `resolve` 调整 Linux / Android 的 ELF 符号版本策略：始终优先默认版本，先以默认版本语义扫描整个进程的全部已加载镜像；仅当所有镜像都不存在同名默认版本时，才回退到首个非默认（`VERSYM_HIDDEN`）版本。由此可直接解析 glibc 中只有 `@GLIBC_2.2.5` 等兼容版本的导出（如 `pthread_atfork`、`cfree`、`pthread_kill_other_threads_np`），解决动态导入改写桩按 `dlsym` 语义查询时返回 NULL、跳板跳转到地址 0 的问题；只要存在默认版本，就不会误用 `memcpy@GLIBC_2.2.5` 之类的旧 ABI。macOS / Windows 无 ELF 符号版本概念，行为不变；本次未新增公开接口。
+
+---
+
 ## [0.7.0] - 2026-12-06
 
 ### Added
@@ -453,7 +460,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.1...v0.6.2

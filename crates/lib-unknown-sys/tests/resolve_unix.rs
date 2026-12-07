@@ -197,6 +197,80 @@ mod loader {
 }
 
 // =========================================================================
+// ELF 符号版本：默认版本优先与非默认版本回退（仅 glibc）
+// =========================================================================
+
+#[cfg(target_os = "linux")]
+mod version {
+    use super::*;
+    use resolve_common::posix::loader_addr;
+
+    /// 仅 glibc 提供带版本的兼容导出；musl / bionic / macOS 跳过相关断言。
+    fn is_glibc() -> bool {
+        loader_addr(c"gnu_get_libc_version").is_some()
+    }
+
+    /// glibc 中存在一批「只有非默认版本」的兼容导出：`dlsym` 语义查不到，
+    /// 但符号确实已定义且可调用。`resolve` 必须回退命中。
+    #[test]
+    fn resolves_glibc_compat_symbols() {
+        use resolve_common::posix::loader_versioned_addr;
+
+        if !dynamic_loader_available() || !is_glibc() {
+            return;
+        }
+        let cases = [
+            (c"pthread_atfork", c"GLIBC_2.2.5"),
+            (c"cfree", c"GLIBC_2.2.5"),
+            (c"pthread_kill_other_threads_np", c"GLIBC_2.2.5"),
+        ];
+        let mut covered = 0usize;
+        for (name, version) in cases {
+            // 用 `dlvsym` 取得该版本的真实地址；符号或版本不存在时跳过。
+            let Some(expected) = loader_versioned_addr(name, version) else {
+                continue;
+            };
+            covered += 1;
+            match loader_addr(name) {
+                // 存在默认版本时，必须返回默认版本，而不是旧版本。
+                Some(default) => assert_eq!(addr(name), Some(default), "{name:?}"),
+                // 只有非默认版本：`dlsym` 语义查不到，`resolve` 必须回退命中。
+                None => assert_eq!(
+                    addr(name),
+                    Some(expected),
+                    "{name:?} should fall back to {version:?}"
+                ),
+            }
+        }
+        assert!(
+            covered > 0,
+            "none of the glibc compat symbols were available"
+        );
+    }
+
+    /// 显式验证默认版本优先：`memcpy` 同时存在 `@GLIBC_2.2.5` 与
+    /// `@@GLIBC_2.14` 时，`resolve` 不得返回旧 ABI 实现。
+    #[test]
+    fn prefers_default_version_over_hidden_old_abi() {
+        use resolve_common::posix::loader_versioned_addr;
+
+        if !dynamic_loader_available() || !is_glibc() {
+            return;
+        }
+        let Some(old) = loader_versioned_addr(c"memcpy", c"GLIBC_2.2.5") else {
+            return;
+        };
+        let Some(default) = loader_addr(c"memcpy") else {
+            return;
+        };
+        assert_eq!(addr(c"memcpy"), Some(default));
+        if old != default {
+            assert_ne!(addr(c"memcpy"), Some(old), "must not select the old ABI");
+        }
+    }
+}
+
+// =========================================================================
 // 名称 / 类型边界
 // =========================================================================
 
