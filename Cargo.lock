@@ -16,7 +16,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "lib-unknown"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-compiletest",
  "lib-unknown-crypto",
@@ -34,14 +34,14 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-compiletest"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-errors",
 ]
 
 [[package]]
 name = "lib-unknown-crypto"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-errors",
  "lib-unknown-hide",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-encoding"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-crypto",
  "lib-unknown-polymorphism",
@@ -59,11 +59,11 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-errors"
-version = "0.7.1"
+version = "0.7.2"
 
 [[package]]
 name = "lib-unknown-hash"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-hide",
  "lib-unknown-polymorphism",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-hide"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-lock",
  "lib-unknown-polymorphism",
@@ -80,14 +80,14 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-lock"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-polymorphism",
 ]
 
 [[package]]
 name = "lib-unknown-opaque"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-errors",
  "lib-unknown-hide",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-polymorphism"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-rand"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-crypto",
  "lib-unknown-hide",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-seed"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "wasi",
  "wasm-bindgen",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-sys"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-errors",
  "lib-unknown-lock",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "lib-unknown-types"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "lib-unknown-errors",
  "lib-unknown-polymorphism",
