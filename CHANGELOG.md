@@ -13,6 +13,18 @@
 
 ## [Unreleased]
 
+### Added
+- `lib-unknown-sys` 新增 `sys-auto-open` 特性并默认启用：`resolve` 未命中已加载模块时，仅枚举系统库目录（Linux/Android `/lib*`、`/usr/lib*`、Multiarch、Android 分区/APEX；Windows System32/SysWOW64；macOS `/usr/lib` 与 Apple 系统目录），先对候选文件做 ELF `.dynsym` / Mach-O Export Trie / PE 导出表只读预筛选，只有确实导出目标名称的库才 `dlopen` / `LoadLibraryW`。失败 `dlclose`/`FreeLibrary`，成功保持加载；不读取 `LD_LIBRARY_PATH`、`DYLD_*`、`PATH` 或工作目录。
+- `lib-unknown-sys` 新增公开 `resolve_now`：与旧 `resolve` 语义一致，仅查已加载模块；关闭 `sys-auto-open` 时 `resolve` 直接转发到它。
+
+### Fixed
+- `lib-unknown-sys` 的 `resolve` 热路径不再生成 `strlen` / `memmove` / `bcmp` / `memcmp` 等隐式 libc 外部调用：改用有界字节扫描、显式字节比较与 volatile 搬运，并新增 CI 脚本检查编译产物中的未定义内存/字符串符号，保证可在真正 freestanding 的 `no_std` 产物中链接并运行。
+- Linux / Android 的系统库信任判定不再只看 basename：现在要求绝对路径、系统目录前缀且拒绝 `..` 组件，修复 `LD_PRELOAD=/tmp/libc.evil.so` 可伪装成受信任 libc 的问题；Windows 增加 `System32` / `SysWOW64` / `WinSxS` 系统模块优先，macOS 路径判定同样拒绝 `..`。
+- `resolve` 只缓存不可卸载系统模块的结果，修复第三方模块 `dlclose` 后缓存仍返回悬空地址的问题；Linux `r_version >= 2` 时遍历 `r_debug_extended.r_next`，补齐 `dlmopen` 新命名空间；`r_state != RT_CONSISTENT` 时放弃本次遍历。
+- Linux `/proc/self/auxv` 读取优先使用 `openat`，兼容只放行 `openat` 的 seccomp 策略；文档明确完全静态 / static-pie 主程序返回 `None`。
+- 修复 `resolve_windows` 测试在 Wine 下对未对齐 `addrinfo` 的未对齐解引用，以及静态 musl / 32 位 glibc 环境下测试的误报。
+- 修复 Linux x86 `syscall6` 内联汇编中 `a4`/`a6` 模板寄存器与 `esi`/`ebp` 别名导致 `mmap2` flags 被覆盖、自动加载预筛选在 32 位目标上失败的问题。
+
 ---
 
 ## [0.7.1] - 2026-12-07

@@ -16,6 +16,10 @@ pub(crate) struct LdrEntry {
     pub(crate) name_ptr: *const u16,
     /// `BaseDllName.Length / 2`（UTF-16 码元数量）。
     pub(crate) name_len: usize,
+    /// `FullDllName.Buffer`（完整路径，UTF-16LE）。
+    pub(crate) full_name_ptr: *const u16,
+    /// `FullDllName.Length / 2`（UTF-16 码元数量）。
+    pub(crate) full_name_len: usize,
 }
 
 impl LdrEntry {
@@ -26,6 +30,25 @@ impl LdrEntry {
             return None;
         }
         Some((self.name_ptr, self.name_len))
+    }
+
+    /// 返回模块完整路径的 UTF-16LE 切片 `(ptr, u16_len)`。
+    #[inline]
+    fn full_name_utf16(&self) -> Option<(*const u16, usize)> {
+        if self.full_name_ptr.is_null() || self.full_name_len == 0 {
+            return None;
+        }
+        Some((self.full_name_ptr, self.full_name_len))
+    }
+
+    /// 是否来自 Windows 系统目录（System32 / SysWOW64 / WinSxS）。
+    ///
+    /// 只信任 `X:\Windows\<系统目录>\` 或 `\SystemRoot\System32\` 这类绝对路径，
+    /// 并拒绝包含 `..` 组件的路径；第三方目录中的同名 DLL 不会进入受信任组。
+    #[poly(inline = 0.3)]
+    pub(crate) fn is_trusted(&self) -> bool {
+        self.full_name_utf16()
+            .is_some_and(|(ptr, len)| utf16_path_is_trusted(ptr, len))
     }
 
     /// 将 `BaseDllName`（UTF-16）与 ASCII 模块名做大小写不敏感比较。
@@ -116,6 +139,90 @@ fn fold_ascii_u16(u: u16) -> u16 {
     } else {
         u
     }
+}
+
+/// 读取 UTF-16LE 路径中的第 `index` 个码元（`index` 必须在 `len` 内）。
+#[inline]
+fn utf16_unit(ptr: *const u16, len: usize, index: usize) -> u16 {
+    debug_assert!(index < len);
+    // SAFETY: 调用方保证 `index < len` 且路径可读。
+    unsafe { read_unaligned::<u16>((ptr as usize).wrapping_add(index.wrapping_mul(2))) }
+}
+
+/// 判断 UTF-16LE 路径是否包含 `..` 组件。
+#[inline]
+fn utf16_has_parent_component(ptr: *const u16, len: usize) -> bool {
+    let mut index = 0usize;
+    while index + 1 < len {
+        if utf16_unit(ptr, len, index) == u16::from(b'.')
+            && utf16_unit(ptr, len, index + 1) == u16::from(b'.')
+        {
+            let before_ok = index == 0 || utf16_unit(ptr, len, index - 1) == u16::from(b'\\');
+            let after_ok = index + 2 >= len || utf16_unit(ptr, len, index + 2) == u16::from(b'\\');
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+/// 判断 UTF-16LE 路径从 `start` 起是否以 ASCII 模式 `pattern` 开头（大小写不敏感）。
+#[inline]
+fn utf16_matches_ascii_at(ptr: *const u16, len: usize, start: usize, pattern: &[u8]) -> bool {
+    if start + pattern.len() > len {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < pattern.len() {
+        let unit = utf16_unit(ptr, len, start + index);
+        if unit > 0x7f || !(unit as u8).eq_ignore_ascii_case(&pattern[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// 判断完整 DLL 路径是否位于受信任的系统目录。
+fn utf16_path_is_trusted(ptr: *const u16, len: usize) -> bool {
+    if ptr.is_null() || len == 0 || utf16_has_parent_component(ptr, len) {
+        return false;
+    }
+
+    // 跳过 Win32 长路径前缀 `\\?\`。
+    let start = if len >= 4
+        && utf16_unit(ptr, len, 0) == u16::from(b'\\')
+        && utf16_unit(ptr, len, 1) == u16::from(b'\\')
+        && utf16_unit(ptr, len, 2) == u16::from(b'?')
+        && utf16_unit(ptr, len, 3) == u16::from(b'\\')
+    {
+        4
+    } else {
+        0
+    };
+
+    const AFTER_DRIVE: &[&[u8]] = &[
+        b"\\windows\\system32\\",
+        b"\\windows\\syswow64\\",
+        b"\\windows\\winsxs\\",
+    ];
+    // `C:\Windows\...`：盘符位于 `start`，冒号与反斜杠之后是根路径。
+    if len >= start + 3
+        && utf16_unit(ptr, len, start + 1) == u16::from(b':')
+        && utf16_unit(ptr, len, start + 2) == u16::from(b'\\')
+        && AFTER_DRIVE
+            .iter()
+            .any(|pattern| utf16_matches_ascii_at(ptr, len, start + 2, pattern))
+    {
+        return true;
+    }
+
+    const SYSTEM_ROOT: &[&[u8]] = &[b"\\systemroot\\system32\\", b"\\systemroot\\syswow64\\"];
+    SYSTEM_ROOT
+        .iter()
+        .any(|pattern| utf16_matches_ascii_at(ptr, len, start, pattern))
 }
 
 /// 通过内联汇编获取当前进程的 `PEB` 指针。
@@ -230,10 +337,16 @@ impl Iterator for ModuleIter {
         // 链表节点 `cur` 指向 `LDR_DATA_TABLE_ENTRY.InMemoryOrderLinks`：
         // `InMemoryOrderLinks` 在条目中的偏移为 `2 * size_of::<usize>()`，
         // 相对于 `InMemoryOrderLinks` 的偏移如下：
-        // 64 位：DllBase = +0x20，BaseDllName(UNICODE_STRING) = +0x48（Length=+0x48, Buffer=+0x50）
-        // 32 位：DllBase = +0x10，BaseDllName(UNICODE_STRING) = +0x24（Length=+0x24, Buffer=+0x28）
+        // 64 位：DllBase = +0x20，FullDllName Length/Buffer = +0x38/+0x40，
+        //         BaseDllName Length/Buffer = +0x48/+0x50
+        // 32 位：DllBase = +0x10，FullDllName Length/Buffer = +0x1C/+0x20，
+        //         BaseDllName Length/Buffer = +0x24/+0x28
         #[cfg(target_pointer_width = "64")]
         const DLL_BASE_OFF: usize = 0x20;
+        #[cfg(target_pointer_width = "64")]
+        const FULL_NAME_LEN_OFF: usize = 0x38;
+        #[cfg(target_pointer_width = "64")]
+        const FULL_NAME_BUF_OFF: usize = 0x40;
         #[cfg(target_pointer_width = "64")]
         const BASE_NAME_LEN_OFF: usize = 0x48;
         #[cfg(target_pointer_width = "64")]
@@ -241,6 +354,10 @@ impl Iterator for ModuleIter {
 
         #[cfg(target_pointer_width = "32")]
         const DLL_BASE_OFF: usize = 0x10;
+        #[cfg(target_pointer_width = "32")]
+        const FULL_NAME_LEN_OFF: usize = 0x1c;
+        #[cfg(target_pointer_width = "32")]
+        const FULL_NAME_BUF_OFF: usize = 0x20;
         #[cfg(target_pointer_width = "32")]
         const BASE_NAME_LEN_OFF: usize = 0x24;
         #[cfg(target_pointer_width = "32")]
@@ -260,16 +377,52 @@ impl Iterator for ModuleIter {
             // SAFETY: 同上，读取 `UNICODE_STRING.Buffer`。
             let name_ptr =
                 unsafe { read_unaligned::<*const u16>(link.wrapping_add(BASE_NAME_BUF_OFF)) };
+            // SAFETY: 同上，读取 `FullDllName.Length`（字节数）。
+            let full_len_bytes =
+                unsafe { read_unaligned::<u16>(link.wrapping_add(FULL_NAME_LEN_OFF)) } as usize;
+            // SAFETY: 同上，读取 `FullDllName.Buffer`。
+            let full_name_ptr =
+                unsafe { read_unaligned::<*const u16>(link.wrapping_add(FULL_NAME_BUF_OFF)) };
 
             if base != 0 {
                 return Some(LdrEntry {
                     base,
                     name_ptr,
                     name_len: len_bytes / 2,
+                    full_name_ptr,
+                    full_name_len: full_len_bytes / 2,
                 });
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::utf16_path_is_trusted;
+
+    fn is_trusted(path: &str) -> bool {
+        let mut buf = [0u16; 128];
+        let mut len = 0usize;
+        for unit in path.encode_utf16() {
+            buf[len] = unit;
+            len += 1;
+        }
+        utf16_path_is_trusted(buf.as_ptr(), len)
+    }
+
+    #[test]
+    fn trusts_only_windows_system_directories() {
+        assert!(is_trusted(r"C:\Windows\System32\kernel32.dll"));
+        assert!(is_trusted(r"c:\windows\system32\ntdll.dll"));
+        assert!(is_trusted(r"\\?\C:\Windows\SysWOW64\kernel32.dll"));
+        assert!(is_trusted(r"C:\Windows\WinSxS\amd64_ntdll\ntdll.dll"));
+
+        assert!(!is_trusted(r"C:\Tools\windows\system32\evil.dll"));
+        assert!(!is_trusted(r"C:\Windows\System32\..\..\evil.dll"));
+        assert!(!is_trusted(r"D:\Windows\Temp\evil.dll"));
+        assert!(!is_trusted(r"kernel32.dll"));
     }
 }
 

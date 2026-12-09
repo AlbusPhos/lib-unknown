@@ -20,14 +20,20 @@
 //! 整个进程的已加载镜像中都不存在默认版本时，才回退到首个非默认
 //! （`VERSYM_HIDDEN`）版本，用于 glibc 中只有 `@GLIBC_2.2.5` 等兼容版本的导出。
 //!
-//! 当前阶段仅解析进程内**已加载**镜像的导出符号，不触发新共享库的动态加载。
+//! [`resolve_now`] 仅解析进程内**已加载**镜像；[`resolve`] 在默认启用的
+//! `"sys-auto-open"` 下还会枚举系统库目录，预筛选后 `dlopen` 确实导出目标
+//! 名称的未加载共享库，不读取环境变量或工作目录。
 
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
 use crate::utils::{addr_to_symbol, is_ptr_sized};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::utils::{basename, eq_bytes, has_relative_component, starts_with};
 use core::ffi::CStr;
 
+#[cfg(feature = "sys-auto-open")]
+mod auto;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod elf;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -45,31 +51,56 @@ mod macho_image;
 mod trie;
 
 /// ELF 符号版本的取舍策略。
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VersionPolicy {
-    /// 只接受默认版本：跳过 `.gnu.version` 中带隐藏位的条目（第一轮全局扫描）。
-    Default,
-    /// 优先默认版本；仅当整条哈希冲突链都没有默认版本时回退到首个非默认版本
-    /// （第二轮回退扫描）。
+    /// 优先默认版本；仅当整条哈希冲突链都没有默认版本时回退到首个非默认版本。
     Any,
+}
+
+/// 可信系统库允许出现的目录前缀。
+///
+/// 不能只看 basename：`LD_PRELOAD=/tmp/libc.evil.so` 也会命中 `libc.` 前缀。
+/// 这里要求镜像来自通常仅 root 可写的系统目录，并拒绝 `..` 路径组件。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TRUSTED_DIRS: &[&[u8]] = &[
+    b"/lib/",
+    b"/lib32/",
+    b"/lib64/",
+    b"/usr/lib/",
+    b"/usr/lib32/",
+    b"/usr/lib64/",
+    b"/system/lib/",
+    b"/system/lib64/",
+    b"/system/bin/",
+    b"/apex/",
+    b"/nix/store/",
+    b"/gnu/store/",
+];
+
+/// 判断 ELF 镜像路径是否属于受信任的动态加载器或 C 运行库。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[poly(inline = 0.3)]
+fn is_trusted_path(path: &[u8]) -> bool {
+    if path.first() != Some(&b'/') || has_relative_component(path) {
+        return false;
+    }
+    let base = basename(path);
+    // `libc.so.6`、`libc.musl-x86_64.so.1`、`ld-musl-x86_64.so.1`、
+    // `ld-linux-x86-64.so.2`、`ld-2.31.so`、`linker64` 等。
+    let trusted_name = starts_with(base, b"libc.")
+        || starts_with(base, b"libc-")
+        || starts_with(base, b"ld-")
+        || eq_bytes(base, b"linker")
+        || eq_bytes(base, b"linker64");
+    trusted_name && TRUSTED_DIRS.iter().any(|dir| starts_with(path, dir))
 }
 
 /// 判断 ELF 镜像是否属于动态加载器或 C 运行库。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly(inline = 0.3)]
 fn is_system_library(image: &image::Image) -> bool {
-    let Some(path) = image.path() else {
-        return false;
-    };
-    let path = path.to_bytes();
-    let base = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
-    // `libc.so.6`、`ld-musl-x86_64.so.1`、`ld-linux-x86-64.so.2`、`linker64` 等。
-    base.starts_with(b"libc.")
-        || base.starts_with(b"libc-")
-        || base.starts_with(b"ld-musl-")
-        || base.starts_with(b"ld-linux")
-        || base == b"linker"
-        || base == b"linker64"
+    image.path_bytes().is_some_and(is_trusted_path)
 }
 
 /// 判断 Mach-O 镜像是否属于受信任的系统库。
@@ -96,7 +127,8 @@ fn is_system_library(image: &macho_image::RawImage) -> bool {
 /// `memcpy@GLIBC_2.2.5` 之类的旧 ABI；回退版本可能对应旧语义，调用方需自行
 /// 确认签名。macOS 与 Windows 没有 ELF 符号版本概念。
 ///
-/// 内部带有 32 槽位无锁读 LRU 缓存，重复解析同一符号时直接命中缓存。
+/// 内部带有无锁读 LRU 缓存（默认 48 槽位，支持 `sys-cache-{48,64,96,128}`），
+/// 重复解析同一符号时直接命中缓存；所有解析结果均会写入缓存。
 ///
 /// # Feature flags
 ///
@@ -115,23 +147,36 @@ fn is_system_library(image: &macho_image::RawImage) -> bool {
 ///
 /// `T` 必须与该符号真实 ABI/签名一致；若签名不匹配，调用返回的函数指针会导致
 /// 未定义行为。回退到的非默认版本可能对应旧 ABI，调用方需自行确认其语义。
+/// 禁止手动卸载（`dlclose`）已从中解析出符号的动态链接库，否则缓存命中或已返回
+/// 的函数指针会成为悬空指针。启用 `"sys-auto-open"` 时还会执行命中系统库的构造器。
 #[poly(inline = 0.2, cold = 0.15)]
 pub unsafe fn resolve<T: Sized + Copy>(name: impl AsRef<CStr>) -> Option<T> {
-    // SAFETY: `resolve_with` 与公开函数具有相同的签名与 ABI 契约。
-    unsafe { resolve_with(name.as_ref()) }
+    let name = name.as_ref();
+    #[cfg(feature = "sys-auto-open")]
+    {
+        // SAFETY: `auto::resolve` 与公开函数具有相同的签名与 ABI 契约。
+        unsafe { auto::resolve(name) }
+    }
+    #[cfg(not(feature = "sys-auto-open"))]
+    {
+        // SAFETY: `resolve_now` 与公开函数具有相同的签名与 ABI 契约。
+        unsafe { resolve_now(name) }
+    }
 }
 
-/// 解析入口：先查符号缓存，未命中再按版本策略遍历镜像。
+/// 仅在当前进程**已加载**模块中查找导出符号，不尝试 `dlopen` 新库。
 ///
 /// # Safety
 ///
-/// `T` 必须与该符号真实 ABI/签名一致。
-#[poly(inline = 0.2, cold = 0.2)]
-unsafe fn resolve_with<T: Sized + Copy>(name: &CStr) -> Option<T> {
+/// `T` 必须与该符号真实 ABI/签名一致；若签名不匹配，调用返回的函数指针会导致
+/// 未定义行为。回退到的非默认版本可能对应旧 ABI，调用方需自行确认其语义。
+/// 禁止手动卸载（`dlclose`）已从中解析出符号的动态链接库。
+#[poly(inline = 0.2, cold = 0.15)]
+pub(crate) unsafe fn resolve_now<T: Sized + Copy>(name: impl AsRef<CStr>) -> Option<T> {
     if !is_ptr_sized::<T>() {
         return None;
     }
-    let want = name.to_bytes();
+    let want = name.as_ref().to_bytes();
     let addr = crate::cache::get_or_insert(want, || {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -146,27 +191,40 @@ unsafe fn resolve_with<T: Sized + Copy>(name: &CStr) -> Option<T> {
     unsafe { addr_to_symbol(addr) }
 }
 
-/// 按系统库优先顺序遍历 Linux / Android 镜像。
+
+/// 按系统库优先顺序单遍遍历 Linux / Android 镜像。
 ///
-/// 先以 [`VersionPolicy::Default`] 完整扫描一遍，确保任意镜像中的默认版本都优先
-/// 于其它镜像的非默认版本；只有整个进程都不存在默认版本时，才以
-/// [`VersionPolicy::Any`] 进行第二轮允许隐藏版本的回退查找。
+/// 优先级：`受信任系统库默认版本 > 其余镜像默认版本 > 受信任系统库隐藏版本 > 其余镜像隐藏版本`。
+/// 单次遍历即可完成分类与回退记录，避免重复读取 `link_map` 与解析 `PT_DYNAMIC`。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly(inline = 0.2)]
 fn lookup_linux(name: &[u8]) -> Option<usize> {
-    // 仅读取一次 `/proc/self/auxv`，复用迭代器视图执行多轮查找。
-    let images = image::images();
-    let lookup = |policy| {
-        images
-            .filter(is_system_library)
-            .find_map(|image| image.lookup(name, policy))
-            .or_else(|| {
-                images
-                    .filter(|image| !is_system_library(image))
-                    .find_map(|image| image.lookup(name, policy))
-            })
-    };
-    lookup(VersionPolicy::Default).or_else(|| lookup(VersionPolicy::Any))
+    let mut untrusted_default = None;
+    let mut trusted_hidden = None;
+    let mut untrusted_hidden = None;
+
+    for image in image::images() {
+        let trusted = is_system_library(&image);
+        let Some((addr, is_default)) = image.lookup_classified(name) else {
+            continue;
+        };
+        if trusted {
+            if is_default {
+                return Some(addr);
+            }
+            if trusted_hidden.is_none() {
+                trusted_hidden = Some(addr);
+            }
+        } else if is_default {
+            if untrusted_default.is_none() {
+                untrusted_default = Some(addr);
+            }
+        } else if untrusted_hidden.is_none() {
+            untrusted_hidden = Some(addr);
+        }
+    }
+
+    untrusted_default.or(trusted_hidden).or(untrusted_hidden)
 }
 
 /// 按系统库优先顺序遍历 macOS 镜像。
@@ -204,8 +262,27 @@ mod tests {
     fn resolve_rejects_size_mismatch() {
         // 大小不匹配时应直接返回 None，避免发出任何解析请求。
         // SAFETY: 仅验证错误分支（大小不符直接返 None），不调用解析出的指针。
-        let f: Option<u128> = unsafe { resolve(Wrapper(c"getpid")) };
+        let f: Option<u128> = unsafe { resolve_now(Wrapper(c"getpid")) };
         assert!(f.is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn trusted_path_rejects_preload_spoofing_and_relative_components() {
+        assert!(is_trusted_path(b"/usr/lib/x86_64-linux-gnu/libc.so.6"));
+        assert!(is_trusted_path(b"/lib64/ld-linux-x86-64.so.2"));
+        assert!(is_trusted_path(b"/usr/lib/ld-2.31.so"));
+        assert!(is_trusted_path(b"/system/bin/linker64"));
+        assert!(is_trusted_path(
+            b"/apex/com.android.runtime/lib64/bionic/libc.so"
+        ));
+
+        // 不能只靠 basename 判定：`/tmp` 下的伪造 libc 必须被拒绝。
+        assert!(!is_trusted_path(b"/tmp/libc.evil.so"));
+        assert!(!is_trusted_path(b"/opt/ld-linux-x86-64.so.2"));
+        assert!(!is_trusted_path(b"libc.so.6"));
+        assert!(!is_trusted_path(b"/usr/lib/../tmp/libc.so.6"));
+        assert!(!is_trusted_path(b"/usr/lib/libnotc.so"));
     }
 
     #[test]
@@ -264,7 +341,7 @@ mod tests {
     fn rejects_missing_symbol() {
         // SAFETY: 仅确认不存在的符号返回 None，不调用任何指针。
         let missing: Option<*mut c_void> =
-            unsafe { resolve(c"lib_unknown_definitely_missing_symbol_xyz") };
+            unsafe { resolve_now(c"lib_unknown_definitely_missing_symbol_xyz") };
         assert!(missing.is_none());
     }
 
@@ -275,7 +352,7 @@ mod tests {
         // macOS 没有名为 `errno` 的导出符号（errno 通过 `__error()` 获取），
         // 因此该用例只在 ELF 目标上运行；macOS 的 TLS 过滤由 `trie` 合成测试覆盖。
         // SAFETY: 仅验证 TLS 过滤分支，不调用任何指针。
-        let tls: Option<*mut c_void> = unsafe { resolve(c"errno") };
+        let tls: Option<*mut c_void> = unsafe { resolve_now(c"errno") };
         assert!(tls.is_none());
     }
 }

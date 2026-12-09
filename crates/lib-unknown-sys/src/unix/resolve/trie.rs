@@ -55,19 +55,7 @@ pub(crate) fn lookup(
         let (terminal_start, terminal_size, children_start, children_count) =
             unsafe { read_node(node, trie_end)? };
 
-        if need_underscore {
-            // SAFETY: `children_start..trie_end` 已由 `read_node` 校验。
-            let (matched, child) =
-                unsafe { match_edge(trie_start, children_start, children_count, trie_end, b"_")? };
-            if matched != 1 {
-                return None;
-            }
-            node = child;
-            need_underscore = false;
-            continue;
-        }
-
-        if want.is_empty() {
+        if !need_underscore && want.is_empty() {
             if terminal_size == 0 {
                 return None;
             }
@@ -87,13 +75,72 @@ pub(crate) fn lookup(
         }
 
         // SAFETY: `children_start..trie_end` 已由 `read_node` 校验。
-        let (matched, child) =
-            unsafe { match_edge(trie_start, children_start, children_count, trie_end, want)? };
+        let (matched, child) = unsafe {
+            match_edge(
+                trie_start,
+                children_start,
+                children_count,
+                trie_end,
+                want,
+                need_underscore,
+            )?
+        };
+        need_underscore = false;
         want = &want[matched..];
         node = child;
     }
 
     None
+}
+
+/// 仅判断导出 Trie 是否包含指定名称，不解析 terminal payload。
+///
+/// 自动加载前的文件预筛选使用该函数：只要 Trie 中存在该名称就认为候选库
+/// 可能导出目标符号，避免为每个系统库执行 dyld 构造器。
+#[cfg(feature = "sys-auto-open")]
+pub(crate) fn contains(image: &Image, name: &[u8], implicit_underscore: bool) -> bool {
+    if name.is_empty() || name.len() > macho::MAX_NAME_LEN || image.export_size == 0 {
+        return false;
+    }
+    let trie_start = image.export_trie;
+    let Some(trie_end) = trie_start.checked_add(image.export_size) else {
+        return false;
+    };
+    let mut node = trie_start;
+    let mut want = name;
+    let mut need_underscore = implicit_underscore;
+
+    for _ in 0..MAX_TRIE_STEPS {
+        if node >= trie_end {
+            return false;
+        }
+        // SAFETY: `node` 来自 trie 起点或 child_offset，位于 trie 区间内。
+        let Some((_, terminal_size, children_start, children_count)) =
+            (unsafe { read_node(node, trie_end) })
+        else {
+            return false;
+        };
+        if !need_underscore && want.is_empty() {
+            return terminal_size != 0;
+        }
+        // SAFETY: 节点与区间已校验。
+        let Some((matched, child)) = (unsafe {
+            match_edge(
+                trie_start,
+                children_start,
+                children_count,
+                trie_end,
+                want,
+                need_underscore,
+            )
+        }) else {
+            return false;
+        };
+        need_underscore = false;
+        want = &want[matched..];
+        node = child;
+    }
+    false
 }
 
 /// 读取一个 trie 节点，返回 `(terminal_payload_start, terminal_size,
@@ -142,8 +189,14 @@ unsafe fn match_edge(
     children_count: usize,
     trie_end: usize,
     want: &[u8],
+    leading_underscore: bool,
 ) -> Option<(usize, usize)> {
     let mut cursor = children_start;
+    let max_label_len = if leading_underscore {
+        want.len().saturating_add(1)
+    } else {
+        want.len()
+    };
 
     for _ in 0..children_count {
         let label_start = cursor;
@@ -166,16 +219,24 @@ unsafe fn match_edge(
         let (child_offset, next) = unsafe { macho::uleb(cursor, trie_end)? };
         cursor = next;
 
-        if label_len == 0 || label_len > want.len() {
+        if label_len == 0 || label_len > max_label_len {
             continue;
         }
 
         let mut matches = true;
         let mut index = 0usize;
+        if leading_underscore {
+            // SAFETY: `label_len >= 1`，首字节位于本节点内。
+            if unsafe { macho::read_u8(label_start) } != b'_' {
+                continue;
+            }
+            index = 1;
+        }
+        let want_offset = usize::from(leading_underscore);
         while index < label_len {
             // SAFETY: `index < label_len`，标签字节位于本节点内。
             let byte = unsafe { macho::read_u8(label_start.wrapping_add(index)) };
-            if byte != want[index] {
+            if byte != want[index - want_offset] {
                 matches = false;
                 break;
             }
@@ -188,7 +249,10 @@ unsafe fn match_edge(
             if child_offset == 0 || child_offset >= trie_size {
                 return None;
             }
-            return Some((label_len, trie_start.wrapping_add(child_offset)));
+            return Some((
+                label_len - want_offset,
+                trie_start.wrapping_add(child_offset),
+            ));
         }
     }
 
@@ -385,6 +449,33 @@ mod tests {
         assert_eq!(
             lookup(&empty_table(), &absolute_image, b"absolute", true, 0),
             Some(0x1234)
+        );
+    }
+
+    #[test]
+    fn resolves_compressed_leading_underscore_edge() {
+        let mut payload = Vec::new();
+        push_uleb(&mut payload, 0);
+        push_uleb(&mut payload, 0x200);
+
+        let mut trie = Vec::new();
+        let edge = b"_getpid";
+        // root 节点：terminal_size=0, child_count=1, edge="_getpid\0", child_offset
+        let child_offset = (1 + 1 + edge.len() + 1 + 1) as u8;
+        trie.push(0);
+        trie.push(1);
+        trie.extend_from_slice(edge);
+        trie.push(0);
+        trie.push(child_offset);
+
+        push_uleb(&mut trie, payload.len() as u64);
+        trie.extend_from_slice(&payload);
+        trie.push(0);
+
+        let image = image_for(&trie, 0x1000);
+        assert_eq!(
+            lookup(&empty_table(), &image, b"getpid", true, 0),
+            Some(0x1200)
         );
     }
 

@@ -6,10 +6,99 @@ use lib_unknown_polymorphism::poly;
 
 use core::mem;
 
+/// 路径字符串的最大扫描长度（仅 Linux / Android 的 ELF 路径使用）。
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+pub(crate) const MAX_PATH_LEN: usize = 4096;
+
 /// 检查类型 `T` 是否与目标指针等宽。
 #[inline]
 pub(crate) const fn is_ptr_sized<T>() -> bool {
     size_of::<T>() == size_of::<usize>()
+}
+
+/// 比较两段字节是否完全相等。
+///
+/// 一侧使用 volatile 读取，避免 LLVM 将循环降级为对 `bcmp` / `memcmp` 的
+/// 外部调用；自举解析器必须能在没有 libc 的进程中独立完成名称比较。
+#[inline]
+pub(crate) fn eq_bytes(lhs: &[u8], rhs: &[u8]) -> bool {
+    if lhs.len() != rhs.len() {
+        return false;
+    }
+    let ptr = lhs.as_ptr();
+    let mut index = 0usize;
+    while index < lhs.len() {
+        // SAFETY: `index < lhs.len()`，指针位于切片范围内。
+        if unsafe { core::ptr::read_volatile(ptr.add(index)) } != rhs[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// 判断 `haystack` 是否以 `needle` 开头（不产生 libc 比较调用）。
+#[cfg_attr(windows, allow(dead_code))]
+#[inline]
+pub(crate) fn starts_with(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len() && eq_bytes(&haystack[..needle.len()], needle)
+}
+
+/// 返回路径最后一个 `/` 之后的部分。
+#[cfg_attr(windows, allow(dead_code))]
+#[inline]
+pub(crate) fn basename(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&byte| byte == b'/') {
+        Some(index) => &path[index + 1..],
+        None => path,
+    }
+}
+
+/// 判断路径是否包含 `.` 或 `..` 组件。
+#[cfg_attr(windows, allow(dead_code))]
+#[inline]
+pub(crate) fn has_relative_component(path: &[u8]) -> bool {
+    path.split(|&byte| byte == b'/').any(|component| {
+        (component.len() == 1 && component[0] == b'.')
+            || (component.len() == 2 && component[0] == b'.' && component[1] == b'.')
+    })
+}
+
+/// 判断 `haystack` 是否包含 `needle`（不产生 libc 搜索调用）。
+#[cfg_attr(any(not(feature = "sys-auto-open"), windows), allow(dead_code))]
+#[inline]
+pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let mut start = 0usize;
+    while start + needle.len() <= haystack.len() {
+        if eq_bytes(&haystack[start..start + needle.len()], needle) {
+            return true;
+        }
+        start += 1;
+    }
+    false
+}
+
+/// 比较两段 ASCII 字节（大小写不敏感），不产生 libc 比较调用。
+#[cfg_attr(not(windows), allow(dead_code))]
+#[inline]
+pub(crate) fn eq_bytes_ignore_ascii_case(lhs: &[u8], rhs: &[u8]) -> bool {
+    if lhs.len() != rhs.len() {
+        return false;
+    }
+    let ptr = lhs.as_ptr();
+    let mut index = 0usize;
+    while index < lhs.len() {
+        // SAFETY: `index < lhs.len()`，指针位于切片范围内。
+        let lhs = unsafe { core::ptr::read_volatile(ptr.add(index)) };
+        if !lhs.eq_ignore_ascii_case(&rhs[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// 从任意地址非对齐读取 `T`。

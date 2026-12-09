@@ -13,4 +13,4 @@
 mod resolve;
 
 #[cfg(windows)]
-pub(crate) use resolve::resolve;
+pub(crate) use resolve::{resolve, resolve_now};

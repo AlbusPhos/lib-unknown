@@ -14,7 +14,7 @@
 use lib_unknown_polymorphism::poly;
 
 use super::peb::{current_peb, utf16_eq_ignore_case};
-use crate::utils::read_unaligned;
+use crate::utils::{eq_bytes_ignore_ascii_case, read_unaligned};
 
 /// `API_SET_NAMESPACE` 头部大小（`0x1C` 字节）。
 const HEADER_SIZE: usize = 0x1c;
@@ -55,7 +55,8 @@ pub(crate) fn is_api_set(mod_name: &[u8]) -> bool {
     if mod_name.len() < 7 {
         return false;
     }
-    mod_name[..7].eq_ignore_ascii_case(b"api-ms-") || mod_name[..7].eq_ignore_ascii_case(b"ext-ms-")
+    eq_bytes_ignore_ascii_case(&mod_name[..7], b"api-ms-")
+        || eq_bytes_ignore_ascii_case(&mod_name[..7], b"ext-ms-")
 }
 
 /// 解析 API Set 契约名，返回宿主 DLL 在内存中的 UTF-16LE 切片 `(ptr, u16_len)`。
@@ -83,7 +84,8 @@ fn resolve_in_namespace(
     }
 
     // 1. 规范化契约名：去除可选的 `.dll` 后缀。
-    let stem = if contract.len() > 4 && contract[contract.len() - 4..].eq_ignore_ascii_case(b".dll")
+    let stem = if contract.len() > 4
+        && eq_bytes_ignore_ascii_case(&contract[contract.len() - 4..], b".dll")
     {
         &contract[..contract.len() - 4]
     } else {

@@ -15,7 +15,10 @@ use super::macho;
 use super::trie;
 use crate::syscall::constants;
 use crate::syscall::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
-use crate::utils::{c_bytes, read_unaligned, write_unaligned};
+use crate::utils::{
+    basename, c_bytes, eq_bytes, has_relative_component, read_unaligned, starts_with,
+    write_unaligned,
+};
 use lib_unknown_lock::OnceLock;
 
 /// 路径字符串最大长度。
@@ -131,11 +134,14 @@ impl RawImage {
 /// `/usr/lib/libSystem.B.dylib` / dyld 自身，以规避 `DYLD_INSERT_LIBRARIES`
 /// 注入同名符号。
 pub(crate) fn is_system_library(path: &[u8]) -> bool {
-    path.starts_with(b"/usr/lib/system/")
-        || path == b"/usr/lib/libSystem.B.dylib"
-        || path == b"/usr/lib/dyld"
-        || path.starts_with(b"/usr/lib/libc++.")
-        || path.starts_with(b"/usr/lib/libobjc.")
+    if path.first() != Some(&b'/') || has_relative_component(path) {
+        return false;
+    }
+    starts_with(path, b"/usr/lib/system/")
+        || eq_bytes(path, b"/usr/lib/libSystem.B.dylib")
+        || eq_bytes(path, b"/usr/lib/dyld")
+        || starts_with(path, b"/usr/lib/libc++.")
+        || starts_with(path, b"/usr/lib/libobjc.")
 }
 
 /// 单个 Mach-O 镜像的导出表视图。
@@ -543,7 +549,7 @@ impl ImageTable {
         }
 
         for raw in self.iter() {
-            if raw.path_bytes() == Some(want)
+            if raw.path_bytes().is_some_and(|path| eq_bytes(path, want))
                 && let Some(image) = raw.image()
             {
                 return Some(image);
@@ -559,7 +565,7 @@ impl ImageTable {
             let Some(path) = raw.path_bytes() else {
                 continue;
             };
-            if basename(path) == want_base
+            if eq_bytes(basename(path), want_base)
                 && let Some(image) = raw.image()
             {
                 return Some(image);
@@ -600,15 +606,18 @@ impl Iterator for RawImageIter {
 
 /// 去掉 `@rpath/`、`@loader_path/`、`@executable_path/` 前缀。
 fn strip_runtime_prefix(path: &[u8]) -> &[u8] {
-    path.strip_prefix(b"@rpath/")
-        .or_else(|| path.strip_prefix(b"@loader_path/"))
-        .or_else(|| path.strip_prefix(b"@executable_path/"))
-        .unwrap_or(path)
-}
-
-/// 返回路径最后一个 `/` 之后的部分。
-fn basename(path: &[u8]) -> &[u8] {
-    path.rsplit(|&byte| byte == b'/').next().unwrap_or(path)
+    const RPATH: &[u8] = b"@rpath/";
+    const LOADER: &[u8] = b"@loader_path/";
+    const EXECUTABLE: &[u8] = b"@executable_path/";
+    if starts_with(path, RPATH) {
+        &path[RPATH.len()..]
+    } else if starts_with(path, LOADER) {
+        &path[LOADER.len()..]
+    } else if starts_with(path, EXECUTABLE) {
+        &path[EXECUTABLE.len()..]
+    } else {
+        path
+    }
 }
 
 /// 返回当前进程的镜像表：优先 `dyld_all_image_infos`，失败回退 shared cache。
@@ -720,9 +729,11 @@ fn pack(lo: u32, hi: u32) -> u64 {
 /// 构造并发送 `task_info` MIG 请求，解析回复中的 `task_dyld_info_data_t`。
 fn send_task_info(task: u32, reply: u32) -> Option<usize> {
     #[repr(align(8))]
-    struct Buffer([u8; MACH_MSG_RCV_SIZE]);
+    struct Buffer(core::mem::MaybeUninit<[u8; MACH_MSG_RCV_SIZE]>);
 
-    let mut buffer = Buffer([0u8; MACH_MSG_RCV_SIZE]);
+    // 只初始化实际发送的 40 字节请求；接收区由内核填充。使用 `MaybeUninit`
+    // 避免大数组零初始化被 LLVM 降级为对 libc `bzero` / `memset` 的外部调用。
+    let mut buffer = Buffer(core::mem::MaybeUninit::uninit());
     let base = buffer.0.as_mut_ptr() as usize;
 
     // SAFETY: `buffer` 已按 8 字节对齐，所有字段偏移都在 1024 字节缓冲区内。
@@ -921,6 +932,10 @@ mod tests {
         assert!(is_system_library(b"/usr/lib/libSystem.B.dylib"));
         assert!(is_system_library(b"/usr/lib/dyld"));
         assert!(!is_system_library(b"/usr/local/lib/evil.dylib"));
+        assert!(!is_system_library(b"/tmp/usr/lib/system/evil.dylib"));
+        assert!(!is_system_library(
+            b"/usr/lib/system/../../../tmp/evil.dylib"
+        ));
         assert!(!is_system_library(b"@rpath/libsystem_c.dylib"));
     }
 

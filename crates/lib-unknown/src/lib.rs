@@ -41,7 +41,8 @@ pub use lib_unknown_rand as rand;
     feature = "sys",
     feature = "sys-syscall",
     feature = "sys-win",
-    feature = "sys-unix"
+    feature = "sys-unix",
+    feature = "sys-auto-open"
 ))]
 /// 裸系统调用、各平台调用号常量与动态符号解析（Linux/Android 零导入）。详见 [`sys`]。
 pub use lib_unknown_sys as sys;

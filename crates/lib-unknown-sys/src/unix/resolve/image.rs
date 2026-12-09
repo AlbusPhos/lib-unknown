@@ -6,18 +6,19 @@
 use lib_unknown_polymorphism::poly;
 
 use super::elf;
-use crate::utils::read_unaligned;
-use core::ffi::{CStr, c_char};
+use crate::utils::{MAX_PATH_LEN, c_bytes, read_unaligned};
+use core::ffi::c_char;
 use lib_unknown_lock::OnceLock;
 
-/// `r_debug.r_map` 链表头地址缓存。
+/// `struct r_debug` 地址缓存。
 ///
-/// 该地址由加载器在进程生命周期内保持稳定：`dlopen` 只会向链表尾部追加节点，
-/// 不会改变头指针，因此缓存后依然能发现后续新加载的镜像。
+/// 该地址由加载器在进程生命周期内保持稳定：`dlopen` / `dlmopen` 只会向链表或
+/// `r_debug_extended.r_next` 链追加节点，不会改变主命名空间的 `r_debug` 地址，
+/// 因此缓存后依然能发现后续新加载的镜像与新命名空间。
 ///
 /// 使用 [`OnceLock::set`] 做非阻塞发布：并发首次解析时即使竞争失败也不会等待，
 /// 保持 `resolve` 冷路径「绝不阻塞」的既有约束。
-static R_MAP_HEAD: OnceLock<usize> = OnceLock::new();
+static R_DEBUG: OnceLock<usize> = OnceLock::new();
 
 /// 单个已加载 ELF 镜像的动态符号表视图。
 ///
@@ -57,6 +58,14 @@ const fn link_map_field(index: usize) -> usize {
 #[inline]
 const fn r_debug_map_offset() -> usize {
     elf::word()
+}
+
+/// `r_debug_extended` 中 `r_next` 字段的偏移。
+///
+/// `struct r_debug` 在 64 位下为 40 字节、32 位下为 20 字节，均为 5 个机器字。
+#[inline]
+const fn r_debug_next_offset() -> usize {
+    5 * elf::word()
 }
 
 /// 在动态段中查找单个标签 `tag` 的值。
@@ -169,31 +178,76 @@ impl Image {
         })
     }
 
-    /// 返回模块路径；主可执行文件通常返回 `None`。
+    /// 返回模块路径字节；主可执行文件通常返回 `None`。
+    ///
+    /// 使用有界 `c_bytes` 而非 `CStr::from_ptr`，避免生成对 libc `strlen` 的
+    /// 隐式调用；同时防止损坏的 `l_name` 导致无界扫描。
     #[inline]
-    pub(crate) fn path(&self) -> Option<&CStr> {
+    pub(crate) fn path_bytes(&self) -> Option<&[u8]> {
         if self.name.is_null() {
             return None;
         }
-        // SAFETY: `l_name` 是加载器维护的 NUL 结尾字符串，生命周期与模块一致。
-        let cstr = unsafe { CStr::from_ptr(self.name) };
-        (!cstr.is_empty()).then_some(cstr)
+        // SAFETY: `l_name` 是加载器维护的 NUL 结尾字符串，`c_bytes` 严格限制在
+        // `MAX_PATH_LEN` 字节内扫描。
+        let bytes = unsafe { c_bytes(self.name as *const u8, MAX_PATH_LEN) }?;
+        (!bytes.is_empty()).then_some(bytes)
     }
 
-    /// 在 `.dynsym` 中查找名称并返回最终可调用地址。
+    /// 在 `.dynsym` 中查找名称，返回 `(addr, is_default_version)`。
     #[inline]
-    pub(crate) fn lookup(&self, name: &[u8], policy: super::VersionPolicy) -> Option<usize> {
-        super::lookup::symbol(self, name, policy)
+    pub(crate) fn lookup_classified(&self, name: &[u8]) -> Option<(usize, bool)> {
+        super::lookup::symbol_classified(self, name)
     }
 }
 
-/// 遍历 `link_map` 单链表的迭代器。
+/// 遍历 `link_map` 单链表（含 `dlmopen` 创建的扩展命名空间）的迭代器。
 ///
-/// 实现 `Copy`，便于按多轮策略复用同一次 `/proc/self/auxv` 发现的链表头，避免重复系统调用。
+/// 实现 `Copy`，便于按多轮策略复用同一次 `/proc/self/auxv` 发现的 `r_debug`，
+/// 避免重复系统调用。
 #[derive(Clone, Copy)]
 pub(crate) struct ImageIter {
+    /// 当前命名空间的 `struct r_debug` 地址。
+    r_debug: usize,
+    /// 当前命名空间的 `link_map` 节点。
     next: usize,
+    /// 跨命名空间累计步数，用于防御环形/损坏链表。
     steps: usize,
+    /// 已遍历的命名空间数量。
+    namespaces: usize,
+}
+
+impl ImageIter {
+    fn new(r_debug: usize) -> Self {
+        Self {
+            r_debug,
+            next: map_of(r_debug),
+            steps: 0,
+            namespaces: 0,
+        }
+    }
+
+    /// 切换到 `r_next` 指向的下一个命名空间。
+    fn next_namespace(&mut self) -> bool {
+        const MAX_NAMESPACES: usize = 64;
+        if self.namespaces >= MAX_NAMESPACES || self.r_debug == 0 {
+            return false;
+        }
+        // SAFETY: `r_debug` 来自加载器；`r_version` 位于结构首字段。
+        let version = unsafe { read_unaligned::<i32>(self.r_debug) };
+        if version < 2 {
+            return false;
+        }
+        // SAFETY: `r_version >= 2` 时 `r_next` 字段存在，位于 `r_debug` 之后。
+        let next =
+            unsafe { read_unaligned::<usize>(self.r_debug.wrapping_add(r_debug_next_offset())) };
+        if next == 0 || next == self.r_debug {
+            return false;
+        }
+        self.r_debug = next;
+        self.next = map_of(next);
+        self.namespaces += 1;
+        true
+    }
 }
 
 impl Iterator for ImageIter {
@@ -202,73 +256,95 @@ impl Iterator for ImageIter {
     fn next(&mut self) -> Option<Image> {
         // 累计步数上限用于防御环形或损坏的链表；真实进程通常少于 200 个模块。
         const MAX_IMAGES: usize = 1024;
-        while self.next != 0 && self.steps < MAX_IMAGES {
-            self.steps += 1;
-            let current = self.next;
-            // SAFETY: `current` 来自 `r_debug.r_map` 链路，每个节点都是有效的
-            // `struct link_map`；`l_next` 位于第 4 个机器字字段。
-            self.next = unsafe { read_unaligned::<usize>(current.wrapping_add(link_map_field(3))) };
-            // SAFETY: 同上，节点在进程生命周期内保持有效。
-            if let Some(image) = unsafe { Image::from_link_map(current) } {
-                return Some(image);
+        loop {
+            while self.next != 0 && self.steps < MAX_IMAGES {
+                self.steps += 1;
+                let current = self.next;
+                // SAFETY: `current` 来自 `r_debug.r_map` 链路，每个节点都是有效的
+                // `struct link_map`；`l_next` 位于第 4 个机器字字段。
+                self.next =
+                    unsafe { read_unaligned::<usize>(current.wrapping_add(link_map_field(3))) };
+                // SAFETY: 同上，节点在进程生命周期内保持有效。
+                if let Some(image) = unsafe { Image::from_link_map(current) } {
+                    return Some(image);
+                }
+            }
+            if !self.next_namespace() {
+                return None;
             }
         }
-        None
     }
 }
 
-/// 返回进程已加载模块的迭代器。
+/// 读取指定 `r_debug` 的 `r_map` 链表头。
+#[inline]
+fn map_of(r_debug: usize) -> usize {
+    if r_debug == 0 {
+        return 0;
+    }
+    // SAFETY: `r_debug` 由加载器维护；`r_map` 位于结构第 2 个机器字字段。
+    unsafe { read_unaligned::<usize>(r_debug.wrapping_add(r_debug_map_offset())) }
+}
+
+/// 返回进程已加载模块的迭代器（含 `dlmopen` 扩展命名空间）。
 #[poly(inline = 0.3)]
 pub(crate) fn images() -> ImageIter {
-    ImageIter {
-        next: head().unwrap_or(0),
-        steps: 0,
-    }
+    ImageIter::new(r_debug().unwrap_or(0))
 }
 
-/// 返回 `r_debug.r_map` 指向的链表头。
+/// 返回主命名空间的 `struct r_debug` 地址。
 ///
 /// 首次调用通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR` / `AT_PHENT` /
 /// `AT_PHNUM` 定位主程序动态段，不依赖链接器符号（如 `__ehdr_start`）或 `libc`；
-/// 结果随后由 [`R_MAP_HEAD`] 缓存，后续未命中不再触发系统调用。
+/// 结果随后由 [`R_DEBUG`] 缓存，后续未命中不再触发系统调用。
 #[poly(inline = 0.2)]
-fn head() -> Option<usize> {
-    if let Some(&head) = R_MAP_HEAD.get() {
-        return Some(head);
+fn r_debug() -> Option<usize> {
+    if let Some(&debug) = R_DEBUG.get() {
+        return Some(debug);
     }
-    let head = auxv_dynamic().and_then(map_head)?;
+    let debug = auxv_dynamic().and_then(debug_of_dynamic)?;
     // 最佳努力发布：若并发线程已抢先完成，本次直接使用自己算出的值。
-    let _ = R_MAP_HEAD.set(head);
-    Some(head)
+    let _ = R_DEBUG.set(debug);
+    Some(debug)
 }
 
-/// 从动态段读取 `r_debug.r_map`。
+/// 从动态段读取加载器写入的 `struct r_debug` 指针。
 #[poly(inline = 0.3)]
-fn map_head(dynamic: usize) -> Option<usize> {
+fn debug_of_dynamic(dynamic: usize) -> Option<usize> {
     // SAFETY: `dynamic` 指向有效的 `PT_DYNAMIC` 段。
     let debug = unsafe { dyn_find(dynamic, elf::DT_DEBUG) }?;
     if debug == 0 {
         return None;
     }
-    // SAFETY: `DT_DEBUG` 由加载器写入指向 `struct r_debug` 的指针。
-    let map = unsafe { read_unaligned::<usize>(debug.wrapping_add(r_debug_map_offset())) };
-    (map != 0).then_some(map)
+    // SAFETY: `DT_DEBUG` 由加载器写入指向 `struct r_debug` 的指针；`r_version`
+    // 在加载器完成初始化后应大于 0。
+    let version = unsafe { read_unaligned::<i32>(debug) };
+    (version > 0).then_some(debug)
 }
 
 /// 通过 `/proc/self/auxv` 定位主可执行文件的 `PT_DYNAMIC`。
 ///
-/// 借助内核提供的辅助向量拿到主程序的程序头表，从而在静态链接、被 `dlopen` 加载的
-/// `.so` 以及无链接脚本的 shellcode 环境中都能自举定位 `DT_DEBUG`。
+/// 借助内核提供的辅助向量拿到主程序的程序头表，从而在**动态链接的主程序**
+/// 以及注入到该进程中的 `.so` / shellcode 里定位 `DT_DEBUG`。
+///
+/// 完全静态或 static-pie 主程序没有加载器写入的非零 `DT_DEBUG`，此时返回
+/// `None`；这是动态符号解析本身的边界，不是可回退的错误。
 #[poly(inline = 0.1, cold = 0.2)]
 fn auxv_dynamic() -> Option<usize> {
-    use crate::unix::syscall::{errors::ErrType, flags, sys_close, sys_open, sys_read};
+    use crate::unix::syscall::{errors::ErrType, flags, sys_close, sys_open, sys_openat, sys_read};
 
     const AT_PHDR: u64 = 3;
     const AT_PHENT: u64 = 4;
     const AT_PHNUM: u64 = 5;
     const EINTR: isize = 4;
 
-    let fd = sys_open(c"/proc/self/auxv", flags::O_RDONLY | flags::O_CLOEXEC, 0).ok()?;
+    // 优先 `openat`：现代 seccomp 策略通常只放行 `openat` 而拦截旧式 `open`；
+    // 对极老内核再回退 `open`。
+    let auxv = c"/proc/self/auxv";
+    let open_flags = flags::O_RDONLY | flags::O_CLOEXEC;
+    let fd = sys_openat(flags::AT_FDCWD, auxv, open_flags, 0)
+        .or_else(|_| sys_open(auxv, open_flags, 0))
+        .ok()?;
 
     let entry_size = 2 * elf::word();
     let mut buf = [0u8; 256];
@@ -304,8 +380,13 @@ fn auxv_dynamic() -> Option<usize> {
             }
         }
         carry = total - aligned;
-        if carry > 0 {
-            buf.copy_within(aligned..total, 0);
+        // 逐字节搬运尾部；使用 volatile 读取避免 LLVM 将循环降级为对
+        // `memmove` 的外部调用（自举解析器不能依赖 libc）。
+        let mut index = 0usize;
+        while index < carry {
+            // SAFETY: `aligned + index < total <= buf.len()`。
+            buf[index] = unsafe { core::ptr::read_volatile(buf.as_ptr().add(aligned + index)) };
+            index += 1;
         }
     }
     let _ = sys_close(fd);

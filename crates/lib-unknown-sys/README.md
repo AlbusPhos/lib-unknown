@@ -9,14 +9,10 @@
 
 ---
 
-`lib-unknown-sys` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供零 `libc`、零 `unsafe extern "C"` / 零导入表的裸系统调用封装与进程内符号自举解析接口（在门面启用 `"sys"` 系列 feature 时经 `lib_unknown::sys` 导出）。
+`lib-unknown-sys` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供零 `libc`、零 `unsafe extern "C"` / 零导入表的裸系统调用封装与进程内符号自举解析接口（在门面启用 `"sys"` 系列 feature 时经 `lib_unknown::sys` 导出）。解析热路径还会主动规避编译器生成的 `strlen` / `memmove` / `bcmp` / `memcmp` 等隐式外部调用，可在真正 freestanding 的 `no_std` 产物中使用。
 
-提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`unix::syscall`），以及统一导出到 crate 根的 `resolve` 零导入动态符号解析（内置 32 槽位无锁读 LRU 缓存）。
+提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`unix::syscall`），以及统一导出到 crate 根的 `resolve` 零导入动态符号解析（内置默认 48 槽位无锁读 LRU 缓存，支持 `sys-cache-{48,64,96,128}`）。
 
-- **Linux / Android**：通过内置裸系统调用读取 `/proc/self/auxv`（`AT_PHDR` / `AT_PHENT` / `AT_PHNUM`）定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，直接解析进程内已加载镜像的 `.dynsym` + GNU/SysV 哈希表，不依赖 `unsafe extern "C"`、链接器符号（如 `__ehdr_start`）、`dlopen`/`dlsym` 或 `libc`。
-- **Windows**：通过内联汇编读取 TEB/PEB（`gs:[0x60]` / `fs:[0x30]` / `[x18 + 0x60]`）遍历 `PEB_LDR_DATA.InMemoryOrderModuleList`，直接解析已加载 DLL 的 PE 导出表（`IMAGE_EXPORT_DIRECTORY`，支持已加载模块之间的名称与 `#序号` 导出转发），不依赖 `GetModuleHandleA` / `LoadLibraryA` / `GetProcAddress` 等 IAT 导入。
-- **macOS**：通过 Mach trap `task_info(TASK_DYLD_INFO)` 取得 `dyld_all_image_infos` 并遍历 `infoArray`，若 Mach IPC 不可用则回退 `shared_region_check_np` + dyld shared cache；直接解析 Mach-O `LC_DYLD_EXPORTS_TRIE` / `LC_DYLD_INFO_ONLY` 的 Export Trie，支持 re-export 与 Stub/Resolver，拒绝 TLS 导出；不依赖 `dlsym` / `libc` / `unsafe extern "C"`。
-- **当前阶段边界**：`resolve(name)` 仅在进程内**已加载**模块中查找导出符号（无需传入库名），不触发新共享库/DLL 的动态加载（动态加载与模块句柄计划在下一大版本提供）。
 
 ## 快速开始
 
@@ -83,7 +79,8 @@ fn main() {}
 | `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
 | `unix`        | `sys-unix`（Unix）                                       | 受支持目标提供 `unix::syscall`；Linux/Android 的 ELF 与 macOS 的 Mach-O 零导入解析只从根 `resolve` 导出 |
 | `win`         | `sys-win`（Windows）                                     | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                              |
-| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置 32 槽位 LRU 缓存；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
+| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置无锁读 LRU 缓存（默认 48 槽位，始终缓存非零解析结果）；默认启用自动系统库加载；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
+| `resolve_now` | 同上                                                     | 仅查已加载模块的严格版本；永不 `dlopen` / `LoadLibraryW`；缓存与版本策略同 `resolve`                                                      |
 
 ## 特性标志 (Feature Flags)
 
@@ -92,10 +89,14 @@ fn main() {}
 | `sys`                      |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                                                            |
 | `sys-unix`                 |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析                                         |
 | `sys-win`                  |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                                                                 |
+| `sys-auto-open`            |    ✅    | `resolve` 未命中时自动 `dlopen` / `LoadLibraryW` **系统目录**中的未加载库；关闭后直接转发 `resolve_now` |
+| `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
+| `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
+| `sys-cache-96`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `96`（多特性共存时取最大值）                                     |
+| `sys-cache-128`            |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `128`（多特性共存时取最大值）                                    |
 | `reproducible`             |    ❌    | 固定内部 `#[poly]` 编译期多态决策                                                                   |
 | `sys-win-evasion-fsgsbase` |    ❌    | 仅 Windows x86_64：用 `RDGSBASE` 取 TEB 基址后取 PEB，移除 `gs:[0x60]` 机器码特征；需 FSGSBASE 可用 |
 
-> 裸系统调用 `syscall` 模块不再受任何 feature 门控：在受支持目标上始终可用。
 
 ## 平台与环境支持
 
@@ -109,21 +110,32 @@ fn main() {}
 ## 零导入自举的实现与约束
 
 - **Linux / Android（启用 `"sys-unix"`）**：
-  - 通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，不依赖 `__ehdr_start`、`dl_iterate_phdr` 或 `libc`。
-  - `resolve` 始终按系统库优先（Trusted）顺序查找（先 `libc`/`ld.so`/`linker`，未命中再查其余镜像），以规避 `LD_PRELOAD` 顶替。
+  - 通过内置裸系统调用读取 `/proc/self/auxv` 的 `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 定位主程序 `PT_DYNAMIC` → `DT_DEBUG` → `r_debug.r_map`，不依赖 `__ehdr_start`、`dl_iterate_phdr` 或 `libc`；优先 `openat`，失败回退 `open`，兼容只放行 `openat` 的 seccomp 策略。
+  - `r_version >= 2` 时继续遍历 `r_debug_extended.r_next`，覆盖 `dlmopen` 创建的扩展命名空间。
+  - `resolve` 始终按系统库优先（Trusted）顺序查找（先 `libc`/`ld.so`/`linker`，未命中再查其余镜像）。可信镜像必须位于 `/lib*`、`/usr/lib*`、`/system/lib*`、`/system/bin`、`/apex`、`/nix/store`、`/gnu/store` 等系统目录，且路径不得包含 `..`；仅有 `libc.*` 文件名不再足以进入受信任组，从而规避 `LD_PRELOAD=/tmp/libc.evil.so` 之类的顶替。
   - `resolve` 的符号匹配遵循与 `dlsym` 基本一致的规则：跳过 `SHN_UNDEF`、非 `GLOBAL`/`WEAK`/`GNU_UNIQUE` 绑定、`HIDDEN`/`INTERNAL` 可见性以及 TLS 符号；`STT_GNU_IFUNC` 会调用其解析器取得最终实现地址。
   - 同名符号存在多个 ELF 符号版本时，`resolve` 始终优先默认版本：先以默认版本语义扫描整个进程的全部已加载镜像，只有整个进程都不存在默认版本时，才回退到首个带隐藏位（`VERSYM_HIDDEN`）的非默认版本。因此可解析 glibc 中只有 `@GLIBC_2.2.5` 等兼容版本的导出（如 `pthread_atfork`、`cfree`、`pthread_kill_other_threads_np`），同时不会误用 `memcpy@GLIBC_2.2.5` 之类的旧 ABI；回退版本可能对应旧语义，调用方需自行确认签名。
-  - 运行期动态导入改写桩（例如将外部声明改写成按名称解析的跳板）可直接使用 `resolve`，并在 `None` 时终止或报错，绝不能把空指针当作可调用地址。
-  - 仅查找已加载模块，不触发 `dlopen`。
+  - `resolve_now` 仅查找已加载模块；`resolve` 在启用 `"sys-auto-open"`（默认）时只扫描系统库目录并自动加载。
 - **Windows（启用 `"sys-win"`）**：
   - 通过 `gs:[0x60]`（x64）/ `fs:[0x30]`（x86）/ `[x18 + 0x60]`（aarch64）读取 PEB 并遍历 `InMemoryOrderModuleList`（对 ASCII 大小写不敏感，且允许省略 `.dll` 后缀）。
   - 启用 `"sys-win-evasion-fsgsbase"` 后，x86_64 改用 `RDGSBASE` 读取 GS 基址（TEB）再取 `[TEB + 0x60]`，机器码中不再包含 `gs:[0x60]` 前缀；该路径依赖 CPU FSGSBASE 与操作系统置位 `CR4.FSGSBASE`（Windows 10 1607+ 通常已启用），不满足时会触发 `#UD`，且**没有运行时回退**（回退会重新引入静态特征）。x86 与 aarch64 不受该特性影响。
-  - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；`api-ms-*` / `ext-ms-*` 虚拟契约经 `PEB.ApiSetMap` v6 重定向到真实宿主 DLL（支持父模块特定覆盖）；目标模块未加载时不触发 `LoadLibrary`，直接返回 `None`。
+  - 直接解析 PE 导出表并支持已加载模块间的名称与 `#序号` 导出转发（如 `kernel32` → `ntdll` / `kernelbase`）；`api-ms-*` / `ext-ms-*` 虚拟契约经 `PEB.ApiSetMap` v6 重定向到真实宿主 DLL（支持父模块特定覆盖）。`resolve_now` 对未加载模块返回 `None`；`resolve` 默认只在 System32 / SysWOW64 中自动加载。
+  - 按 `FullDllName` 判定系统模块并优先查找：仅 `X:\Windows\System32\`、`SysWOW64`、`WinSxS` 或 `\SystemRoot\System32\` 属于受信任组，且拒绝含 `..` 的路径。
 - **macOS（启用 `"sys-unix"`）**：
   - 通过 Mach trap `task_info(TASK_DYLD_INFO)`（MIG 消息 3405、flavor 17）取得 `dyld_all_image_infos`，遍历 `infoArray` 获得进程内全部镜像；`task_info` 被沙箱拒绝或 `infoArray` 不可用时回退 `shared_region_check_np`（BSD syscall 294）读取 dyld shared cache 的 `imagesText` / `images` 列表，此时仅覆盖系统库。
   - 每个镜像解析 `mach_header_64` → `__TEXT` / `__LINKEDIT`，按 `slide + linkedit.vmaddr - linkedit.fileoff + export_off` 定位导出 Trie；支持 `LC_DYLD_EXPORTS_TRIE` 与 `LC_DYLD_INFO_ONLY` / `LC_DYLD_INFO`。
   - Export Trie 支持 regular、Absolute、Re-export（按 load command 依赖序号转发）、`STUB_AND_RESOLVER`（等价 `STT_GNU_IFUNC`），拒绝 TLS；符号名同时接受 C 名（`getpid`）与 Mach-O 名（`_getpid`）。
-  - `resolve` 始终按系统库优先：先 `/usr/lib/system/`、`/usr/lib/libSystem.B.dylib`、dyld，未命中再查主程序与第三方镜像，以规避 `DYLD_INSERT_LIBRARIES` 顶替；仅查找已加载模块，不触发 `dlopen`。
+  - `resolve` 始终按系统库优先：先 `/usr/lib/system/`、`/usr/lib/libSystem.B.dylib`、dyld，未命中再查主程序与第三方镜像，以规避 `DYLD_INSERT_LIBRARIES` 顶替；路径判定要求绝对路径且拒绝 `..`。`resolve_now` 仅查已加载模块；`resolve` 默认只扫描 `/usr/lib`、`/usr/lib/system` 及对应的 Apple Cryptex / Library 系统目录（不递归 `.framework` bundle）。
+- **自动加载（`sys-auto-open`，默认启用）**：
+  - 仅枚举系统库目录：Linux/Android 的 `/lib*`、`/usr/lib*`、Multiarch 目录、Android `/system|/vendor|/product|/odm|/apex`；Windows 的 `System32` / `SysWOW64`；macOS 的 `/usr/lib`、`/usr/lib/system` 及 Apple Cryptex / Library 系统目录。**不读取** `LD_LIBRARY_PATH`、`DYLD_*`、`PATH` 或工作目录。
+  - 加载前先对候选文件做只读文件映射：Linux/Android 解析 ELF `.dynsym`，macOS 解析 Mach-O Export Trie，Windows 解析 PE 导出表；只有确实导出目标名称的库才会 `dlopen` / `LoadLibraryW`，避免为每个系统库执行构造器。
+  - 失败后 `dlclose` / `FreeLibrary` 并继续；Unix 侧使用 `RTLD_NODELETE`，避免带持久线程的库在卸载后访问已释放代码。成功命中的库保持加载。
+  - 关闭 `sys-auto-open` 后，`resolve` 与 `resolve_now` 等价，均不触发新库加载。
+- **缓存与卸载语义**：
+  - 内置无锁读 LRU 缓存（默认 48 槽位，可通过 `sys-cache-{48,64,96,128}` 调整，同时启用多个时取最大值）会**始终缓存**所有非零解析结果（包括第三方模块）。
+  - **禁止手动卸载动态链接库**：调用方不得对已通过 `resolve` / `resolve_now` 解析出符号的模块执行 `dlclose` / `FreeLibrary`，否则缓存命中或已返回的函数指针会变成悬空指针并引发未定义行为。
+  - `resolve` 不持有加载器锁，不应与并发 `dlclose` / `FreeLibrary` 同时使用；Windows 与 macOS 的镜像链表遍历同样假设加载器处于静止状态。
+- **静态链接边界**：完全静态或 static-pie 主程序没有加载器写入的非零 `DT_DEBUG`，`resolve` 返回 `None`；只有动态链接进程或注入其中的 `.so`/shellcode 可用。
 
 ## 安全性边界
 
@@ -131,6 +143,7 @@ fn main() {}
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；回退到的非默认版本可能对应旧 ABI/旧语义，调用前需自行确认；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
+- `sys-auto-open` 默认启用；命中系统库后仍会执行其构造器（Unix）或 `DllMain`（Windows）。只扫描系统目录不等于内容可信；高安全场景应关闭该特性并使用 `resolve_now`。
 
 ## 开源协议 (License)
 

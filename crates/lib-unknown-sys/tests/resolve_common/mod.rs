@@ -7,22 +7,29 @@
 #![allow(dead_code, unused_imports)]
 
 use core::ffi::{CStr, c_char, c_int, c_void};
-use lib_unknown_sys::resolve;
+use lib_unknown_sys::resolve_now;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 临时路径自增序号，避免同一进程内多个用例互相覆盖。
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// 仅解析符号地址，不解引用也不调用解析出的指针。
+/// 仅解析已加载符号地址，不解引用也不调用解析出的指针。
 pub(crate) fn addr(name: &CStr) -> Option<usize> {
     // SAFETY: 只取地址位模式，不解引用也不调用；`*mut c_void` 与指针等宽。
-    unsafe { resolve::<*mut c_void>(name) }.map(|p| p as usize)
+    unsafe { resolve_now::<*mut c_void>(name) }.map(|p| p as usize)
 }
 
 /// 解析符号并要求成功；失败时 panic 并输出符号名，便于定位缺失符号。
 pub(crate) fn sym<T: Sized + Copy>(name: &CStr) -> T {
     // SAFETY: 调用方保证 `T` 与该符号真实 ABI/签名一致；此处仅做地址位模式转换。
-    unsafe { resolve::<T>(name) }.unwrap_or_else(|| panic!("resolve({name:?}) returned None"))
+    unsafe { resolve_now::<T>(name) }.unwrap_or_else(|| panic!("resolve({name:?}) returned None"))
+}
+
+/// 启用 `sys-auto-open` 后，通过自动加载语义解析地址。
+#[cfg(feature = "sys-auto-open")]
+pub(crate) fn addr_auto(name: &CStr) -> Option<usize> {
+    // SAFETY: 只取地址位模式，不解引用也不调用。
+    unsafe { lib_unknown_sys::resolve::<*mut c_void>(name) }.map(|p| p as usize)
 }
 
 /// 进程内是否存在可用的动态加载器 / 已加载镜像（即 `resolve` 是否能工作）。
@@ -72,7 +79,7 @@ pub(crate) fn basename(path: &str) -> &str {
 pub(crate) mod posix {
     use super::{addr, sym};
     use core::ffi::{CStr, c_char, c_int, c_void};
-    use lib_unknown_sys::resolve;
+    use lib_unknown_sys::resolve_now as resolve;
     use lib_unknown_sys::syscall::flags::AF_INET;
 
     // ---- errno 常量：Linux/Android 与 macOS 取值不同 ----

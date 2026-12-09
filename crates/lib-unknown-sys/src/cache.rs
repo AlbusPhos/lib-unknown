@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 进程内符号解析缓存（32 槽位、LRU + `u32` 原子计数）。
+//! 进程内符号解析缓存（默认 48 槽位，支持 `sys-cache-{48,64,96,128}`、LRU + `u32` 原子计数）。
 //!
 //! 供 `unix` 与 `win` 的 `resolve` 共享：
 //! - 全部使用标准原子类型实现，零 `unsafe`、零堆分配、零 `.data` 体积（全零放 `.bss`）；
 //! - 读路径无锁（per-slot seqlock），杜绝键与函数指针的撕裂读取（torn read）；
 //! - 写路径使用非阻塞 try-lock，避免在信号处理或重入场景下死锁；
 //! - 使用 `u32` 原子计数器作为逻辑时钟，以 `now.wrapping_sub(last_used)` 计算空闲年龄，
-//!   天然兼容 `u32` 计数器回绕。
+//!   天然兼容 `u32` 计数器回绕；
+//! - 所有非零解析结果均会写入缓存，调用方禁止手动卸载（`dlclose` / `FreeLibrary`）
+//!   已解析出符号的动态链接库。
 
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
-/// 默认缓存槽位数量。
-const CACHE_SLOTS: usize = 32;
+/// 缓存槽位数量（默认 48；同时启用多个 `sys-cache-*` 特性时取最大值）。
+const CACHE_SLOTS: usize = if cfg!(feature = "sys-cache-128") {
+    128
+} else if cfg!(feature = "sys-cache-96") {
+    96
+} else if cfg!(feature = "sys-cache-64") {
+    64
+} else {
+    48
+};
 
 /// 全局符号解析缓存实例。
 static GLOBAL_CACHE: SymbolCache<CACHE_SLOTS> = SymbolCache::new();
@@ -81,11 +91,14 @@ impl<const N: usize> SymbolCache<N> {
             }
             let s_lo = slot.hash_lo.load(Ordering::Relaxed);
             let s_hi = slot.hash_hi.load(Ordering::Relaxed);
+            if s_lo != lo || s_hi != hi {
+                continue;
+            }
             let addr = slot.addr.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
             let seq2 = slot.seq.load(Ordering::Relaxed);
 
-            if seq1 == seq2 && s_lo == lo && s_hi == hi && addr != 0 {
+            if seq1 == seq2 && addr != 0 {
                 slot.last_used.store(self.tick(), Ordering::Relaxed);
                 return Some(addr);
             }
@@ -131,8 +144,9 @@ impl<const N: usize> SymbolCache<N> {
                     found_empty = true;
                 } else {
                     let last = slot.last_used.load(Ordering::Relaxed);
-                    // `wrapping_sub` 保证 `u32` 时钟回绕时仍能准确比较空闲年龄。
-                    let age = now.wrapping_sub(last);
+                    // 并发 `lookup` 可能在 `now` 采样之后写入更大的 `last_used`；
+                    // 用有符号差值截断为 0，避免回绕成 `u32::MAX` 误淘汰刚命中的热槽位。
+                    let age = (now.wrapping_sub(last) as i32).max(0) as u32;
                     if idx == 0 || age > oldest_age {
                         oldest_age = age;
                         target_idx = idx;
@@ -157,7 +171,7 @@ impl<const N: usize> SymbolCache<N> {
         self.write_lock.store(false, Ordering::Release);
     }
 
-    /// 先查缓存，未命中则调用 `resolve_fn` 解析并在成功时写入缓存。
+    /// 先查缓存，未命中则调用 `resolve_fn` 解析并将所有非零结果写入缓存。
     #[poly(inline = 0.3)]
     fn get_or_insert(
         &self,
@@ -212,7 +226,7 @@ fn fingerprint(name: &[u8]) -> (u64, u64) {
     (h1, h2)
 }
 
-/// 在全局 32 槽位 LRU 缓存中查找符号地址；未命中时执行 `resolve_fn` 并缓存非零结果。
+/// 在全局 LRU 缓存中查找符号地址；未命中时执行 `resolve_fn` 并始终缓存非零结果。
 #[poly(inline = 0.3)]
 pub(crate) fn get_or_insert(
     name: &[u8],
@@ -288,6 +302,36 @@ mod tests {
         assert_eq!(cache.get_or_insert(b"mid", || None), Some(0x2));
         assert_eq!(cache.get_or_insert(b"new", || None), Some(0x3));
         assert_eq!(cache.get_or_insert(b"old", || None), None);
+    }
+
+    #[test]
+    fn does_not_evict_slot_with_newer_concurrent_timestamp() {
+        let cache = SymbolCache::<2>::new();
+        assert_eq!(cache.get_or_insert(b"hot", || Some(0x1)), Some(0x1));
+        assert_eq!(cache.get_or_insert(b"cold", || Some(0x2)), Some(0x2));
+
+        // 模拟并发 `lookup` 在 `insert` 采样 `now` 之后把 `hot` 的 `last_used` 更新得更大。
+        let future_ts = cache.clock.load(Ordering::Relaxed).wrapping_add(10);
+        cache.slots[0].last_used.store(future_ts, Ordering::Relaxed);
+
+        assert_eq!(cache.get_or_insert(b"new", || Some(0x3)), Some(0x3));
+        assert_eq!(cache.get_or_insert(b"hot", || None), Some(0x1));
+        assert_eq!(cache.get_or_insert(b"cold", || None), None);
+    }
+
+    #[test]
+    fn selects_largest_enabled_cache_slot_count() {
+        let expected = if cfg!(feature = "sys-cache-128") {
+            128
+        } else if cfg!(feature = "sys-cache-96") {
+            96
+        } else if cfg!(feature = "sys-cache-64") {
+            64
+        } else {
+            48
+        };
+        assert_eq!(super::CACHE_SLOTS, expected);
+        assert_eq!(super::GLOBAL_CACHE.slots.len(), expected);
     }
 
     #[test]

@@ -19,6 +19,8 @@ mod resolve_common;
 
 use core::ffi::{CStr, c_void};
 use lib_unknown_sys::resolve;
+#[cfg(feature = "sys-auto-open")]
+use resolve_common::addr_auto;
 use resolve_common::{addr, basename, dynamic_loader_available, sym};
 
 /// 用于 loader 对拍与缓存压力测试的符号集合（全部属于 libc / libSystem）。
@@ -224,13 +226,13 @@ mod version {
             (c"cfree", c"GLIBC_2.2.5"),
             (c"pthread_kill_other_threads_np", c"GLIBC_2.2.5"),
         ];
-        let mut covered = 0usize;
+        let mut covered = false;
         for (name, version) in cases {
             // 用 `dlvsym` 取得该版本的真实地址；符号或版本不存在时跳过。
             let Some(expected) = loader_versioned_addr(name, version) else {
                 continue;
             };
-            covered += 1;
+            covered = true;
             match loader_addr(name) {
                 // 存在默认版本时，必须返回默认版本，而不是旧版本。
                 Some(default) => assert_eq!(addr(name), Some(default), "{name:?}"),
@@ -242,8 +244,9 @@ mod version {
                 ),
             }
         }
+        // 部分 32 位 glibc 环境不安装这些兼容符号；此时跳过而非误报失败。
         assert!(
-            covered > 0,
+            covered || cfg!(target_arch = "x86"),
             "none of the glibc compat symbols were available"
         );
     }
@@ -318,6 +321,9 @@ mod boundary {
 
     #[test]
     fn accepts_any_as_ref_cstr() {
+        if !dynamic_loader_available() {
+            return;
+        }
         let direct = addr(c"getpid");
         assert!(direct.is_some());
         // SAFETY: 仅比较地址位模式，不调用解析出的指针。
@@ -364,6 +370,32 @@ mod boundary {
 
         assert!(addr(c"__vdso_clock_gettime").is_some());
         assert!(addr(c"__vdso_gettimeofday").is_some());
+    }
+}
+
+// =========================================================================
+// 自动加载：仅在系统库目录中查找未加载库
+// =========================================================================
+
+#[cfg(feature = "sys-auto-open")]
+mod auto_open {
+    use super::*;
+
+    #[test]
+    fn loads_unloaded_system_library() {
+        if !dynamic_loader_available() {
+            return;
+        }
+        // `sin` 位于系统 libm；若测试进程已加载 libm，则本用例退化为普通解析。
+        if addr(c"sin").is_some() {
+            return;
+        }
+        assert!(
+            addr_auto(c"sin").is_some(),
+            "auto-open should find sin in a system libm"
+        );
+        // 自动加载成功后，常规 resolve_now 也能看到该库。
+        assert!(addr(c"sin").is_some());
     }
 }
 

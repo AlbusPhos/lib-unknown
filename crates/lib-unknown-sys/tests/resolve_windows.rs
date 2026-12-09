@@ -13,6 +13,8 @@
 mod resolve_common;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
+#[cfg(feature = "sys-auto-open")]
+use resolve_common::addr_auto;
 use resolve_common::win::{
     assert_matches_loader, call_with_last_error, last_error, module_path, wide,
 };
@@ -128,19 +130,6 @@ struct SListHeader(#[allow(dead_code)] [u64; 2]);
 #[repr(C, align(16))]
 struct SListEntry {
     next: *mut SListEntry,
-}
-
-/// Windows `addrinfo`（`ai_addrlen` 为 `size_t`，`ai_canonname` 在 `ai_addr` 之前）。
-#[repr(C)]
-struct AddrInfo {
-    flags: c_int,
-    family: c_int,
-    socktype: c_int,
-    protocol: c_int,
-    addrlen: usize,
-    canonname: *mut c_char,
-    addr: *mut c_void,
-    next: *mut AddrInfo,
 }
 
 /// 用于 loader 对拍与缓存压力测试的 Win32 / NT 符号集合。
@@ -335,6 +324,31 @@ mod loader {
                 "resolve({name:?}) should follow forwarders"
             );
         }
+    }
+}
+
+// =========================================================================
+// 自动加载：仅在 System32 / SysWOW64 中查找未加载 DLL
+// =========================================================================
+
+#[cfg(feature = "sys-auto-open")]
+mod auto_open {
+    use super::*;
+
+    #[test]
+    fn loads_unloaded_system_dll() {
+        if !dynamic_loader_available() {
+            return;
+        }
+        // `AVIFileInit` 位于系统 avifil32.dll；若已加载则退化为普通解析。
+        if addr(c"AVIFileInit").is_some() {
+            return;
+        }
+        assert!(
+            addr_auto(c"AVIFileInit").is_some(),
+            "auto-open should find AVIFileInit in System32"
+        );
+        assert!(addr(c"AVIFileInit").is_some());
     }
 }
 
@@ -1592,21 +1606,28 @@ mod net {
 
             let mut entries = 0usize;
             let mut saw_inet = false;
-            let mut cursor = head as *mut AddrInfo;
-            while !cursor.is_null() {
-                let info = &*cursor;
-                assert!(info.addrlen >= 16, "ai_addrlen too small: {}", info.addrlen);
-                assert!(!info.addr.is_null(), "ai_addr must not be NULL");
-                let family = core::ptr::read_unaligned(info.addr as *const u16);
+            let mut cursor = head as usize;
+            let word = core::mem::size_of::<usize>();
+            while cursor != 0 {
+                // Windows / Wine 返回的链表不保证按 Rust 的 `AddrInfo` 对齐要求排列，
+                // 因此逐字段非对齐读取，避免 misaligned pointer panic。
+                let family = core::ptr::read_unaligned((cursor + 4) as *const c_int);
+                let addrlen = core::ptr::read_unaligned((cursor + 16) as *const usize);
+                let addr =
+                    core::ptr::read_unaligned((cursor + 16 + 2 * word) as *const *mut c_void);
+                let next = core::ptr::read_unaligned((cursor + 16 + 3 * word) as *const usize);
+                assert!(addrlen >= 16, "ai_addrlen too small: {addrlen}");
+                assert!(!addr.is_null(), "ai_addr must not be NULL");
+                let sa_family = core::ptr::read_unaligned(addr as *const u16);
                 assert_eq!(
-                    family as c_int, info.family,
+                    sa_family as c_int, family,
                     "sa_family / ai_family mismatch (struct layout?)"
                 );
-                if info.family == AF_INET || info.family == 23 {
+                if family == AF_INET || family == 23 {
                     saw_inet = true;
                 }
                 entries += 1;
-                cursor = info.next;
+                cursor = next;
             }
             assert!(entries >= 1);
             assert!(saw_inet, "localhost should resolve to an IPv4/IPv6 address");

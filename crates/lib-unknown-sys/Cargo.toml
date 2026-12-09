@@ -21,11 +21,18 @@ lib-unknown-errors = { workspace = true, optional = true }
 lib-unknown-lock = { workspace = true, optional = true }
 
 [features]
-default = ["sys"]
+default = ["sys", "sys-auto-open"]
 reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock?/reproducible"]
 
 sys-win = []
 sys-unix = ["dep:lib-unknown-errors", "dep:lib-unknown-lock"]
+# 在 resolve 未命中已加载模块时，枚举并 dlopen / LoadLibraryW 系统目录中未加载的动态库。
+sys-auto-open = []
+# 控制 resolve 内置 LRU 缓存槽位数量（默认 48；同时启用多个时取最大值）。
+sys-cache-48 = []
+sys-cache-64 = []
+sys-cache-96 = []
+sys-cache-128 = []
 sys = [
     "sys-win",
     "sys-unix",

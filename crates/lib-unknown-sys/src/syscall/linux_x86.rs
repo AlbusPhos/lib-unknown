@@ -137,8 +137,9 @@ pub unsafe fn syscall5(n: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5:
 }
 
 // int 0x80 六参数约定的第 6 个参数放在 ebp，而 ebp/rbp 等帧指针寄存器被
-// rustc 显式禁止用作内联汇编的显式寄存器操作数（会直接编译报错），
-// 因此只能手动 push/pop 保存原 ebp，并通过通用寄存器模板传值。
+// rustc 显式禁止用作内联汇编的显式寄存器操作数（会直接编译报错）。
+// 同时 a4/a6 模板寄存器可能与 ESI/EBP 别名，不能直接先写一个再读另一个；
+// 这里先把两者压栈，再从栈上装入 ESI/EBP。
 #[poly(inline = 0.9)]
 pub unsafe fn syscall6(
     n: usize,
@@ -156,9 +157,12 @@ pub unsafe fn syscall6(
     unsafe {
         core::arch::asm!(
             "push ebp",
-            "mov ebp, {a6}",
             "push esi",
-            "mov esi, {a4}",
+            "push {a4}",
+            "push {a6}",
+            "mov ebp, [esp]",
+            "mov esi, [esp + 4]",
+            "add esp, 8",
             "int 0x80",
             "pop esi",
             "pop ebp",

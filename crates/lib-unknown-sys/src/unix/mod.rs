@@ -46,7 +46,7 @@ mod resolve;
         any(target_arch = "x86_64", target_arch = "aarch64")
     )
 ))]
-pub(crate) use resolve::resolve;
+pub(crate) use resolve::{resolve, resolve_now};
 
 // `sys-unix` 与 errors 的绑定由 `unix::syscall` 使用；显式引用可避免 Cargo 在
 // 仅启用部分特性（或目标不受支持）时报告未使用依赖。

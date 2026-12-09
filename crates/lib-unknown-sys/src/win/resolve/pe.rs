@@ -7,7 +7,7 @@ use lib_unknown_polymorphism::poly;
 
 use super::apiset;
 use super::peb::{LdrEntry, ModuleIter};
-use crate::utils::{c_bytes, read_unaligned};
+use crate::utils::{c_bytes, eq_bytes, read_unaligned};
 
 const IMAGE_DOS_SIGNATURE: u16 = 0x5a4d; // "MZ"
 const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550; // "PE\0\0"
@@ -78,7 +78,9 @@ fn lookup_export_by_name(
             continue;
         }
         // SAFETY: `name_rva` 指向模块内 NUL 结尾的 ASCII 导出名。
-        if unsafe { c_bytes(base.wrapping_add(name_rva) as *const u8, 1024) } == Some(name) {
+        if unsafe { c_bytes(base.wrapping_add(name_rva) as *const u8, 1024) }
+            .is_some_and(|found| eq_bytes(found, name))
+        {
             // SAFETY: `AddressOfNameOrdinals` 与 `AddressOfNames` 等长，每项为 `u16`。
             matched_index = Some(unsafe {
                 read_unaligned::<u16>(ordinals_base.wrapping_add(idx.wrapping_mul(2)))
