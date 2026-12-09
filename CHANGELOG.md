@@ -11,7 +11,7 @@
 
 ---
 
-## [Unreleased]
+## [0.7.2] - 2026-12-09
 
 ### Added
 - `lib-unknown-sys` 新增 `sys-auto-open` 特性并默认启用：`resolve` 未命中已加载模块时，仅枚举系统库目录（Linux/Android `/lib*`、`/usr/lib*`、Multiarch、Android 分区/APEX；Windows System32/SysWOW64；macOS `/usr/lib` 与 Apple 系统目录），先对候选文件做 ELF `.dynsym` / Mach-O Export Trie / PE 导出表只读预筛选，只有确实导出目标名称的库才 `dlopen` / `LoadLibraryW`。失败 `dlclose`/`FreeLibrary`，成功保持加载；不读取 `LD_LIBRARY_PATH`、`DYLD_*`、`PATH` 或工作目录。
@@ -472,7 +472,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.7.2
 [0.7.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.2...v0.6.3
