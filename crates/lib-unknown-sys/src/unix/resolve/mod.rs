@@ -191,7 +191,6 @@ pub(crate) unsafe fn resolve_now<T: Sized + Copy>(name: impl AsRef<CStr>) -> Opt
     unsafe { addr_to_symbol(addr) }
 }
 
-
 /// 按系统库优先顺序单遍遍历 Linux / Android 镜像。
 ///
 /// 优先级：`受信任系统库默认版本 > 其余镜像默认版本 > 受信任系统库隐藏版本 > 其余镜像隐藏版本`。

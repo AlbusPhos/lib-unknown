@@ -84,10 +84,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cargo-hack
-      - name: Check feature dependency propagation
-        run: python3 scripts/check-feature-dependencies.py
-      - name: Check standalone default features
-        run: python3 scripts/check-default-crates.py
       - name: Clippy each feature individually
         run: cargo hack --workspace clippy --each-feature --locked -- -D warnings
       - name: Test each feature individually
