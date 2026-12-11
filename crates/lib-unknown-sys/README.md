@@ -11,7 +11,19 @@
 
 `lib-unknown-sys` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供零 `libc`、零 `unsafe extern "C"` / 零导入表的裸系统调用封装与进程内符号自举解析接口（在门面启用 `"sys"` 系列 feature 时经 `lib_unknown::sys` 导出）。解析热路径还会主动规避编译器生成的 `strlen` / `memmove` / `bcmp` / `memcmp` 等隐式外部调用，可在真正 freestanding 的 `no_std` 产物中使用。
 
-提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`unix::syscall`），以及统一导出到 crate 根的 `resolve` 零导入动态符号解析（内置默认 48 槽位无锁读 LRU 缓存，支持 `sys-cache-{48,64,96,128}`）。
+提供多架构内联汇编 `syscall0`–`syscall6`、Linux/Android/macOS 系统调用号与标志位常量、Unix 高层 `errno` 映射调用（`os::unix`），零导入动态符号解析 `resolve::resolve` / `resolve::resolve_now`（内置默认 48 槽位无锁读 LRU 缓存，支持 `sys-cache-{48,64,96,128}`），以及稳定、std 风格的 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`）。
+
+## 模块分层
+
+| 层 | 模块 | 职责 |
+|:---|:-----|:-----|
+| L0 | `syscall` | 裸内联汇编 `syscall0`–`syscall6` 与纯数值常量，不做 errno 映射 |
+| L0 | `resolve` | 零导入动态符号解析（`unix` / `win` 平台实现与 `cache` 均为内部模块） |
+| L1 | `os` | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`），保留原始 OS 错误码、标量类型与函数指针类型 |
+| L2 | `io` | 跨平台、零分配、std 风格的高层接口：trait、错误模型、标准流句柄与 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API） |
+| L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
+
+依赖方向固定为 `fs` → `io` → `os` → `syscall` / `resolve`；`resolve` 只引用 `os` 中不含逻辑的 ABI 类型定义。`os` 层中会改变进程地址空间、进程状态或读取裸指针的函数（`mmap` / `munmap` / `mprotect` / `fork` / `wait4` / `execve` / `ptrace`）均为 `unsafe fn`，并以 `RawFd` / `Pid` / `Off` / `Mode` 等类型替代裸 `usize`。
 
 
 ## 快速开始
@@ -20,17 +32,17 @@
 
 ```toml
 [dependencies]
-lib-unknown-sys = { version = "0.7", features = ["sys"] }
+lib-unknown-sys = { version = "0.8", features = ["sys", "io"] }
 ```
 
-基本用法（以 Linux 下调用 `sys_getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：
+基本用法（以 Linux 下调用 `getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：
 
 ```rust
 #[cfg(all(feature = "sys-unix", target_os = "linux"))]
 fn main() {
-    use lib_unknown_sys::unix::syscall::sys_getpid;
+    use lib_unknown_sys::os::unix::process::getpid;
 
-    let pid = sys_getpid();
+    let pid = getpid();
     assert!(pid > 0);
 }
 
@@ -38,13 +50,13 @@ fn main() {
 fn main() {}
 ```
 
-零导入自举符号解析（Linux / Android / macOS / Windows 通用根路径 `resolve`，无需指定模块名）：
+零导入自举符号解析（Linux / Android / macOS / Windows 通用 `resolve::resolve`，无需指定模块名）：
 
 ```rust
 #[cfg(all(feature = "sys-unix", any(target_os = "linux", target_os = "android")))]
 fn main() {
     use core::ffi::c_void;
-    use lib_unknown_sys::resolve;
+    use lib_unknown_sys::resolve::resolve;
 
     // SAFETY: 只比较地址，不调用解析出的指针（Linux/Android 上始终优先系统库）。
     let getpid = unsafe { resolve::<*mut c_void>(c"getpid") };
@@ -61,7 +73,7 @@ fn main() {}
 #[cfg(all(feature = "sys-unix", any(target_os = "linux", target_os = "android")))]
 fn main() {
     use core::ffi::c_void;
-    use lib_unknown_sys::resolve;
+    use lib_unknown_sys::resolve::resolve;
 
     // SAFETY: 只比较地址，不调用解析出的指针。
     let atfork = unsafe { resolve::<*mut c_void>(c"pthread_atfork") };
@@ -72,15 +84,54 @@ fn main() {
 fn main() {}
 ```
 
-## 核心模块与接口
+std 风格的稳定高层接口（需启用 `"io"`；`print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数，如 `str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]`；`CStr` 请传 `.to_bytes()`）：
 
+```rust
+#[cfg(all(feature = "io", any(unix, windows)))]
+fn main() {
+    use lib_unknown_sys::io::{eprint, print};
+
+    print("hello\n");
+    print(b"hello\n");
+    print(c"hello\n".to_bytes());
+    eprint("oops\n");
+}
+
+#[cfg(not(all(feature = "io", any(unix, windows))))]
+fn main() {}
+```
+
+std 风格的文件系统接口（需启用 `"fs"`；路径为平台原生借用类型，Unix 上就是 `&CStr`）：
+
+```rust,no_run
+#[cfg(all(feature = "fs", unix))]
+fn main() {
+    use lib_unknown_sys::fs;
+    use lib_unknown_sys::io::Write;
+
+    let path = c"/tmp/lib_unknown_readme";
+    fs::write(path, b"hello").unwrap();
+    let mut buf = [0u8; 5];
+    let n = fs::read_into(path, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"hello");
+    let mut file = fs::File::open(path).unwrap();
+    file.write_all(b"!").unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(all(feature = "fs", unix)))]
+fn main() {}
+```
+
+## 核心模块与接口
 | 模块 / 导出项 | Feature / 平台要求                                       | 职责说明                                                                                                |
 |:--------------|:---------------------------------------------------------|:--------------------------------------------------------------------------------------------------------|
 | `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
-| `unix`        | `sys-unix`（Unix）                                       | 受支持目标提供 `unix::syscall`；Linux/Android 的 ELF 与 macOS 的 Mach-O 零导入解析只从根 `resolve` 导出 |
-| `win`         | `sys-win`（Windows）                                     | Windows 系统封装；PEB + PE 零导入解析只从根 `resolve` 导出                                              |
-| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | 根路径跨平台统一入口；无需传入库名，内置无锁读 LRU 缓存（默认 48 槽位，始终缓存非零解析结果）；默认启用自动系统库加载；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
-| `resolve_now` | 同上                                                     | 仅查已加载模块的严格版本；永不 `dlopen` / `LoadLibraryW`；缓存与版本策略同 `resolve`                                                      |
+| `os`          | `sys-unix`（Unix）或 `sys-win`（Windows）                | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`）；保留原始 OS 错误码与平台 ABI |
+| `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | `resolve::resolve`：跨平台统一入口；无需传入库名，内置无锁读 LRU 缓存（默认 48 槽位，始终缓存非零解析结果）；默认启用自动系统库加载；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
+| `resolve_now` | 同上                                                     | `resolve::resolve_now`：仅查已加载模块的严格版本；永不 `dlopen` / `LoadLibraryW`；缓存与版本策略同 `resolve`                                                      |
+| `io`          | `io`（Unix / Windows 受支持目标）                        | `Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`、`stdin` / `stdout` / `stderr` 句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`；Unix 走 fd，Windows 走 `GetStdHandle` / `ReadFile` / `WriteFile` |
+| `fs`          | `fs`（Unix / Windows 受支持目标）                        | `File` / `OpenOptions`（实现 `Read` / `Write` / `Seek`，`Drop` 自动关闭，`try_clone`）、`Metadata` / `FileType` / `Permissions`、`ReadDir` / `DirEntry`（无分配，条目借用迭代器缓冲区）、`metadata` / `symlink_metadata` / `exists`、`read_into` / `write` / `copy`、`create_dir` / `create_dir_all` / `remove_dir` / `remove_dir_all` / `remove_file` / `rename` / `set_permissions` / `hard_link`，以及平台符号链接创建（`fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`）；Unix 走 `statx` / `getdents64` / `*at` 系统调用，Windows 走零导入解析的 Win32 文件 API。启用 `"alloc"` 后另有 `PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path` |
 
 ## 特性标志 (Feature Flags)
 
@@ -90,6 +141,9 @@ fn main() {}
 | `sys-unix`                 |    ❌    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析                                         |
 | `sys-win`                  |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                                                                 |
 | `sys-auto-open`            |    ✅    | `resolve` 未命中时自动 `dlopen` / `LoadLibraryW` **系统目录**中的未加载库；关闭后直接转发 `resolve_now` |
+| `io`                       |    ❌    | 启用稳定、std 风格的 `io` 层（自动包含 `sys-unix` 与 `sys-win`）                                    |
+| `fs`                       |    ❌    | 启用稳定、std 风格的 `fs` 层（自动包含 `io`，零分配，平台原生借用路径）                              |
+| `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`）；启用后最终产物必须提供全局分配器 |
 | `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
 | `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
 | `sys-cache-96`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `96`（多特性共存时取最大值）                                     |
@@ -106,6 +160,8 @@ fn main() {}
   - Linux / Android：`x86_64`、`x86`、`aarch64`、`riscv64`、`loongarch64`
   - macOS：`x86_64`、`aarch64`
   - Windows：`x86_64`、`x86`、`aarch64`（NT SSN 随系统版本变化，不提供静态常量表）
+- **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
+- **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
 
 ## 零导入自举的实现与约束
 
@@ -140,6 +196,10 @@ fn main() {}
 ## 安全性边界
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
+- `os` 层会改变进程地址空间、进程状态或读取裸指针的函数均为 `unsafe fn`：`mmap` / `munmap` / `mprotect`（映射与保护属性）、`fork` / `fork_via_clone`（多线程进程中的子进程约束）、`wait4` / `execve`（裸指针参数）、`ptrace`（读写目标进程）；其余封装（`read` / `write` / `open` / `close` / `lseek` / 套接字调用等）在参数类型上保证内核只会访问传入切片范围内的内存，可安全调用；
+- `io` 层的 `print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数（`str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]` 及其引用），会写完整个参数，但写入失败时**静默忽略错误**（与 std 的 `print!` 会 panic 不同）；需要感知失败时请使用 `stdout()` / `stderr()` 配合 `Write::write_all`。`CStr` / `CString` / `Cow<str>` 不实现 `AsRef<[u8]>`，请改传 `.to_bytes()` / `.as_bytes()`；Windows 控制台句柄上字节按控制台代码页解释（未走 `WriteConsoleW`）；
+- `fs` 层的路径是平台原生的**借用**类型（Unix `CStr`、Windows `WideStr`），不会做 UTF-8 / 宽字符转换或 `..` 规范化；`File::from_raw_fd` / `from_raw_handle` 会接管描述符 / 句柄所有权，调用方不得再关闭它们；`ReadDir::next` 返回的 `DirEntry` 借用迭代器缓冲区，下次迭代后失效；Windows 上 `set_permissions` 只映射只读属性，符号链接检测基于重解析点（可能包含 junction）；
+- `lib-unknown-errors` 与 `lib-unknown-lock` 是**始终依赖**（不再随 `sys-unix` 变为可选依赖）；核心 crate（含 `io` 与 `fs` 的核心 API）零分配，不依赖任何分配器；启用 `"alloc"` 后最终产物必须提供 `#[global_allocator]`；
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；回退到的非默认版本可能对应旧 ABI/旧语义，调用前需自行确认；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。

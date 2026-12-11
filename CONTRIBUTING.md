@@ -14,7 +14,7 @@
    - 新增或变更公开 feature 时，需同时核对子 crate、`lib-unknown` 门面、根 `README.md` 与对应子 crate `README.md`。
 3. **编译期多态与可复现约束**：
    - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个函数添加上#[poly]，并且在crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
-   - 所有受影响 crate 必须提供 `reproducible` feature 并正确转发到底层依赖。对可选依赖使用 `dep?/reproducible`，避免仅启用修饰性 feature 时引入该依赖；对始终启用的依赖使用 `dep/reproducible`。组合测试必须确认依赖启用时转发仍然生效。
+   - 所有受影响 crate 必须提供 `reproducible` feature 并正确转发到底层依赖。对可选依赖使用 `dep?/reproducible`，避免仅启用修饰性 feature 时引入该依赖；组合测试必须确认依赖启用时转发仍然生效。
 4. **开发依赖与发布顺序**：
    - 测试、示例或基准测试需要使用工作区内的随机数或编译测试工具时，在该 crate 的 `[dev-dependencies]` 中使用相对路径，按需选择特性；不要使用 `workspace = true` 继承带版本号的依赖，也不要为仅本地使用的开发依赖填写 `version`。
      ```toml

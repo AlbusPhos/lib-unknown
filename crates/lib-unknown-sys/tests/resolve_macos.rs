@@ -322,7 +322,7 @@ fn pthread_threadid_np_matches_raw_thread_selfid() {
         assert_eq!(rc, 0, "pthread_threadid_np failed: {rc}");
     }
     // 与独立的裸系统调用实现（`THREAD_SELFID`）对拍。
-    assert_eq!(tid, lib_unknown_sys::unix::syscall::sys_gettid() as u64);
+    assert_eq!(tid, lib_unknown_sys::os::unix::process::gettid() as u64);
 }
 
 #[test]

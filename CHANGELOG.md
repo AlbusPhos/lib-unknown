@@ -11,6 +11,38 @@
 
 ---
 
+## [Unreleased]
+
+### Added
+- `lib-unknown-sys` 新增 `os` 层：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`）。标量类型收敛为 `RawFd` / `Pid` / `Off` / `Mode`（`os::unix::abi`），Win32 与动态加载器函数指针类型集中到 `os::win::abi` / `os::unix::abi`，Linux / macOS 的常用 `errno` 数值分别由 `os::linux::errno` / `os::macos::errno` 提供。
+- `lib-unknown-sys` 新增稳定、std 风格的 `io` 层（`"io"` feature，自动包含 `sys-unix` 与 `sys-win`）：`Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`（保留原始 OS 错误码、零分配）、`stdin` / `stdout` / `stderr` 无缓冲句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`（覆盖 `str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]`、`Cow<[u8]>`、`Box<[u8]>` 及其引用；`CStr` / `CString` / `Cow<str>` 不实现 `AsRef<[u8]>`，需传 `.to_bytes()` / `.as_bytes()`）。Unix 句柄走 fd 0/1/2；Windows 句柄经 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`，不使用 IAT 导入表。
+- `lib-unknown-sys` 新增 `os::win::handle`（`Handle` / `RawHandle`、标准句柄、读写/刷新/关闭封装）与 `os::win::error`（Win32 / WinSock 常用错误码）；`os::SysResult` 统一为平台无关的 `lib_unknown_errors::Result` 别名（Unix errno / Windows Win32 错误码）。
+- `lib-unknown-sys` 新增稳定、std 风格的 `fs` 层（`"fs"` feature，自动包含 `"io"`，零分配）：
+  - 路径为平台原生借用类型：Unix 直接使用 `core::ffi::CStr`，Windows 使用 NUL 结尾 UTF-16 `os::win::path::WideStr`；所有接口接受 `P: AsRef<fs::Path>`。
+  - `File` / `OpenOptions`：`read` / `write` / `append` / `truncate` / `create` / `create_new`，实现 `Read` / `Write` / `Seek`，`Drop` 自动关闭；提供 `metadata` / `sync_all` / `set_len` / `set_permissions` 与平台 raw fd / handle 转换。
+  - `Metadata` / `FileType` / `Permissions`：公共访问器 + Unix 扩展 trait（`PermissionsExt` / `OpenOptionsExt` / `FileTypeExt` / `MetadataExt`）。
+  - 目录与文件操作：`read_dir` / `DirEntry`（条目借用迭代器缓冲区，不实现 `Iterator`）、`metadata` / `symlink_metadata` / `exists`、`read_into` / `write`、`create_dir` / `remove_dir` / `remove_file` / `rename` / `set_permissions`。
+  - Unix 基于 `statx`（Linux）、`stat64` / `fstatat64`（macOS）、`getdents64` / `getdirentries64` 与 `mkdirat` / `unlinkat` / `renameat` / `fchmodat` / `fsync` / `ftruncate` / `fchmod`；Windows 通过 `resolve` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `SetFilePointerEx` / `FindFirstFileW` / `CreateDirectoryW` / `MoveFileExW` / `SetFileAttributesW` 等，不使用 IAT。
+  - 新增 `tests/fs_test.rs`：进程内用例（打开选项矩阵、读写 / 定位、元数据与权限、目录迭代、重命名 / 删除、`set_len`、raw 句柄往返、Unix 符号链接）与基于 `lib-unknown-compiletest` 的动态编译用例；Windows 交叉编译后在 Wine 下运行进程内用例。
+- `lib-unknown-sys` 的 `fs` 层完成第二批（`"alloc"` feature 重新引入，仅用于拥有型与便利接口）：
+  - 新增 `fs::PathBuf`（Unix `CString` / Windows `Vec<u16>`）、`PathBuf::join` / `push` / `as_path`、`TryFrom<&str>` / `TryFrom<&[u8]>` / `TryFrom<&[u16]>`，以及 `DirEntry::path`。
+  - 新增 `fs::read`（`Vec<u8>`）与 `fs::read_to_string`、`fs::read_link`、`fs::canonicalize`（Unix `realpath` + `__errno_location` / `__error`；Windows `GetFinalPathNameByHandleW` + 去除 `\\?\` 前缀）。
+  - 新增零分配操作：`fs::create_dir_all` / `remove_dir_all`（不跟随符号链接）、`fs::copy`（复制内容与权限）、`fs::hard_link`、`File::try_clone`（`dup` / `DuplicateHandle`），以及平台符号链接创建 `fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`。
+  - Windows 新增 `DeviceIoControl`（`FSCTL_GET_REPARSE_POINT`）重解析点解析、`CreateHardLinkW`、`CreateSymbolicLinkW`、`GetFinalPathNameByHandleW`、`DuplicateHandle` 的零导入封装。
+  - `tests/fs_test.rs` 扩充到 16 个进程内用例，并在 Wine 下通过 14 个 Windows 用例（含 `PathBuf`、`read` / `read_to_string`、目录递归、复制、硬链接、`try_clone`、`canonicalize` 与符号链接往返）。
+- `lib-unknown-sys` 新增 `resolve` 模块：`resolve::resolve` / `resolve::resolve_now` 为规范入口，平台实现收敛为内部 `resolve/unix`、`resolve/win`，缓存与字节原语移入 `resolve/`。
+- `lib-unknown-sys` 新增 `tests/io_test.rs`：进程内用例之外，另用 `lib-unknown-compiletest` 在只启用 `"io"` 的临时工程中编译并运行小程序，端到端校验 `print` / `eprint` / `stdout().write_all` 的标准输出、标准错误与退出码。
+
+### Changed
+- **[BREAKING]** `lib-unknown-sys` 的 `lib-unknown-errors` 与 `lib-unknown-lock` 提升为始终依赖：不再随 `sys-unix` 变为可选依赖，`sys-unix = []`，`reproducible` 对 `lib-unknown-lock` 使用 `lib-unknown-lock/reproducible`。
+- **[BREAKING]** `lib-unknown-sys` 移除全部兼容导出：`lib_unknown_sys::unix`（含 `unix::syscall::sys_*`）、`lib_unknown_sys::win`、crate 根 `resolve` / `resolve_now` 不再存在。迁移路径：`unix::syscall::sys_read` → `os::unix::fd::read`（其余 `sys_*` 同步去掉前缀并按 `fd` / `fs` / `mm` / `net` / `process` 归类），根 `resolve` → `resolve::resolve`。
+- **[BREAKING]** `os` 层改为强类型：`fd` 参数由 `usize` 改为 `RawFd`（`c_int`），`open` / `openat` / `mmap` 增加 `Mode` / `Off` 类型，`getpid` / `gettid` / `fork` / `wait4` 返回 `Pid`，`read` / `write` 返回字节数，`close` / `bind` / `listen` / `connect` / `munmap` / `mprotect` 返回 `()`，`mmap` 返回映射起始指针；`SysResult` 的默认泛型由 `usize` 改为 `()`。
+- **[BREAKING]** `os` 层中会改变进程地址空间、进程状态或读取裸指针的函数改为 `unsafe fn`：`mmap`、`munmap`、`mprotect`、`fork`、`os::linux::process::fork_via_clone`、`wait4`、`execve`、`ptrace`。
+- `lib-unknown-sys` 的 `syscall` 架构实现移入私有 `syscall/arch/`，公开接口与常量表不变；`syscall` 不再导出 Mach trap，改为经 `os::macos::mach`（crate 内部）提供。
+- 修正 `resolve` 文档中遗留的“32 槽位 LRU 缓存”描述，与实际默认 48 槽位（`sys-cache-{48,64,96,128}`）保持一致。
+
+---
+
 ## [0.7.2] - 2026-12-09
 
 ### Added

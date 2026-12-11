@@ -358,7 +358,7 @@ mod auto_open {
 
 mod boundary {
     use super::*;
-    use lib_unknown_sys::resolve;
+    use lib_unknown_sys::resolve::resolve;
 
     /// 验证 `resolve` 接受任意 `AsRef<CStr>`。
     struct Wrapper(&'static CStr);

@@ -62,3 +62,17 @@ pub mod mach {
     pub const MSG_TRAP: usize = 31;
     pub const MSG2_TRAP: usize = 47;
 }
+pub const FTRUNCATE: usize = 201;
+pub const FDATASYNC: usize = 187;
+pub const FCHMOD: usize = 124;
+pub const FCHMODAT: usize = 467;
+pub const STAT64: usize = 338;
+pub const FSTAT64: usize = 339;
+pub const LSTAT64: usize = 340;
+pub const GETDIRENTRIES64: usize = 344;
+pub const MKDIRAT: usize = 475;
+pub const UNLINKAT: usize = 472;
+pub const FSTATAT64: usize = 470;
+pub const DUP: usize = 41;
+pub const LINKAT: usize = 471;
+pub const SYMLINKAT: usize = 474;

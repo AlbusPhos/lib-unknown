@@ -7,7 +7,7 @@
 #![allow(dead_code, unused_imports)]
 
 use core::ffi::{CStr, c_char, c_int, c_void};
-use lib_unknown_sys::resolve_now;
+use lib_unknown_sys::resolve::resolve_now;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 临时路径自增序号，避免同一进程内多个用例互相覆盖。
@@ -29,7 +29,7 @@ pub(crate) fn sym<T: Sized + Copy>(name: &CStr) -> T {
 #[cfg(feature = "sys-auto-open")]
 pub(crate) fn addr_auto(name: &CStr) -> Option<usize> {
     // SAFETY: 只取地址位模式，不解引用也不调用。
-    unsafe { lib_unknown_sys::resolve::<*mut c_void>(name) }.map(|p| p as usize)
+    unsafe { lib_unknown_sys::resolve::resolve::<*mut c_void>(name) }.map(|p| p as usize)
 }
 
 /// 进程内是否存在可用的动态加载器 / 已加载镜像（即 `resolve` 是否能工作）。
@@ -79,7 +79,7 @@ pub(crate) fn basename(path: &str) -> &str {
 pub(crate) mod posix {
     use super::{addr, sym};
     use core::ffi::{CStr, c_char, c_int, c_void};
-    use lib_unknown_sys::resolve_now as resolve;
+    use lib_unknown_sys::resolve::resolve_now as resolve;
     use lib_unknown_sys::syscall::flags::AF_INET;
 
     // ---- errno 常量：Linux/Android 与 macOS 取值不同 ----

@@ -218,7 +218,7 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---:|:---|:---|
 | `default` | ✅ | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding` | 默认启用的标准特性集合 |
 | `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，同步原语切换为 `std::sync` 阻塞实现 |
-| `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
+| `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
 | `reproducible` | ❌ | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible` | 固定编译期随机决策，不单独激活可选组件 |
 | `compiletest` | ❌ | `dep:lib-unknown-compiletest`, `std` | 动态编译运行代码片段（仅开发期） |
 
@@ -239,6 +239,8 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-win` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win` | Windows DLL 动态符号解析（仅 Windows 目标编译） |
 | `sys-unix` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix` | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装 |
 | `sys-auto-open` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-auto-open` | `resolve` 未命中时自动加载系统目录未加载库；关闭后直接转发 `resolve_now` |
+| `sys-io` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/io` | 稳定、std 风格的高层 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`；Unix fd + Windows Win32 句柄） |
+| `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer` | UTF-8 安全字符串容器 |

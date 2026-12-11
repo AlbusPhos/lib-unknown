@@ -68,3 +68,9 @@ pub mod ptrace_req {
     pub const PT_DENY_ATTACH: usize = 31;
     pub const PT_FIRSTMACH: usize = 32;
 }
+pub const O_EXCL: usize = 0x800;
+pub const O_NOFOLLOW: usize = 0x100;
+pub const O_DIRECTORY: usize = 0x100000;
+
+pub const AT_SYMLINK_NOFOLLOW: usize = 0x0020;
+pub const AT_REMOVEDIR: usize = 0x0080;

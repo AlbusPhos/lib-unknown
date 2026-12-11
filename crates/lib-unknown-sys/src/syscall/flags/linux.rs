@@ -81,3 +81,9 @@ pub mod ptrace_req {
     pub const PTRACE_O_TRACEEXEC: usize = 1 << 4;
     pub const PTRACE_O_TRACEEXIT: usize = 1 << 6;
 }
+pub const O_EXCL: usize = 0o200;
+pub const O_NOFOLLOW: usize = 0o400000;
+
+pub const AT_SYMLINK_NOFOLLOW: usize = 0x100;
+pub const AT_REMOVEDIR: usize = 0x200;
+pub const AT_EMPTY_PATH: usize = 0x1000;

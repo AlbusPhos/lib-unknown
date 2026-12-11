@@ -18,7 +18,7 @@
 mod resolve_common;
 
 use core::ffi::{CStr, c_void};
-use lib_unknown_sys::resolve;
+use lib_unknown_sys::resolve::resolve;
 #[cfg(feature = "sys-auto-open")]
 use resolve_common::addr_auto;
 use resolve_common::{addr, basename, dynamic_loader_available, sym};
@@ -2214,7 +2214,7 @@ mod process {
         let pid = unsafe { getpid() };
         assert_eq!(pid as u32, std::process::id());
         // 与独立的裸系统调用实现对拍。
-        assert_eq!(pid as usize, lib_unknown_sys::unix::syscall::sys_getpid());
+        assert_eq!(pid, lib_unknown_sys::os::unix::process::getpid());
     }
 
     #[test]

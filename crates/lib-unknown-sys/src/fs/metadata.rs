@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! 元数据、文件类型与权限。
+
+#[cfg(unix)]
+use crate::os::unix::meta as raw_meta;
+#[cfg(windows)]
+use crate::os::win::file as raw_file;
+#[cfg(unix)]
+use crate::syscall::flags::mode;
+
+/// 文件类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileType {
+    #[cfg(unix)]
+    pub(crate) mode: u32,
+    #[cfg(windows)]
+    pub(crate) attributes: u32,
+}
+
+impl FileType {
+    /// 是否为普通文件。
+    #[must_use]
+    pub fn is_file(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.mode & mode::S_IFMT == mode::S_IFREG
+        }
+        #[cfg(windows)]
+        {
+            self.attributes & raw_file::FILE_ATTRIBUTE_DIRECTORY == 0
+                && self.attributes & raw_file::FILE_ATTRIBUTE_REPARSE_POINT == 0
+        }
+    }
+
+    /// 是否为目录。
+    #[must_use]
+    pub fn is_dir(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.mode & mode::S_IFMT == mode::S_IFDIR
+        }
+        #[cfg(windows)]
+        {
+            self.attributes & raw_file::FILE_ATTRIBUTE_DIRECTORY != 0
+        }
+    }
+
+    /// 是否为符号链接（Windows 上为含重解析点的条目，可能包含 junction）。
+    #[must_use]
+    pub fn is_symlink(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.mode & mode::S_IFMT == mode::S_IFLNK
+        }
+        #[cfg(windows)]
+        {
+            self.attributes & raw_file::FILE_ATTRIBUTE_REPARSE_POINT != 0
+        }
+    }
+}
+
+/// 文件元数据。
+#[cfg(unix)]
+pub struct Metadata(pub(crate) raw_meta::Metadata);
+/// 文件元数据。
+#[cfg(windows)]
+pub struct Metadata(pub(crate) raw_file::Metadata);
+
+impl Metadata {
+    /// 文件类型。
+    #[must_use]
+    pub fn file_type(&self) -> FileType {
+        #[cfg(unix)]
+        {
+            FileType { mode: self.0.mode }
+        }
+        #[cfg(windows)]
+        {
+            FileType {
+                attributes: self.0.attributes,
+            }
+        }
+    }
+
+    /// 是否为普通文件。
+    #[must_use]
+    pub fn is_file(&self) -> bool {
+        self.file_type().is_file()
+    }
+
+    /// 是否为目录。
+    #[must_use]
+    pub fn is_dir(&self) -> bool {
+        self.file_type().is_dir()
+    }
+
+    /// 是否为符号链接（不跟随链接本身的元数据）。
+    #[must_use]
+    pub fn is_symlink(&self) -> bool {
+        self.file_type().is_symlink()
+    }
+
+    /// 文件大小（字节）。
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.0.size
+    }
+
+    /// 是否为空文件。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.size == 0
+    }
+
+    /// 文件权限。
+    #[must_use]
+    pub fn permissions(&self) -> Permissions {
+        #[cfg(unix)]
+        {
+            Permissions { mode: self.0.mode }
+        }
+        #[cfg(windows)]
+        {
+            Permissions {
+                readonly: self.0.attributes & raw_file::FILE_ATTRIBUTE_READONLY != 0,
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for Metadata {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Metadata")
+            .field("file_type", &self.file_type())
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+/// 文件权限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    #[cfg(unix)]
+    pub(crate) mode: u32,
+    #[cfg(windows)]
+    pub(crate) readonly: bool,
+}
+
+impl Permissions {
+    /// 是否只读。
+    #[must_use]
+    pub fn readonly(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.mode & 0o222 == 0
+        }
+        #[cfg(windows)]
+        {
+            self.readonly
+        }
+    }
+
+    /// 设置只读标志。
+    ///
+    /// Unix 上只会清除 / 恢复属主的写位（与 `std::fs::Permissions` 一致）；Windows
+    /// 上对应 `FILE_ATTRIBUTE_READONLY`。
+    pub fn set_readonly(&mut self, readonly: bool) {
+        #[cfg(unix)]
+        {
+            if readonly {
+                self.mode &= !0o222;
+            } else {
+                self.mode |= 0o200;
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.readonly = readonly;
+        }
+    }
+}

@@ -127,6 +127,7 @@ dependencies = [
 name = "lib-unknown-sys"
 version = "0.7.2"
 dependencies = [
+ "lib-unknown-compiletest",
  "lib-unknown-errors",
  "lib-unknown-lock",
  "lib-unknown-polymorphism",

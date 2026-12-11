@@ -15,17 +15,30 @@ categories = ["no-std", "os"]
 
 [dependencies]
 lib-unknown-polymorphism = { workspace = true }
+# 始终依赖：`os` 层的统一错误与 `resolve` 的非阻塞一次性缓存在各平台都会用到，
+# 不再随 `sys-unix` 变为可选依赖。
+lib-unknown-errors = { workspace = true }
+lib-unknown-lock = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
-lib-unknown-errors = { workspace = true, optional = true }
-lib-unknown-lock = { workspace = true, optional = true }
+[dev-dependencies]
+lib-unknown-compiletest = { path = "../lib-unknown-compiletest" }
 
 [features]
-default = ["sys", "sys-auto-open"]
-reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock?/reproducible"]
+default = ["sys", "sys-auto-open", "io", "fs"]
+reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock/reproducible"]
 
 sys-win = []
-sys-unix = ["dep:lib-unknown-errors", "dep:lib-unknown-lock"]
+sys-unix = []
+# 稳定、std 风格的高层 `io` 模块：`Read` / `Write` / `Seek`、`Error` / `ErrorKind`
+# 以及 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API）。
+io = ["sys-unix", "sys-win"]
+# 稳定、std 风格的高层 `fs` 模块：`File` / `OpenOptions`、元数据、目录迭代与
+# 常用文件系统操作（零分配，路径为平台原生借用类型）。
+fs = ["io"]
+# 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口
+# （`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、
+# `DirEntry::path`）。启用后最终产物必须提供全局分配器。
+alloc = []
 # 在 resolve 未命中已加载模块时，枚举并 dlopen / LoadLibraryW 系统目录中未加载的动态库。
 sys-auto-open = []
 # 控制 resolve 内置 LRU 缓存槽位数量（默认 48；同时启用多个时取最大值）。

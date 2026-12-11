@@ -32,12 +32,12 @@
     target_arch = "x86_64"
 ))]
 #[allow(missing_docs)]
-#[path = "linux_x86_64.rs"]
+#[path = "arch/linux_x86_64.rs"]
 mod imp;
 
 #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86"))]
 #[allow(missing_docs)]
-#[path = "linux_x86.rs"]
+#[path = "arch/linux_x86.rs"]
 mod imp;
 
 #[cfg(any(
@@ -52,39 +52,39 @@ mod imp;
     all(target_os = "windows", target_arch = "aarch64")
 ))]
 #[allow(missing_docs)]
-#[path = "arch_reg.rs"]
+#[path = "arch/arch_reg.rs"]
 mod imp;
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 #[allow(missing_docs)]
-#[path = "macos_x86_64.rs"]
+#[path = "arch/macos_x86_64.rs"]
 mod imp;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[allow(missing_docs)]
-#[path = "macos_aarch64.rs"]
+#[path = "arch/macos_aarch64.rs"]
 mod imp;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(missing_docs)]
-#[path = "win_x86_64.rs"]
+#[path = "arch/win_x86_64.rs"]
 mod imp;
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 #[allow(missing_docs)]
-#[path = "win_x86.rs"]
+#[path = "arch/win_x86.rs"]
 mod imp;
 
 // 不支持的目标不会编译本模块（见 crate 根的 `#[cfg]`），因此不需要占位 `imp`。
 
 /// macOS 专用 Mach trap 原语（crate 内部使用，不对外公开）。
+///
+/// 经 `crate::os::macos::mach` 暴露给 dyld 镜像枚举逻辑。
 #[cfg(all(
     target_os = "macos",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub(crate) mod mach {
-    pub(crate) use super::imp::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
-}
+pub(crate) use imp::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 
 // =========================================================================
 // 纯数值常量表：不依赖 `lib-unknown-errors`

@@ -58,6 +58,7 @@ alloc = [
     "lib-unknown-rand?/alloc",
     "lib-unknown-types?/alloc",
     "lib-unknown-encoding?/alloc",
+    "lib-unknown-sys?/alloc",
 ]
 
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
@@ -115,6 +116,10 @@ sys = [
 ]
 sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]
 sys-auto-open = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-auto-open"]
+# 稳定、std 风格的 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`）。
+sys-io = ["dep:lib-unknown-sys", "lib-unknown-sys/io"]
+# 稳定、std 风格的 `fs` 层（File / OpenOptions、元数据、目录迭代与常用文件操作）。
+sys-fs = ["dep:lib-unknown-sys", "lib-unknown-sys/fs"]
 sys-cache-48 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-48"]
 sys-cache-64 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-64"]
 sys-cache-96 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-96"]
