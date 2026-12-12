@@ -27,7 +27,7 @@ cargo add lib-unknown
 
 ```toml
 [dependencies]
-lib-unknown = "0.7"
+lib-unknown = "0.8"
 ```
 
 ### 核心用法：擦除式容器与编译期数据混淆

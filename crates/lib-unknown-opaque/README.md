@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-opaque = "0.7"
+lib-unknown-opaque = "0.8"
 ```
 
 基本用法：

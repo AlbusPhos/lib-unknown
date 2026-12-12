@@ -13,6 +13,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Added
 - `lib-unknown-sys` 新增 `os` 层：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`）。标量类型收敛为 `RawFd` / `Pid` / `Off` / `Mode`（`os::unix::abi`），Win32 与动态加载器函数指针类型集中到 `os::win::abi` / `os::unix::abi`，Linux / macOS 的常用 `errno` 数值分别由 `os::linux::errno` / `os::macos::errno` 提供。
 - `lib-unknown-sys` 新增稳定、std 风格的 `io` 层（`"io"` feature，自动包含 `sys-unix` 与 `sys-win`）：`Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`（保留原始 OS 错误码、零分配）、`stdin` / `stdout` / `stderr` 无缓冲句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`（覆盖 `str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]`、`Cow<[u8]>`、`Box<[u8]>` 及其引用；`CStr` / `CString` / `Cow<str>` 不实现 `AsRef<[u8]>`，需传 `.to_bytes()` / `.as_bytes()`）。Unix 句柄走 fd 0/1/2；Windows 句柄经 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`，不使用 IAT 导入表。
@@ -518,7 +520,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.7.2
 [0.7.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.3...v0.7.0

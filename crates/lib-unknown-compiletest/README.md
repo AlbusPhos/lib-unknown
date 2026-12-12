@@ -19,7 +19,7 @@
 
 ```toml
 [dev-dependencies]
-lib-unknown-compiletest = "0.7"
+lib-unknown-compiletest = "0.8"
 ```
 
 基本用法（标记为 `no_run` 以避免在 `cargo test --doc` 中递归拉起 `cargo` 子进程）：
