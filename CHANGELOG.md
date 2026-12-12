@@ -39,6 +39,7 @@
 - `lib-unknown-sys` 新增 `tests/io_test.rs`：进程内用例之外，另用 `lib-unknown-compiletest` 在只启用 `"io"` 的临时工程中编译并运行小程序，端到端校验 `print` / `eprint` / `stdout().write_all` 的标准输出、标准错误与退出码。
 
 ### Fixed
+- `lib-unknown-sys` 的 `env` 模块修复命令行解析边界：Linux / Android 读取 `/proc/self/cmdline` 时不再丢弃显式空参数（只剥离末尾单个 NUL）；Windows 命令行解析对 `argv[0]` 应用 C 运行时的特殊规则（引号只做开关、反斜杠不转义），并补充官方示例、空参数与奇数/偶数反斜杠的单元测试；Windows `env::var("")` 与 Unix 一致直接返回 `Ok(None)`。
 - `lib-unknown-sys` 的 `time` 模块修复边界行为：`Instant + Duration` / `Instant - Duration` 在时长超出 `u64` 纳秒或运算溢出时现在会 panic，不再把超范围 `Duration` 静默截断为 `u64::MAX`；`SystemTime` 加减改为基于新增的 `checked_add` / `checked_sub`，溢出时 panic 而非静默饱和；新增 `Instant::checked_add` / `checked_sub` 与 `SystemTime::checked_add` / `checked_sub`；移除 `std::time` 并不存在的 `Sub<SystemTime> for SystemTime`（保留 `duration_since` / `checked_duration_since`）。
 
 ### Changed

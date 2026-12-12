@@ -61,11 +61,15 @@ fn invalid_data() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData)
 }
 
-/// Windows 命令行解析（与 `CommandLineToArgvW` 的常规规则一致）。
+/// Windows 命令行解析（与 `CommandLineToArgvW` / C 运行时的规则一致）。
 ///
-/// 空白分隔参数；`"` 分组；反斜杠按「2n 个 → n 个反斜杠」「2n+1 个 + `"` →
-/// n 个反斜杠 + 字面量 `"`」处理；引号内连续两个 `""` 表示一个字面量 `"`。
-/// 程序名（argv[0]）的极端引号规则未单独处理。
+/// 第一个参数（argv[0]，程序名）按特殊规则解析：引号只做开关、反斜杠不转义；
+/// 其余参数按空白分隔，`"` 分组，反斜杠按「2n 个 → n 个反斜杠」
+/// 「2n+1 个 + `"` → n 个反斜杠 + 字面量 `"`」处理，引号内连续两个 `""`
+/// 表示一个字面量 `"`。
+///
+/// 空输入返回空 `Vec`（公开的 [`args`] 使用 `GetCommandLineW`，该字符串在真实
+/// Windows 进程中不会为空）。
 #[cfg(any(windows, test))]
 fn parse_windows_command_line(command_line: &[u16]) -> io::Result<Vec<String>> {
     const SPACE: u16 = 0x20;
@@ -76,9 +80,32 @@ fn parse_windows_command_line(command_line: &[u16]) -> io::Result<Vec<String>> {
     let mut args = Vec::new();
     let mut index = 0usize;
     let len = command_line.len();
+    if len == 0 {
+        return Ok(args);
+    }
+
+    // argv[0]：引号只切换状态，反斜杠与连续引号都不做转义。
+    let mut current = Vec::new();
+    let mut in_quotes = false;
+    while index < len {
+        let unit = command_line[index];
+        if unit == QUOTE {
+            in_quotes = !in_quotes;
+            index += 1;
+            continue;
+        }
+        if !in_quotes && (unit == SPACE || unit == TAB) {
+            break;
+        }
+        current.push(unit);
+        index += 1;
+    }
+    args.push(String::from_utf16(&current).map_err(|_| invalid_data())?);
     while index < len && (command_line[index] == SPACE || command_line[index] == TAB) {
         index += 1;
     }
+
+    // 其余参数：通用转义规则。
     while index < len {
         let mut current = Vec::new();
         let mut in_quotes = false;
@@ -129,6 +156,30 @@ fn parse_windows_command_line(command_line: &[u16]) -> io::Result<Vec<String>> {
         }
     }
     Ok(args)
+}
+
+/// 把 `/proc/self/cmdline` 的字节内容按 NUL 分隔为参数。
+///
+/// 只剥离最后一个结尾 NUL，保留中间的空参数（例如 `prog\0\0arg2\0`
+/// 对应 `["prog", "", "arg2"]`）。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parse_proc_cmdline(data: &[u8]) -> io::Result<Vec<String>> {
+    let trimmed = data.strip_suffix(&[0]).unwrap_or(data);
+    if trimmed.is_empty() {
+        return Ok(if data.is_empty() {
+            Vec::new()
+        } else {
+            alloc::vec![String::new()]
+        });
+    }
+    trimmed
+        .split(|&byte| byte == 0)
+        .map(|chunk| {
+            core::str::from_utf8(chunk)
+                .map(String::from)
+                .map_err(|_| invalid_data())
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -211,15 +262,7 @@ mod imp {
             }
         }
         let _ = fd::close(fd);
-
-        data.split(|&byte| byte == 0)
-            .filter(|chunk| !chunk.is_empty())
-            .map(|chunk| {
-                core::str::from_utf8(chunk)
-                    .map(String::from)
-                    .map_err(|_| invalid_data())
-            })
-            .collect()
+        super::parse_proc_cmdline(&data)
     }
 }
 
@@ -229,6 +272,9 @@ mod imp {
     use crate::os::win::env as raw_env;
 
     pub(super) fn var(name: &str) -> io::Result<Option<String>> {
+        if name.is_empty() {
+            return Ok(None);
+        }
         if name.contains('\0') {
             return Err(io::Error::new(io::ErrorKind::InvalidInput));
         }
@@ -268,6 +314,8 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    use super::parse_proc_cmdline;
     use super::parse_windows_command_line;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -277,25 +325,70 @@ mod tests {
         parse_windows_command_line(&units).unwrap()
     }
 
+    fn check(text: &str, expected: &[&str]) {
+        assert_eq!(parse(text), expected, "{text:?}");
+    }
+
     #[test]
     fn parses_plain_arguments() {
-        assert_eq!(parse("prog a b"), ["prog", "a", "b"]);
-        assert_eq!(parse("prog    a\tb"), ["prog", "a", "b"]);
+        check("prog a b", &["prog", "a", "b"]);
+        check("prog    a\tb", &["prog", "a", "b"]);
+        check(" test", &["", "test"]);
+        check("test  test2 ", &["test", "test2"]);
     }
 
     #[test]
-    fn parses_quoted_arguments() {
-        assert_eq!(parse(r#"prog "a b" c"#), ["prog", "a b", "c"]);
-        assert_eq!(
-            parse(r#"prog "a ""quoted"" b""#),
-            ["prog", "a \"quoted\" b"]
+    fn parses_quoted_and_empty_arguments() {
+        check(r#"prog "a b" c"#, &["prog", "a b", "c"]);
+        check(r#"prog "a ""quoted"" b""#, &["prog", "a \"quoted\" b"]);
+        check(r#"prog "" """#, &["prog", "", ""]);
+        check(r#"prog a"b"" c d"#, &["prog", "ab\" c d"]);
+    }
+
+    #[test]
+    fn parses_first_argument_with_special_rules() {
+        // argv[0]：引号只做开关，反斜杠不参与转义。
+        check(
+            r#""C:\Program Files\app.exe" arg"#,
+            &[r"C:\Program Files\app.exe", "arg"],
         );
+        check(r#""a\"b" c"#, &[r"a\b c"]);
+        check(r#"E"X"E test"#, &["EXE", "test"]);
+        check(r#""EXE \"for\" check"#, &[r"EXE \for\ check"]);
     }
 
     #[test]
-    fn parses_backslash_escapes() {
-        assert_eq!(parse(r#"prog a\b"#), ["prog", "a\\b"]);
-        assert_eq!(parse(r#"prog "a\\\"b""#), ["prog", "a\\\"b"]);
-        assert_eq!(parse(r#"prog "a\\\\"b"#), ["prog", "a\\\\b"]);
+    fn parses_official_backslash_examples() {
+        check(r#"EXE "abc" d e"#, &["EXE", "abc", "d", "e"]);
+        check(r#"EXE a\\\b d"e f"g h"#, &["EXE", r"a\\\b", "de fg", "h"]);
+        check(r#"EXE a\\\"b c d"#, &["EXE", r#"a\"b"#, "c", "d"]);
+        check(r#"EXE a\\\\"b c" d e"#, &["EXE", r"a\\b c", "d", "e"]);
+        check(r#"EXE "Call Me Ishmael\\""#, &["EXE", r"Call Me Ishmael\"]);
+        check(r#"EXE "CallMe\\\"Ishmael""#, &["EXE", r#"CallMe\"Ishmael"#]);
+        check(r#"EXE "C:\TEST A\\""#, &["EXE", r"C:\TEST A\"]);
+    }
+
+    #[test]
+    fn empty_command_line_is_empty() {
+        assert!(parse_windows_command_line(&[]).unwrap().is_empty());
+        // 纯空白与 C 运行时一致：空程序名 + 无其余参数。
+        assert_eq!(parse_windows_command_line(&[0x20]).unwrap(), [""]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn parses_proc_cmdline_preserving_empty_arguments() {
+        assert_eq!(
+            parse_proc_cmdline(b"prog\0\0arg2\0").unwrap(),
+            ["prog", "", "arg2"]
+        );
+        assert_eq!(parse_proc_cmdline(b"prog\0").unwrap(), ["prog"]);
+        assert_eq!(parse_proc_cmdline(b"prog\0\0").unwrap(), ["prog", ""]);
+        assert_eq!(parse_proc_cmdline(b"\0").unwrap(), [""]);
+        assert!(parse_proc_cmdline(b"").unwrap().is_empty());
+        assert_eq!(
+            parse_proc_cmdline(b"prog\0\xff\0").unwrap_err().kind(),
+            crate::io::ErrorKind::InvalidData
+        );
     }
 }
