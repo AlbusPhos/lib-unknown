@@ -36,7 +36,8 @@ pub struct Instant {
 impl Instant {
     /// 返回当前单调时钟时间点。
     ///
-    /// 底层时钟不可用时返回 0（单调性仍然保持，但起点无意义）。
+    /// 底层时钟不可用时返回 0；若时钟随后恢复，时间点会跳变，因此“单调”
+    /// 仅在底层时钟持续可用的前提下成立。
     #[must_use]
     pub fn now() -> Self {
         #[cfg(unix)]
@@ -167,6 +168,10 @@ pub const UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
 
 impl SystemTime {
     /// 返回当前墙钟时间。
+    ///
+    /// 底层时钟不可用时 Unix 返回 [`UNIX_EPOCH`]；Windows 在
+    /// `GetSystemTimePreciseAsFileTime` 缺失时回退到 `GetSystemTimeAsFileTime`，
+    /// 两者均不可用时同样返回 [`UNIX_EPOCH`]。
     #[must_use]
     pub fn now() -> Self {
         #[cfg(unix)]
@@ -176,7 +181,7 @@ impl SystemTime {
         }
         #[cfg(windows)]
         {
-            Self::from_filetime(crate::os::win::time::realtime_filetime())
+            crate::os::win::time::realtime_filetime().map_or(UNIX_EPOCH, Self::from_filetime)
         }
     }
 

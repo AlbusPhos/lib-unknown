@@ -99,6 +99,9 @@ pub type FlushFileBuffersFn = unsafe extern "system" fn(file: RawHandle) -> i32;
 /// `GetLastError` 的函数指针类型。
 pub type GetLastErrorFn = unsafe extern "system" fn() -> u32;
 
+/// `SetLastError` 的函数指针类型。
+pub type SetLastErrorFn = unsafe extern "system" fn(code: u32);
+
 /// `FILETIME`（100 纳秒为单位的时间戳）。
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -249,6 +252,9 @@ pub type QueryPerformanceFrequencyFn = unsafe extern "system" fn(frequency: *mut
 
 /// `GetSystemTimePreciseAsFileTime` 的函数指针类型。
 pub type GetSystemTimePreciseAsFileTimeFn = unsafe extern "system" fn(time: *mut FileTime);
+
+/// `GetSystemTimeAsFileTime` 的函数指针类型。
+pub type GetSystemTimeAsFileTimeFn = unsafe extern "system" fn(time: *mut FileTime);
 
 /// `Sleep` 的函数指针类型。
 pub type SleepFn = unsafe extern "system" fn(milliseconds: u32);

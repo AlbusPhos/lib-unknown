@@ -2,8 +2,9 @@
 
 //! Unix 环境变量与命令行参数（crate 内部使用）。
 //!
-//! `environ` 与 macOS 的 `_NSGetArgc` / `_NSGetArgv` 均通过 [`crate::resolve`]
-//! 零导入解析，不声明 `unsafe extern "C"` 数据/函数符号。
+//! `environ`（macOS 优先 `_NSGetEnviron`）与 macOS 的 `_NSGetArgc` /
+//! `_NSGetArgv` 均通过 [`crate::resolve`] 零导入解析，不声明
+//! `unsafe extern "C"` 数据/函数符号。
 
 use crate::resolve::resolve_now;
 use core::ffi::{CStr, c_char};
@@ -11,11 +12,32 @@ use core::ffi::{CStr, c_char};
 /// `environ` 数据符号的地址类型（`char ***`）。
 type EnvironAddress = *mut *mut *mut c_char;
 
+/// macOS `_NSGetEnviron` 的函数指针类型（返回指向 `environ` 槽的 `char ***`）。
+#[cfg(target_os = "macos")]
+type NsGetEnvironFn = unsafe extern "C" fn() -> *mut *mut *mut c_char;
+
 /// 读取 `environ` 的当前值（`char **`）。
-fn environ() -> *mut *mut c_char {
+///
+/// 符号无法解析时返回 `None`；符号存在但进程环境为空时返回 `Some(null)`。
+fn environ() -> Option<*mut *mut c_char> {
+    #[cfg(target_os = "macos")]
+    {
+        // `_NSGetEnviron` 是 Apple 文档推荐的入口（与 std 一致）；相较直接读
+        // `environ` 数据符号，它在 dylib / 不同链接方式下更可靠。
+        // SAFETY: 真实签名为 `char ***_NSGetEnviron(void)`，返回指向进程
+        // 环境变量槽的指针；该槽由 libSystem 维护，生命周期为进程级。
+        if let Some(get_environ) = unsafe { resolve_now::<NsGetEnvironFn>(c"_NSGetEnviron") } {
+            // SAFETY: 已确认解析到 `_NSGetEnviron`，其返回指向环境变量槽的指针。
+            let slot = unsafe { get_environ() };
+            if !slot.is_null() {
+                // SAFETY: `slot` 指向有效的 `char **`。
+                return Some(unsafe { *slot });
+            }
+        }
+    }
     // SAFETY: `environ` 是 `char **` 数据符号；解析到的是它的地址（`char ***`），
     // 解引用一次得到当前的 `char **`。该值在进程生命周期内有效。
-    unsafe { resolve_now::<EnvironAddress>(c"environ").map_or(core::ptr::null_mut(), |addr| *addr) }
+    unsafe { resolve_now::<EnvironAddress>(c"environ").map(|addr| *addr) }
 }
 
 /// 环境变量迭代器，产出 `NAME=VALUE` 形式的 C 字符串。
@@ -48,25 +70,30 @@ impl Iterator for Vars {
     }
 }
 
-/// 返回当前进程的环境变量迭代器。
-pub(crate) fn vars() -> Vars {
-    Vars { cursor: environ() }
+/// 返回当前进程的环境变量迭代器；无法解析 `environ` 符号时返回 `None`。
+pub(crate) fn vars() -> Option<Vars> {
+    environ().map(|cursor| Vars { cursor })
 }
 
 /// 按名称查找环境变量，返回值部分（不含 `NAME=`）。
-pub(crate) fn var(name: &str) -> Option<&'static CStr> {
+///
+/// 返回值含义：`None` 表示环境变量符号不可用，`Some(None)` 表示变量不存在，
+/// `Some(Some(value))` 表示找到。
+pub(crate) fn var(name: &str) -> Option<Option<&'static CStr>> {
     let name = name.as_bytes();
     if name.is_empty() {
-        return None;
+        return Some(None);
     }
-    for entry in vars() {
+    for entry in vars()? {
         let bytes = entry.to_bytes();
         if bytes.len() > name.len() && bytes[name.len()] == b'=' && &bytes[..name.len()] == name {
             // SAFETY: 值位于合法 NUL 结尾字符串内部，且 `NAME=` 已经过长度检查。
-            return Some(unsafe { CStr::from_ptr(entry.as_ptr().add(name.len() + 1)) });
+            return Some(Some(unsafe {
+                CStr::from_ptr(entry.as_ptr().add(name.len() + 1))
+            }));
         }
     }
-    None
+    Some(None)
 }
 
 /// macOS：`_NSGetArgc` 返回指向 argc 的指针。
@@ -84,13 +111,26 @@ pub(crate) fn args() -> Option<alloc::vec::Vec<&'static CStr>> {
     let get_argc = unsafe { resolve_now::<NsGetArgcFn>(c"_NSGetArgc") }?;
     // SAFETY: 同上。
     let get_argv = unsafe { resolve_now::<NsGetArgvFn>(c"_NSGetArgv") }?;
-    // SAFETY: 返回指向 argc 的有效指针。
-    let argc = unsafe { *get_argc() };
+    // SAFETY: 返回指向 argc 的有效指针；空指针被视为平台不可用。
+    let argc_ptr = unsafe { get_argc() };
+    if argc_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `argc_ptr` 非空且由 libSystem 维护。
+    let argc = unsafe { *argc_ptr };
     if argc <= 0 {
         return Some(alloc::vec::Vec::new());
     }
-    // SAFETY: 返回指向 argv 数组的有效指针，数组含 `argc` 个条目。
-    let argv = unsafe { *get_argv() };
+    // SAFETY: 返回指向 argv 数组的指针；空指针被视为平台不可用。
+    let argv_ptr = unsafe { get_argv() };
+    if argv_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `argv_ptr` 非空且由 libSystem 维护。
+    let argv = unsafe { *argv_ptr };
+    if argv.is_null() {
+        return None;
+    }
     let mut arguments = alloc::vec::Vec::with_capacity(argc as usize);
     for index in 0..argc as usize {
         // SAFETY: `index < argc`，条目为 NUL 结尾字符串且生命周期为进程级。

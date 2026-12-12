@@ -41,9 +41,10 @@ pub fn current_id() -> ThreadId {
     }
 }
 
-/// 使当前线程休眠至少 `duration`。
+/// 使当前线程休眠 `duration`。
 ///
-/// 被信号打断时会继续等待剩余时间；底层调用失败时静默返回。
+/// Unix 上被信号打断时会继续等待剩余时间；Windows 使用毫秒精度的 `Sleep`，
+/// 不足 1ms 会向上取整，实际时长受系统时钟精度影响。底层调用失败时静默返回。
 pub fn sleep(duration: Duration) {
     #[cfg(unix)]
     {

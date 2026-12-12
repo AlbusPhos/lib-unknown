@@ -13,8 +13,8 @@ use core::time::Duration;
 // 带 `#[cfg]` 的导入单独成组：rustfmt 重排相邻导入时会把属性错移到同组首项。
 #[cfg(feature = "time")]
 use super::abi::{
-    FileTime, GetSystemTimePreciseAsFileTimeFn, QueryPerformanceCounterFn,
-    QueryPerformanceFrequencyFn,
+    FileTime, GetSystemTimeAsFileTimeFn, GetSystemTimePreciseAsFileTimeFn,
+    QueryPerformanceCounterFn, QueryPerformanceFrequencyFn,
 };
 #[cfg(feature = "time")]
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -57,23 +57,41 @@ pub(crate) fn monotonic_nanos() -> u64 {
 }
 
 #[cfg(feature = "time")]
-pub(crate) fn realtime_filetime() -> u64 {
-    let Ok(get_time) =
-        handle::symbol::<GetSystemTimePreciseAsFileTimeFn>(c"GetSystemTimePreciseAsFileTime")
-    else {
-        return 0;
-    };
+pub(crate) fn realtime_filetime() -> Option<u64> {
     let mut time = FileTime { low: 0, high: 0 };
-    // SAFETY: `time` 指向栈上有效可写的 `FILETIME`。
-    unsafe {
-        get_time(&mut time);
+    if let Ok(get_time) =
+        handle::symbol::<GetSystemTimePreciseAsFileTimeFn>(c"GetSystemTimePreciseAsFileTime")
+    {
+        // SAFETY: `time` 指向栈上有效可写的 `FILETIME`。
+        unsafe {
+            get_time(&mut time);
+        }
+    } else {
+        // Windows 7 等旧系统没有 `GetSystemTimePreciseAsFileTime`；
+        // `GetSystemTimeAsFileTime` 自 Windows 2000 起可用，精度较低但语义相同。
+        let Ok(get_time) = handle::symbol::<GetSystemTimeAsFileTimeFn>(c"GetSystemTimeAsFileTime")
+        else {
+            return None;
+        };
+        // SAFETY: 同上。
+        unsafe {
+            get_time(&mut time);
+        }
     }
-    (u64::from(time.high) << 32) | u64::from(time.low)
+    Some((u64::from(time.high) << 32) | u64::from(time.low))
 }
 
 #[cfg(feature = "thread")]
 pub(crate) fn sleep(duration: Duration) {
-    let millis = duration.as_millis().min(u128::from(u32::MAX)) as u32;
+    // `Sleep` 以毫秒为单位：不足 1ms 的部分向上取整，避免
+    // `Duration::from_nanos(1)` 被截断成 `Sleep(0)` 而立即返回。
+    // `u32::MAX` 即 `INFINITE`，与 std 处理超长时长的方式一致。
+    let millis = duration
+        .as_millis()
+        .saturating_add(u128::from(
+            !duration.subsec_nanos().is_multiple_of(1_000_000),
+        ))
+        .min(u128::from(u32::MAX)) as u32;
     let Ok(sleep) = handle::symbol::<SleepFn>(c"Sleep") else {
         return;
     };

@@ -133,13 +133,20 @@ mod imp {
         let mut remaining = duration;
         while !remaining.is_zero() {
             let (mut req, overflow) = Timespec::from_duration(remaining);
-            // SAFETY: `NANOSLEEP` 为合法调用号；`req` 指向栈上有效可写的
-            // `struct timespec`，第二参数为空；调用期间内存有效。
-            let ret =
-                unsafe { syscall2(constants::NANOSLEEP, &mut req as *mut Timespec as usize, 0) };
-            if ret == -4 {
-                // EINTR：内核把剩余时间写回 `req`，继续等待。
-                remaining = req.to_duration().saturating_add(overflow);
+            let mut rem = req;
+            // SAFETY: `NANOSLEEP` 为合法调用号；`req` 与 `rem` 均指向栈上有效
+            // 可写的 `struct timespec`，调用期间内存有效。第二个参数不能为
+            // NULL：只有非空时内核才会在 `EINTR` 时写回剩余时间。
+            let ret = unsafe {
+                syscall2(
+                    constants::NANOSLEEP,
+                    &mut req as *mut Timespec as usize,
+                    &mut rem as *mut Timespec as usize,
+                )
+            };
+            if ret == -(crate::os::linux::errno::EINTR as isize) {
+                // EINTR：内核把剩余时间写回 `rem`（`req` 保持不变），继续等待。
+                remaining = rem.to_duration().saturating_add(overflow);
                 continue;
             }
             if ret < 0 {
@@ -284,7 +291,7 @@ mod imp {
             if ret == 0 {
                 return;
             }
-            if crate::os::unix::errno::current_errno() != 4 {
+            if crate::os::unix::errno::current_errno() != crate::os::macos::errno::EINTR {
                 return;
             }
             duration = Duration::new(rem.sec.max(0) as u64, rem.nsec.max(0) as u32);

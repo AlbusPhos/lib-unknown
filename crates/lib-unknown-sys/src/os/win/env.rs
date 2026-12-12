@@ -15,6 +15,9 @@ use alloc::vec::Vec;
 /// 按名称查找环境变量；`name` 必须是 NUL 结尾 UTF-16。返回不含 NUL 的值。
 pub(crate) fn var(name: &[u16]) -> SysResult<Option<Vec<u16>>> {
     let get_variable = handle::symbol::<GetEnvironmentVariableWFn>(c"GetEnvironmentVariableW")?;
+    // `GetEnvironmentVariableW` 对「变量存在但值为空」返回 0，因此调用前必须
+    // 清零 last error，才能把这种情况与 `ERROR_ENVVAR_NOT_FOUND` 区分开。
+    handle::clear_last_error()?;
     // 第一次调用取所需长度（含结尾 NUL）。
     // SAFETY: `name` 为 NUL 结尾 UTF-16；缓冲区为空、长度为 0。
     let mut needed = unsafe { get_variable(name.as_ptr(), core::ptr::null_mut(), 0) };
@@ -23,15 +26,28 @@ pub(crate) fn var(name: &[u16]) -> SysResult<Option<Vec<u16>>> {
         if code == ERROR_ENVVAR_NOT_FOUND {
             return Ok(None);
         }
+        if code == 0 {
+            // 变量存在且值为空。
+            return Ok(Some(Vec::new()));
+        }
         return Err(handle::call_error(code, "GetEnvironmentVariableW failed"));
     }
     for _ in 0..3 {
         let mut buffer = alloc::vec![0u16; needed as usize];
+        handle::clear_last_error()?;
         // SAFETY: `name` 为 NUL 结尾 UTF-16；`buffer` 有效可写，长度如实传递。
         let written = unsafe { get_variable(name.as_ptr(), buffer.as_mut_ptr(), needed) };
         if written == 0 {
-            // 空值或变量在两次调用之间被删除。
-            return Ok(Some(Vec::new()));
+            let code = handle::last_error()?;
+            if code == ERROR_ENVVAR_NOT_FOUND {
+                // 变量在两次调用之间被删除。
+                return Ok(None);
+            }
+            if code == 0 {
+                // 变量存在且值为空。
+                return Ok(Some(Vec::new()));
+            }
+            return Err(handle::call_error(code, "GetEnvironmentVariableW failed"));
         }
         if written < needed {
             buffer.truncate(written as usize);

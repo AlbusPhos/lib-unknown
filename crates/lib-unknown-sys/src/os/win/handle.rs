@@ -11,6 +11,8 @@
 //! 使用由调用方负责（不要对同一个句柄并发读写，也不要重复关闭）。
 
 use super::SysResult;
+#[cfg(feature = "env")]
+use super::abi::SetLastErrorFn;
 use super::abi::{
     CloseHandleFn, DuplicateHandleFn, FlushFileBuffersFn, GetCurrentProcessFn, GetLastErrorFn,
     GetStdHandleFn, RawHandle, ReadFileFn, WriteFileFn,
@@ -106,6 +108,24 @@ pub fn last_error() -> SysResult<u32> {
     let get_last_error = symbol::<GetLastErrorFn>(c"GetLastError")?;
     // SAFETY: `GetLastError` 无参数、无指针，只读取线程局部错误码。
     Ok(unsafe { get_last_error() })
+}
+
+/// 把当前线程的 Win32 错误码清零。
+///
+/// 用于「返回值 0 也可能表示成功」的 API（如 `GetEnvironmentVariableW`
+/// 对空值返回 0），避免把上一次调用遗留的错误码误判为本次失败。
+///
+/// # Errors
+///
+/// - 解析不到 `SetLastError` 导出时返回 [`ErrType::Other`]。
+#[cfg(feature = "env")]
+pub(super) fn clear_last_error() -> SysResult<()> {
+    let set_last_error = symbol::<SetLastErrorFn>(c"SetLastError")?;
+    // SAFETY: 只有按值传递的错误码，无指针参数，不影响其他线程。
+    unsafe {
+        set_last_error(0);
+    }
+    Ok(())
 }
 
 /// 获取进程的标准句柄（`GetStdHandle`）。

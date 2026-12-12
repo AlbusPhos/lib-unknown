@@ -167,7 +167,7 @@ fn main() {}
   - macOS：`x86_64`、`aarch64`
   - Windows：`x86_64`、`x86`、`aarch64`（NT SSN 随系统版本变化，不提供静态常量表）
 - **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
-- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Unix 时钟与休眠走 `clock_gettime` / `nanosleep` / `sched_yield`（macOS 为 libSystem 经 `resolve`），Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`，环境变量走 `environ` / Win32 环境块与命令行 API。
+- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Unix 时钟与休眠走 `clock_gettime` / `nanosleep` / `sched_yield`（macOS 为 libSystem 经 `resolve`），Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API。
 - **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
 
 ## 零导入自举的实现与约束

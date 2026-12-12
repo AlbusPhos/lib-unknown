@@ -6,9 +6,16 @@
 //! - [`vars`]：全部环境变量；
 //! - [`var`]：按名称查找环境变量。
 //!
-//! Unix 通过 `environ`（macOS 另有 `_NSGetArgv`）读取；Windows 通过
+//! Unix 通过 `environ`（macOS 优先 `_NSGetEnviron`）读取，命令行参数在 macOS
+//! 另有 `_NSGetArgv`；Windows 通过
 //! `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `GetCommandLineW`
 //! 读取，全部经 [`crate::resolve`] 零导入解析。
+//!
+//! # 并发注意
+//!
+//! Unix 的 `setenv` / `unsetenv` 不保证线程安全；在调用 [`vars`] / [`var`] 期间
+//! 由其他线程修改环境变量属于数据竞争。Windows 的 `GetEnvironmentStringsW`
+//! 返回的是快照，不受影响。调用方需自行保证 Unix 侧的并发安全。
 //!
 //! # Feature flags
 //!
@@ -39,18 +46,26 @@ pub fn args() -> io::Result<Vec<String>> {
 
 /// 返回全部环境变量 `(名称, 值)`。
 ///
+/// Windows 环境块中形如 `=C:=C:\...` 的驱动器当前目录项也会以
+/// `("=C:", "C:\...")` 形式返回，与 `std::env::vars` 一致。
+///
 /// # Errors
 ///
-/// - 平台无法读取环境块或内容不是合法 Unicode 时返回 [`io::Error`]。
+/// - 平台无法读取环境块（如无法解析 `environ`）或内容不是合法 Unicode 时
+///   返回 [`io::Error`]。
 pub fn vars() -> io::Result<Vec<(String, String)>> {
     imp::vars()
 }
 
 /// 按名称查找环境变量；不存在时返回 `Ok(None)`。
 ///
+/// 空名称总是返回 `Ok(None)`。
+///
 /// # Errors
 ///
 /// - 名称包含 NUL 时返回 [`io::ErrorKind::InvalidInput`]；
+/// - 平台无法读取环境变量时返回 [`io::Error`]（Unix 上无法解析 `environ`
+///   时为 [`io::ErrorKind::Unsupported`]）；
 /// - 值不是合法 Unicode 时返回 [`io::ErrorKind::InvalidData`]。
 pub fn var(name: &str) -> io::Result<Option<String>> {
     imp::var(name)
@@ -195,19 +210,29 @@ mod imp {
         if name.as_bytes().contains(&0) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput));
         }
-        raw_env::var(name).map(cstr_to_string).transpose()
+        match raw_env::var(name) {
+            Some(Some(value)) => cstr_to_string(value).map(Some),
+            Some(None) => Ok(None),
+            None => Err(io::Error::new(io::ErrorKind::Unsupported)),
+        }
     }
 
     pub(super) fn vars() -> io::Result<Vec<(String, String)>> {
+        let Some(entries) = raw_env::vars() else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported));
+        };
         let mut vars = Vec::new();
-        for entry in raw_env::vars() {
+        for entry in entries {
             let bytes = entry.to_bytes();
-            let Some(separator) = bytes.iter().position(|&byte| byte == b'=') else {
+            // 与 std / glibc 的策略一致：名称不能为空，但允许以 '=' 开头，
+            // 因此从第 2 个字节开始找分隔符；没有后续 '=' 的条目视为畸形并跳过。
+            let Some(separator) = bytes
+                .get(1..)
+                .and_then(|rest| rest.iter().position(|&byte| byte == b'='))
+                .map(|position| position + 1)
+            else {
                 continue;
             };
-            if separator == 0 {
-                continue;
-            }
             let name = core::str::from_utf8(&bytes[..separator]).map_err(|_| invalid_data())?;
             let value =
                 core::str::from_utf8(&bytes[separator + 1..]).map_err(|_| invalid_data())?;
@@ -256,8 +281,13 @@ mod imp {
                 Ok(0) => break,
                 Ok(read) => data.extend_from_slice(&buffer[..read]),
                 Err(err) => {
+                    let err = io::Error::from(err);
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        // 被信号打断：重试读取。
+                        continue;
+                    }
                     let _ = fd::close(fd);
-                    return Err(io::Error::from(err));
+                    return Err(err);
                 }
             }
         }
@@ -290,15 +320,15 @@ mod imp {
         let entries = raw_env::vars().map_err(io::Error::from)?;
         let mut vars = Vec::new();
         for entry in entries {
-            if entry.first() == Some(&(b'=' as u16)) {
-                continue;
-            }
-            let Some(separator) = entry.iter().position(|&unit| unit == b'=' as u16) else {
+            // 与 std / C 运行时一致：允许以 '=' 开头的隐藏驱动器当前目录项，
+            // 名称与值由第二个 '=' 分隔（例如 `=C:=C:\...`）。
+            let Some(separator) = entry
+                .get(1..)
+                .and_then(|rest| rest.iter().position(|&unit| unit == b'=' as u16))
+                .map(|position| position + 1)
+            else {
                 continue;
             };
-            if separator == 0 {
-                continue;
-            }
             let name = String::from_utf16(&entry[..separator]).map_err(|_| invalid_data())?;
             let value = String::from_utf16(&entry[separator + 1..]).map_err(|_| invalid_data())?;
             vars.push((name, value));
@@ -384,6 +414,7 @@ mod tests {
         );
         assert_eq!(parse_proc_cmdline(b"prog\0").unwrap(), ["prog"]);
         assert_eq!(parse_proc_cmdline(b"prog\0\0").unwrap(), ["prog", ""]);
+        assert_eq!(parse_proc_cmdline(b"\0\0").unwrap(), ["", ""]);
         assert_eq!(parse_proc_cmdline(b"\0").unwrap(), [""]);
         assert!(parse_proc_cmdline(b"").unwrap().is_empty());
         assert_eq!(

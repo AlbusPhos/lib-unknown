@@ -3,6 +3,17 @@
 #![cfg(all(feature = "env", any(unix, windows)))]
 
 use lib_unknown_sys::env;
+use std::sync::{Mutex, MutexGuard};
+
+/// `std::env::set_var` / `remove_var` 不是线程安全的；本文件的变量测试必须串行，
+/// 同时避免与 `env::vars()` 的 environ 遍历并发。
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn env_guard() -> MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[test]
 fn args_match_std() {
@@ -14,8 +25,9 @@ fn args_match_std() {
 
 #[test]
 fn var_vars_and_missing_entry() {
+    let _guard = env_guard();
     let key = format!("LIB_UNKNOWN_ENV_TEST_{}", std::process::id());
-    // SAFETY: 该测试变量名带进程号，测试内单线程写入后再读取；不与其他测试共享。
+    // SAFETY: 变量名带进程号且由 `ENV_LOCK` 串行化写入与读取。
     unsafe {
         std::env::set_var(&key, "value-123");
     }
@@ -30,6 +42,52 @@ fn var_vars_and_missing_entry() {
     assert!(
         vars.iter()
             .any(|(name, value)| name == &key && value == "value-123")
+    );
+
+    // SAFETY: 同上，测试完成后移除本测试独有的变量。
+    unsafe {
+        std::env::remove_var(&key);
+    }
+}
+
+#[test]
+fn empty_value_is_supported() {
+    let _guard = env_guard();
+    let key = format!("LIB_UNKNOWN_ENV_EMPTY_{}", std::process::id());
+    // SAFETY: 变量名带进程号且由 `ENV_LOCK` 串行化写入与读取。
+    unsafe {
+        std::env::set_var(&key, "");
+    }
+
+    assert_eq!(env::var(&key).unwrap().as_deref(), Some(""));
+    let vars = env::vars().unwrap();
+    assert!(
+        vars.iter()
+            .any(|(name, value)| name == &key && value.is_empty())
+    );
+    assert_eq!(env::var("").unwrap(), None);
+
+    // SAFETY: 同上，测试完成后移除本测试独有的变量。
+    unsafe {
+        std::env::remove_var(&key);
+    }
+}
+
+#[test]
+fn long_unicode_value_with_equals_roundtrip() {
+    let _guard = env_guard();
+    let key = format!("LIB_UNKNOWN_ENV_LONG_{}", std::process::id());
+    let value = format!("漢字=part2={}", "x".repeat(5000));
+    // SAFETY: 变量名带进程号且由 `ENV_LOCK` 串行化写入与读取。
+    unsafe {
+        std::env::set_var(&key, &value);
+    }
+
+    assert_eq!(env::var(&key).unwrap().as_deref(), Some(value.as_str()));
+    let vars = env::vars().unwrap();
+    assert!(
+        vars.iter()
+            .any(|(name, stored)| name == &key && stored == &value)
     );
 
     // SAFETY: 同上，测试完成后移除本测试独有的变量。

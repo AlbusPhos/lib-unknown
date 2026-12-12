@@ -33,12 +33,17 @@
 - `lib-unknown-sys` 新增 `time` / `thread` / `env` 三个高层模块：
   - `time::{Instant, SystemTime, Duration, UNIX_EPOCH, SystemTimeError}`：单调时钟与墙钟，支持 `duration_since` / `checked_duration_since` / `saturating_duration_since`、`Duration` 加减与错误类型；Linux/Android 走 `clock_gettime`，macOS 走 `mach_absolute_time` / `gettimeofday`（经 `resolve`），Windows 走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`。`fs::Metadata` 同时新增 `accessed` / `created` / `modified`，Unix `MetadataExt` 增加 `atime` / `mtime` / `ctime` 及纳秒分量。
   - `thread::{sleep, yield_now, current_id, ThreadId}`：Linux/Android 走 `nanosleep` / `sched_yield` / `gettid`，macOS 走 libSystem 经 `resolve` 与 `THREAD_SELFID`，Windows 走 `Sleep` / `SwitchToThread` / `GetCurrentThreadId`。
-  - `env::{args, vars, var}`：Unix 通过 `environ`（macOS 另有 `_NSGetArgv`）读取，Linux/Android 的 argv 来自 `/proc/self/cmdline`；Windows 通过 `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `GetCommandLineW` 读取，并内置 `CommandLineToArgvW` 风格的命令行解析（含单元测试）。
+  - `env::{args, vars, var}`：Unix 通过 `environ`（macOS 优先 `_NSGetEnviron`）读取，Linux/Android 的 argv 来自 `/proc/self/cmdline`；Windows 通过 `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `GetCommandLineW` 读取，并内置 `CommandLineToArgvW` 风格的命令行解析（含单元测试）。
   - 新增 `tests/{time,thread,env}_test.rs`；Windows 交叉编译后已在 Wine 下验证（含 `args` 与 `std::env::args` 对拍、fs 时间戳、时钟与线程原语）。
 - `lib-unknown-sys` 新增 `resolve` 模块：`resolve::resolve` / `resolve::resolve_now` 为规范入口，平台实现收敛为内部 `resolve/unix`、`resolve/win`，缓存与字节原语移入 `resolve/`。
 - `lib-unknown-sys` 新增 `tests/io_test.rs`：进程内用例之外，另用 `lib-unknown-compiletest` 在只启用 `"io"` 的临时工程中编译并运行小程序，端到端校验 `print` / `eprint` / `stdout().write_all` 的标准输出、标准错误与退出码。
 
 ### Fixed
+- `lib-unknown-sys` 审计修复 `time` / `thread` / `env` 的边界行为：
+  - `thread::sleep`：Linux / Android 的 `nanosleep` 被信号打断时改为从第二个 `timespec` 读取剩余时间（此前读取的是内核未修改的请求值，会重复睡满原时长）；Windows 将不足 1ms 的时长向上取整，避免 `Duration::from_nanos(1)` 退化为 `Sleep(0)` 立即返回。
+  - `time::SystemTime::now`：Windows 7 等没有 `GetSystemTimePreciseAsFileTime` 的系统回退到 `GetSystemTimeAsFileTime`，不再把当前时间误报为 1601 年。
+  - `env`：macOS 优先使用 `_NSGetEnviron`；Linux / Android 读取 `/proc/self/cmdline` 时处理 `EINTR`；`environ` 符号无法解析时返回 `Unsupported` 而非静默空环境；Windows `env::var` 在查询前清零 last error，正确区分空值与 `ERROR_ENVVAR_NOT_FOUND`；`vars` 按 std / glibc 规则解析以 `=` 开头的名称（Windows 隐藏驱动器目录项也会返回）。
+  - 测试：`env_test` 的环境变量读写加互斥锁，避免并发 `setenv` 数据竞争；新增空值、超长值、Unicode 与含 `=` 值的往返用例。
 - `lib-unknown-sys` 的 `env` 模块修复命令行解析边界：Linux / Android 读取 `/proc/self/cmdline` 时不再丢弃显式空参数（只剥离末尾单个 NUL）；Windows 命令行解析对 `argv[0]` 应用 C 运行时的特殊规则（引号只做开关、反斜杠不转义），并补充官方示例、空参数与奇数/偶数反斜杠的单元测试；Windows `env::var("")` 与 Unix 一致直接返回 `Ok(None)`。
 - `lib-unknown-sys` 的 `time` 模块修复边界行为：`Instant + Duration` / `Instant - Duration` 在时长超出 `u64` 纳秒或运算溢出时现在会 panic，不再把超范围 `Duration` 静默截断为 `u64::MAX`；`SystemTime` 加减改为基于新增的 `checked_add` / `checked_sub`，溢出时 panic 而非静默饱和；新增 `Instant::checked_add` / `checked_sub` 与 `SystemTime::checked_add` / `checked_sub`；移除 `std::time` 并不存在的 `Sub<SystemTime> for SystemTime`（保留 `duration_since` / `checked_duration_since`）。
 
