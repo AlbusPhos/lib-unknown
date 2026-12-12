@@ -1764,7 +1764,6 @@ mod net {
     use lib_unknown_sys::syscall::flags::{
         AF_INET, AF_INET6, SO_REUSEADDR, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
     };
-    use resolve_common::free_port;
     use resolve_common::posix::{self, call_with_errno, sockaddr_in, sockaddr_port};
 
     type CloseFn = unsafe extern "C" fn(c_int) -> c_int;
@@ -1837,8 +1836,7 @@ mod net {
         let getsockname = sym::<GetsocknameFn>(c"getsockname");
         let close = sym::<CloseFn>(c"close");
 
-        let port = free_port();
-        let addr = sockaddr_in(LOOPBACK, port);
+        let addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 所有套接字调用参数按值或指向栈上有效缓冲区传递；fd 均在用完时关闭。
         unsafe {
@@ -1862,19 +1860,21 @@ mod net {
             );
             assert_eq!(listen(server, 4), 0);
 
-            // `getsockname` 回写实际绑定端口。
+            // 绑定端口 0 由内核分配，再用 `getsockname` 取回实际端口，
+            // 避免「先探测空闲端口再绑定」与其他测试的竞态。
             let mut local = [0u8; 16];
             let mut local_len = local.len() as u32;
             assert_eq!(
                 getsockname(server, local.as_mut_ptr() as *mut c_void, &mut local_len),
                 0
             );
-            assert_eq!(sockaddr_port(&local), port);
+            assert_eq!(local_len, 16);
+            assert_ne!(sockaddr_port(&local), 0);
 
             let client = socket(AF_INET as c_int, SOCK_STREAM as c_int, 0);
             assert!(client >= 0);
             assert_eq!(
-                connect(client, addr.as_ptr() as *const c_void, addr.len() as u32),
+                connect(client, local.as_ptr() as *const c_void, local.len() as u32),
                 0
             );
 
@@ -1914,10 +1914,10 @@ mod net {
         let bind = sym::<BindFn>(c"bind");
         let sendto = sym::<SendtoFn>(c"sendto");
         let recvfrom = sym::<RecvfromFn>(c"recvfrom");
+        let getsockname = sym::<GetsocknameFn>(c"getsockname");
         let close = sym::<CloseFn>(c"close");
 
-        let port = free_port();
-        let addr = sockaddr_in(LOOPBACK, port);
+        let addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 地址与缓冲区均位于栈上且在调用期间有效；fd 用完即关闭。
         unsafe {
@@ -1928,6 +1928,17 @@ mod net {
                 0
             );
 
+            // 内核分配端口后用 `getsockname` 取回，避免空闲端口探测竞态。
+            let mut local = [0u8; 16];
+            let mut local_len = local.len() as u32;
+            assert_eq!(
+                getsockname(server, local.as_mut_ptr() as *mut c_void, &mut local_len),
+                0
+            );
+            assert_eq!(local_len, 16);
+            let server_port = sockaddr_port(&local);
+            assert_ne!(server_port, 0);
+
             let client = socket(AF_INET as c_int, SOCK_DGRAM as c_int, 0);
             assert!(client >= 0);
 
@@ -1937,8 +1948,8 @@ mod net {
                     b"udp".as_ptr() as *const c_void,
                     3,
                     0,
-                    addr.as_ptr() as *const c_void,
-                    addr.len() as u32,
+                    local.as_ptr() as *const c_void,
+                    local.len() as u32,
                 ),
                 3
             );
@@ -1959,7 +1970,7 @@ mod net {
             let source_port = sockaddr_port(&from);
             assert_ne!(source_port, 0, "source port must be filled in");
             assert_ne!(
-                source_port, port,
+                source_port, server_port,
                 "source port must be the client ephemeral port"
             );
 
@@ -2032,18 +2043,36 @@ mod net {
         let accept = sym::<AcceptFn>(c"accept");
         let connect = sym::<ConnectFn>(c"connect");
         let send = sym::<SendFn>(c"send");
+        let getsockname = sym::<GetsocknameFn>(c"getsockname");
         let close = sym::<CloseFn>(c"close");
 
-        let addr = sockaddr_in(LOOPBACK, free_port());
+        let addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 参数均为按值传递或指向栈上有效缓冲；fd 用完即关闭。
         unsafe {
+            // 先绑定一个不 listen 的 holder 占住内核分配的端口：直接对
+            // `free_port()` 返回的端口 connect 会与并行测试产生竞态。
+            let holder = socket(AF_INET as c_int, SOCK_STREAM as c_int, 0);
+            assert!(holder >= 0, "socket failed: errno={}", posix::errno());
+            assert_eq!(
+                bind(holder, addr.as_ptr() as *const c_void, addr.len() as u32),
+                0
+            );
+            let mut local = [0u8; 16];
+            let mut local_len = local.len() as u32;
+            assert_eq!(
+                getsockname(holder, local.as_mut_ptr() as *mut c_void, &mut local_len),
+                0
+            );
+            assert_eq!(local_len, 16);
+            assert_ne!(sockaddr_port(&local), 0);
+
             let (rc, errno) = call_with_errno(|| socket(9999, SOCK_STREAM as c_int, 0));
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::EAFNOSUPPORT);
 
             let (rc, errno) =
-                call_with_errno(|| bind(-1, addr.as_ptr() as *const c_void, addr.len() as u32));
+                call_with_errno(|| bind(-1, local.as_ptr() as *const c_void, local.len() as u32));
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::EBADF);
 
@@ -2058,15 +2087,16 @@ mod net {
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::EBADF);
 
-            // 连接到无人监听的端口必须被拒绝。
+            // 连接到已绑定但未 listen 的端口必须被拒绝（ECONNREFUSED）。
             let client = socket(AF_INET as c_int, SOCK_STREAM as c_int, 0);
             assert!(client >= 0);
             let (rc, errno) = call_with_errno(|| {
-                connect(client, addr.as_ptr() as *const c_void, addr.len() as u32)
+                connect(client, local.as_ptr() as *const c_void, local.len() as u32)
             });
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::ECONNREFUSED);
             assert_eq!(close(client), 0);
+            assert_eq!(close(holder), 0);
         }
     }
 

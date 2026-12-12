@@ -1308,6 +1308,7 @@ mod net {
         *mut c_int,
     ) -> c_int;
     type ClosesocketFn = unsafe extern "system" fn(Socket) -> c_int;
+    type GetsocknameFn = unsafe extern "system" fn(Socket, *mut c_void, *mut c_int) -> c_int;
     type WSAGetLastErrorFn = unsafe extern "system" fn() -> c_int;
     type InetAddrFn = unsafe extern "system" fn(*const c_char) -> u32;
     type InetNtoaFn = unsafe extern "system" fn(u32) -> *mut c_char;
@@ -1353,11 +1354,11 @@ mod net {
         let connect = sym::<ConnectFn>(c"connect");
         let send = sym::<SendFn>(c"send");
         let recv = sym::<RecvFn>(c"recv");
+        let getsockname = sym::<GetsocknameFn>(c"getsockname");
         let closesocket = sym::<ClosesocketFn>(c"closesocket");
         let wsa_get_last_error = sym::<WSAGetLastErrorFn>(c"WSAGetLastError");
 
-        let port = resolve_common::free_port();
-        let addr = sockaddr_in(LOOPBACK, port);
+        let addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 所有地址与缓冲区均位于栈上且在调用期间有效；套接字用完即关闭。
         unsafe {
@@ -1386,10 +1387,26 @@ mod net {
             );
             assert_eq!(listen(server, 4), 0);
 
+            // 绑定端口 0 由内核分配，再用 `getsockname` 取回实际端口，
+            // 避免「先探测空闲端口再绑定」与其他测试的竞态。
+            let mut local = [0u8; 16];
+            let mut local_len = local.len() as c_int;
+            assert_eq!(
+                getsockname(server, local.as_mut_ptr() as *mut c_void, &mut local_len),
+                0
+            );
+            assert_eq!(local_len, 16);
+            let server_port = sockaddr_port(&local);
+            assert!(server_port != 0, "bound port must be filled in");
+
             let client = socket(AF_INET, SOCK_STREAM, 0);
             assert_ne!(client, INVALID_SOCKET);
             assert_eq!(
-                connect(client, addr.as_ptr() as *const c_void, addr.len() as c_int),
+                connect(
+                    client,
+                    local.as_ptr() as *const c_void,
+                    local.len() as c_int
+                ),
                 0,
                 "connect failed: {}",
                 wsa_get_last_error()
@@ -1411,7 +1428,7 @@ mod net {
             let peer_port = sockaddr_port(&peer);
             assert!(peer_port != 0, "peer port must be filled in");
             assert_ne!(
-                peer_port, port,
+                peer_port, server_port,
                 "peer port must be the client ephemeral port"
             );
 
@@ -1452,10 +1469,10 @@ mod net {
         let bind = sym::<BindFn>(c"bind");
         let sendto = sym::<SendtoFn>(c"sendto");
         let recvfrom = sym::<RecvfromFn>(c"recvfrom");
+        let getsockname = sym::<GetsocknameFn>(c"getsockname");
         let closesocket = sym::<ClosesocketFn>(c"closesocket");
 
-        let port = resolve_common::free_port();
-        let addr = sockaddr_in(LOOPBACK, port);
+        let addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 地址与缓冲区位于栈上且在调用期间有效；套接字用完即关闭。
         unsafe {
@@ -1466,6 +1483,17 @@ mod net {
                 0
             );
 
+            // 内核分配端口后用 `getsockname` 取回，避免空闲端口探测竞态。
+            let mut local = [0u8; 16];
+            let mut local_len = local.len() as c_int;
+            assert_eq!(
+                getsockname(server, local.as_mut_ptr() as *mut c_void, &mut local_len),
+                0
+            );
+            assert_eq!(local_len, 16);
+            let server_port = sockaddr_port(&local);
+            assert!(server_port != 0, "bound port must be filled in");
+
             let client = socket(AF_INET, SOCK_DGRAM, 0);
             assert_ne!(client, INVALID_SOCKET);
             assert_eq!(
@@ -1474,8 +1502,8 @@ mod net {
                     b"udp".as_ptr() as *const c_char,
                     3,
                     0,
-                    addr.as_ptr() as *const c_void,
-                    addr.len() as c_int,
+                    local.as_ptr() as *const c_void,
+                    local.len() as c_int,
                 ),
                 3
             );
@@ -1495,7 +1523,7 @@ mod net {
             assert_eq!(&buf[..3], b"udp");
             let source_port = sockaddr_port(&from);
             assert!(source_port != 0, "source port must be filled in");
-            assert_ne!(source_port, port);
+            assert_ne!(source_port, server_port);
 
             assert_eq!(closesocket(client), 0);
             assert_eq!(closesocket(server), 0);
