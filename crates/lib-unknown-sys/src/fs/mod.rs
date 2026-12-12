@@ -104,9 +104,11 @@ use crate::os::win::{file as raw_file, ops as raw_ops};
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// assert!(fs::metadata(c"/tmp").unwrap().is_dir());
+/// # }
 /// ```
 ///
 /// # Errors
@@ -133,9 +135,11 @@ pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::symlink_metadata(c"/tmp");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -162,9 +166,11 @@ pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// assert!(fs::exists(c"/tmp"));
+/// # }
 /// ```
 #[must_use]
 pub fn exists<P: AsRef<Path>>(path: P) -> bool {
@@ -183,10 +189,12 @@ pub fn exists<P: AsRef<Path>>(path: P) -> bool {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let mut buf = [0u8; 64];
 /// let _ = fs::read_into(c"/etc/hostname", &mut buf);
+/// # }
 /// ```
 ///
 /// # Errors
@@ -215,9 +223,11 @@ pub fn read_into<P: AsRef<Path>>(path: P, buf: &mut [u8]) -> io::Result<usize> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::write(c"/tmp/lib_unknown_write", b"hello");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -238,9 +248,11 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::create_dir(c"/tmp/lib_unknown_dir");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -267,9 +279,11 @@ pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::remove_dir(c"/tmp/lib_unknown_dir");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -300,9 +314,11 @@ pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::remove_file(c"/tmp/lib_unknown_file");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -329,9 +345,11 @@ pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::rename(c"/tmp/a", c"/tmp/b");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -359,11 +377,13 @@ pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> 
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs::{self, Permissions};
 ///
 /// let mut perm = fs::metadata(c"/tmp/lib_unknown_file").unwrap().permissions();
 /// perm.set_readonly(true);
 /// let _ = fs::set_permissions(c"/tmp/lib_unknown_file", perm);
+/// # }
 /// ```
 ///
 /// # Errors
@@ -393,12 +413,14 @@ pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let mut entries = fs::read_dir(c"/tmp").unwrap();
 /// while let Some(entry) = entries.next() {
 ///     let _ = entry.unwrap().file_name();
 /// }
+/// # }
 /// ```
 ///
 /// # Errors
@@ -425,10 +447,12 @@ pub fn read_dir<P: AsRef<Path>>(path: P) -> io::Result<ReadDir> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let bytes = fs::read(c"/etc/hostname").unwrap();
 /// assert!(!bytes.is_empty());
+/// # }
 /// ```
 ///
 /// # Errors
@@ -479,9 +503,11 @@ pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::create_dir_all(c"/tmp/lib_unknown/a/b/c");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -630,9 +656,11 @@ fn is_already_exists(err: &lib_unknown_errors::Error) -> bool {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::remove_dir_all(c"/tmp/lib_unknown/tree");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -733,9 +761,11 @@ fn join_child<'a>(
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::copy(c"/tmp/a", c"/tmp/b");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -774,9 +804,11 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::hard_link(c"/tmp/a", c"/tmp/b");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -804,9 +836,11 @@ pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Re
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::read_link(c"/tmp/link");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -882,9 +916,11 @@ fn parse_reparse_link(data: &[u8]) -> io::Result<PathBuf> {
 /// # Examples
 ///
 /// ```rust,no_run
+/// # #[cfg(unix)] {
 /// use lib_unknown_sys::fs;
 ///
 /// let _ = fs::canonicalize(c"/tmp/../tmp");
+/// # }
 /// ```
 ///
 /// # Errors

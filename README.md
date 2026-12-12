@@ -116,9 +116,9 @@ let _ = (x, y, key, coin, pick);
 ```rust
 # #[cfg(all(feature = "sys", feature = "sys-unix", target_os = "linux"))]
 # fn main() {
-use lib_unknown::sys::unix::syscall::sys_getpid;
+use lib_unknown::sys::os::unix::process::getpid;
 
-let pid = sys_getpid();
+let pid = getpid();
 assert!(pid > 0);
 # }
 # #[cfg(not(all(feature = "sys", feature = "sys-unix", target_os = "linux")))]

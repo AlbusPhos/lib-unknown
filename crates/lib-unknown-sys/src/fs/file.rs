@@ -117,6 +117,7 @@ impl OpenOptions {
     /// # Examples
     ///
     /// ```rust,no_run
+    /// # #[cfg(unix)] {
     /// use lib_unknown_sys::fs::OpenOptions;
     ///
     /// let _ = OpenOptions::new()
@@ -124,6 +125,7 @@ impl OpenOptions {
     ///     .write(true)
     ///     .create(true)
     ///     .open(c"/tmp/lib_unknown_open_options");
+    /// # }
     /// ```
     ///
     /// # Errors
