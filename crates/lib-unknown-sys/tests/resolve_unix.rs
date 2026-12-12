@@ -1820,11 +1820,23 @@ mod net {
 
     const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
+    /// 端口相关测试共用一把锁：错误路径测试需要「关闭监听 socket 后立即 connect」
+    /// 来稳定得到 `ECONNREFUSED`（macOS 对已绑定但未 listen 的 socket 会超时），
+    /// 串行化可避免并行测试在这个窗口内重新绑定该端口。
+    static PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn port_guard() -> std::sync::MutexGuard<'static, ()> {
+        PORT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn tcp_loopback_roundtrip() {
         if !dynamic_loader_available() {
             return;
         }
+        let _guard = port_guard();
         let socket = sym::<SocketFn>(c"socket");
         let setsockopt = sym::<SetsockoptFn>(c"setsockopt");
         let bind = sym::<BindFn>(c"bind");
@@ -1910,6 +1922,7 @@ mod net {
         if !dynamic_loader_available() {
             return;
         }
+        let _guard = port_guard();
         let socket = sym::<SocketFn>(c"socket");
         let bind = sym::<BindFn>(c"bind");
         let sendto = sym::<SendtoFn>(c"sendto");
@@ -2038,6 +2051,7 @@ mod net {
         if !dynamic_loader_available() {
             return;
         }
+        let _guard = port_guard();
         let socket = sym::<SocketFn>(c"socket");
         let bind = sym::<BindFn>(c"bind");
         let accept = sym::<AcceptFn>(c"accept");
@@ -2050,8 +2064,9 @@ mod net {
 
         // SAFETY: 参数均为按值传递或指向栈上有效缓冲；fd 用完即关闭。
         unsafe {
-            // 先绑定一个不 listen 的 holder 占住内核分配的端口：直接对
-            // `free_port()` 返回的端口 connect 会与并行测试产生竞态。
+            // 先绑定端口 0 拿到一个内核分配的空闲端口，再关闭该监听 socket。
+            // 之后 connect 会稳定得到 ECONNREFUSED；端口测试已串行化，
+            // 不存在并行测试重新占用该端口的窗口。
             let holder = socket(AF_INET as c_int, SOCK_STREAM as c_int, 0);
             assert!(holder >= 0, "socket failed: errno={}", posix::errno());
             assert_eq!(
@@ -2066,6 +2081,7 @@ mod net {
             );
             assert_eq!(local_len, 16);
             assert_ne!(sockaddr_port(&local), 0);
+            assert_eq!(close(holder), 0);
 
             let (rc, errno) = call_with_errno(|| socket(9999, SOCK_STREAM as c_int, 0));
             assert_eq!(rc, -1);
@@ -2087,7 +2103,7 @@ mod net {
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::EBADF);
 
-            // 连接到已绑定但未 listen 的端口必须被拒绝（ECONNREFUSED）。
+            // 连接到一个刚关闭的空闲端口必须被拒绝（ECONNREFUSED）。
             let client = socket(AF_INET as c_int, SOCK_STREAM as c_int, 0);
             assert!(client >= 0);
             let (rc, errno) = call_with_errno(|| {
@@ -2096,7 +2112,6 @@ mod net {
             assert_eq!(rc, -1);
             assert_eq!(errno, posix::ECONNREFUSED);
             assert_eq!(close(client), 0);
-            assert_eq!(close(holder), 0);
         }
     }
 
