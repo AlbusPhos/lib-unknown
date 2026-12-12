@@ -1521,10 +1521,31 @@ mod net {
         let htons = sym::<HtonsFn>(c"htons");
         let ntohs = sym::<HtonsFn>(c"ntohs");
 
-        let addr = sockaddr_in(LOOPBACK, resolve_common::free_port());
+        let mut addr = sockaddr_in(LOOPBACK, 0);
 
         // SAFETY: 文本为 NUL 结尾字符串；地址缓冲区位于栈上。
         unsafe {
+            // 先绑定一个不出来 listen 的 holder 占住端口：直接对 `free_port()`
+            // 返回的空闲端口发起 connect 会与并行测试产生端口复用竞态。
+            let mut holder = INVALID_SOCKET;
+            for _ in 0..8 {
+                let candidate = sockaddr_in(LOOPBACK, resolve_common::free_port());
+                let probe = socket(AF_INET, SOCK_STREAM, 0);
+                assert_ne!(probe, INVALID_SOCKET);
+                if bind(
+                    probe,
+                    candidate.as_ptr() as *const c_void,
+                    candidate.len() as c_int,
+                ) == 0
+                {
+                    holder = probe;
+                    addr = candidate;
+                    break;
+                }
+                assert_eq!(closesocket(probe), 0);
+            }
+            assert_ne!(holder, INVALID_SOCKET, "failed to reserve a local port");
+
             assert_eq!(
                 inet_addr(c"127.0.0.1".as_ptr()),
                 u32::from_ne_bytes(LOOPBACK)
@@ -1579,6 +1600,7 @@ mod net {
             );
             assert_eq!(wsa_get_last_error(), WSAECONNREFUSED);
             assert_eq!(closesocket(client), 0);
+            assert_eq!(closesocket(holder), 0);
         }
         cleanup();
     }
