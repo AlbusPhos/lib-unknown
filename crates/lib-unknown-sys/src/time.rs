@@ -85,6 +85,23 @@ impl Instant {
         Self::now().saturating_duration_since(*self)
     }
 
+    /// 返回 `self + duration`；超出内部纳秒计数范围时返回 `None`。
+    ///
+    /// `Instant` 内部以 `u64` 纳秒计数（约 584 年），因此超过该范围的
+    /// [`Duration`] 无法表示。
+    #[must_use]
+    pub fn checked_add(&self, duration: Duration) -> Option<Instant> {
+        let nanos = u64::try_from(duration.as_nanos()).ok()?;
+        self.nanos.checked_add(nanos).map(|nanos| Instant { nanos })
+    }
+
+    /// 返回 `self - duration`；结果为负或超出范围时返回 `None`。
+    #[must_use]
+    pub fn checked_sub(&self, duration: Duration) -> Option<Instant> {
+        let nanos = u64::try_from(duration.as_nanos()).ok()?;
+        self.nanos.checked_sub(nanos).map(|nanos| Instant { nanos })
+    }
+
     /// 以纳秒为单位返回内部时间戳（调试/序列化用）。
     #[must_use]
     pub fn as_nanos(&self) -> u64 {
@@ -104,11 +121,8 @@ impl Add<Duration> for Instant {
     type Output = Instant;
 
     fn add(self, other: Duration) -> Instant {
-        let nanos = self
-            .nanos
-            .checked_add(other.as_nanos().min(u128::from(u64::MAX)) as u64)
-            .expect("overflow when adding duration to instant");
-        Instant { nanos }
+        self.checked_add(other)
+            .expect("overflow when adding duration to instant")
     }
 }
 
@@ -122,11 +136,8 @@ impl Sub<Duration> for Instant {
     type Output = Instant;
 
     fn sub(self, other: Duration) -> Instant {
-        let nanos = self
-            .nanos
-            .checked_sub(other.as_nanos().min(u128::from(u64::MAX)) as u64)
-            .expect("overflow when subtracting duration from instant");
-        Instant { nanos }
+        self.checked_sub(other)
+            .expect("overflow when subtracting duration from instant")
     }
 }
 
@@ -175,12 +186,24 @@ impl SystemTime {
         Self::from_unix_nanos(i128::from(secs) * 1_000_000_000 + i128::from(nanos))
     }
 
-    /// 由自 Unix 纪元起的纳秒数构造。
+    /// 由自 Unix 纪元起的纳秒数构造（超出 `i64` 秒范围时饱和）。
     pub(crate) fn from_unix_nanos(total: i128) -> Self {
         let secs = total.div_euclid(1_000_000_000);
         let nanos = total.rem_euclid(1_000_000_000) as u32;
         let secs = secs.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         Self { secs, nanos }
+    }
+
+    /// 由自 Unix 纪元起的纳秒数构造；超出 `i64` 秒范围时返回 `None`。
+    fn checked_from_unix_nanos(total: i128) -> Option<Self> {
+        let secs = total.div_euclid(1_000_000_000);
+        if secs < i128::from(i64::MIN) || secs > i128::from(i64::MAX) {
+            return None;
+        }
+        Some(Self {
+            secs: secs as i64,
+            nanos: total.rem_euclid(1_000_000_000) as u32,
+        })
     }
 
     /// 返回自 Unix 纪元起的纳秒数（可为负）。
@@ -227,6 +250,20 @@ impl SystemTime {
     pub fn elapsed(&self) -> Result<Duration, SystemTimeError> {
         SystemTime::now().duration_since(*self)
     }
+
+    /// 返回 `self + duration`；超出 `i64` 秒表示范围时返回 `None`。
+    #[must_use]
+    pub fn checked_add(&self, duration: Duration) -> Option<SystemTime> {
+        let nanos = i128::try_from(duration.as_nanos()).ok()?;
+        Self::checked_from_unix_nanos(self.to_unix_nanos().checked_add(nanos)?)
+    }
+
+    /// 返回 `self - duration`；超出 `i64` 秒表示范围时返回 `None`。
+    #[must_use]
+    pub fn checked_sub(&self, duration: Duration) -> Option<SystemTime> {
+        let nanos = i128::try_from(duration.as_nanos()).ok()?;
+        Self::checked_from_unix_nanos(self.to_unix_nanos().checked_sub(nanos)?)
+    }
 }
 
 impl fmt::Debug for SystemTime {
@@ -249,7 +286,8 @@ impl Add<Duration> for SystemTime {
     type Output = SystemTime;
 
     fn add(self, other: Duration) -> SystemTime {
-        SystemTime::from_unix_nanos(self.to_unix_nanos() + other.as_nanos() as i128)
+        self.checked_add(other)
+            .expect("overflow when adding duration to system time")
     }
 }
 
@@ -263,21 +301,14 @@ impl Sub<Duration> for SystemTime {
     type Output = SystemTime;
 
     fn sub(self, other: Duration) -> SystemTime {
-        SystemTime::from_unix_nanos(self.to_unix_nanos() - other.as_nanos() as i128)
+        self.checked_sub(other)
+            .expect("overflow when subtracting duration from system time")
     }
 }
 
 impl SubAssign<Duration> for SystemTime {
     fn sub_assign(&mut self, other: Duration) {
         *self = *self - other;
-    }
-}
-
-impl Sub<SystemTime> for SystemTime {
-    type Output = Result<Duration, SystemTimeError>;
-
-    fn sub(self, earlier: SystemTime) -> Result<Duration, SystemTimeError> {
-        self.duration_since(earlier)
     }
 }
 
@@ -314,3 +345,74 @@ impl fmt::Display for SystemTimeError {
 }
 
 impl core::error::Error for SystemTimeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn instant_checked_arithmetic_rejects_overflow() {
+        let origin = Instant { nanos: 0 };
+        assert_eq!(
+            origin.checked_add(Duration::from_nanos(5)),
+            Some(Instant { nanos: 5 })
+        );
+        assert_eq!(origin.checked_sub(Duration::from_nanos(1)), None);
+        assert_eq!(origin.checked_add(Duration::MAX), None);
+        assert_eq!(
+            Instant { nanos: u64::MAX }.checked_add(Duration::from_nanos(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn system_time_checked_arithmetic_rejects_overflow() {
+        assert_eq!(UNIX_EPOCH.checked_add(Duration::MAX), None);
+        assert_eq!(UNIX_EPOCH.checked_sub(Duration::MAX), None);
+
+        let maximum = SystemTime {
+            secs: i64::MAX,
+            nanos: 0,
+        };
+        assert_eq!(maximum.checked_add(Duration::from_secs(1)), None);
+        let minimum = SystemTime {
+            secs: i64::MIN,
+            nanos: 0,
+        };
+        assert_eq!(minimum.checked_sub(Duration::from_secs(1)), None);
+
+        let one_second = UNIX_EPOCH.checked_add(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            one_second.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn extreme_system_time_difference_is_duration_max() {
+        let latest = SystemTime {
+            secs: i64::MAX,
+            nanos: 999_999_999,
+        };
+        let earliest = SystemTime {
+            secs: i64::MIN,
+            nanos: 0,
+        };
+        assert_eq!(latest.checked_duration_since(earliest), Some(Duration::MAX));
+        assert_eq!(latest.duration_since(earliest).unwrap(), Duration::MAX);
+        assert_eq!(earliest.checked_duration_since(latest), None);
+    }
+
+    #[test]
+    fn system_time_normalizes_negative_nanos() {
+        let time = SystemTime::from_unix_nanos(-1);
+        assert_eq!(
+            time,
+            SystemTime {
+                secs: -1,
+                nanos: 999_999_999
+            }
+        );
+        assert_eq!(time.to_unix_nanos(), -1);
+    }
+}

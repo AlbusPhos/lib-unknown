@@ -38,6 +38,9 @@
 - `lib-unknown-sys` 新增 `resolve` 模块：`resolve::resolve` / `resolve::resolve_now` 为规范入口，平台实现收敛为内部 `resolve/unix`、`resolve/win`，缓存与字节原语移入 `resolve/`。
 - `lib-unknown-sys` 新增 `tests/io_test.rs`：进程内用例之外，另用 `lib-unknown-compiletest` 在只启用 `"io"` 的临时工程中编译并运行小程序，端到端校验 `print` / `eprint` / `stdout().write_all` 的标准输出、标准错误与退出码。
 
+### Fixed
+- `lib-unknown-sys` 的 `time` 模块修复边界行为：`Instant + Duration` / `Instant - Duration` 在时长超出 `u64` 纳秒或运算溢出时现在会 panic，不再把超范围 `Duration` 静默截断为 `u64::MAX`；`SystemTime` 加减改为基于新增的 `checked_add` / `checked_sub`，溢出时 panic 而非静默饱和；新增 `Instant::checked_add` / `checked_sub` 与 `SystemTime::checked_add` / `checked_sub`；移除 `std::time` 并不存在的 `Sub<SystemTime> for SystemTime`（保留 `duration_since` / `checked_duration_since`）。
+
 ### Changed
 - **[BREAKING]** `lib-unknown-sys` 的 `lib-unknown-errors` 与 `lib-unknown-lock` 提升为始终依赖：不再随 `sys-unix` 变为可选依赖，`sys-unix = []`，`reproducible` 对 `lib-unknown-lock` 使用 `lib-unknown-lock/reproducible`。
 - **[BREAKING]** `lib-unknown-sys` 移除全部兼容导出：`lib_unknown_sys::unix`（含 `unix::syscall::sys_*`）、`lib_unknown_sys::win`、crate 根 `resolve` / `resolve_now` 不再存在。迁移路径：`unix::syscall::sys_read` → `os::unix::fd::read`（其余 `sys_*` 同步去掉前缀并按 `fd` / `fs` / `mm` / `net` / `process` 归类），根 `resolve` → `resolve::resolve`。
