@@ -30,6 +30,11 @@
   - 新增零分配操作：`fs::create_dir_all` / `remove_dir_all`（不跟随符号链接）、`fs::copy`（复制内容与权限）、`fs::hard_link`、`File::try_clone`（`dup` / `DuplicateHandle`），以及平台符号链接创建 `fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`。
   - Windows 新增 `DeviceIoControl`（`FSCTL_GET_REPARSE_POINT`）重解析点解析、`CreateHardLinkW`、`CreateSymbolicLinkW`、`GetFinalPathNameByHandleW`、`DuplicateHandle` 的零导入封装。
   - `tests/fs_test.rs` 扩充到 16 个进程内用例，并在 Wine 下通过 14 个 Windows 用例（含 `PathBuf`、`read` / `read_to_string`、目录递归、复制、硬链接、`try_clone`、`canonicalize` 与符号链接往返）。
+- `lib-unknown-sys` 新增 `time` / `thread` / `env` 三个高层模块：
+  - `time::{Instant, SystemTime, Duration, UNIX_EPOCH, SystemTimeError}`：单调时钟与墙钟，支持 `duration_since` / `checked_duration_since` / `saturating_duration_since`、`Duration` 加减与错误类型；Linux/Android 走 `clock_gettime`，macOS 走 `mach_absolute_time` / `gettimeofday`（经 `resolve`），Windows 走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`。`fs::Metadata` 同时新增 `accessed` / `created` / `modified`，Unix `MetadataExt` 增加 `atime` / `mtime` / `ctime` 及纳秒分量。
+  - `thread::{sleep, yield_now, current_id, ThreadId}`：Linux/Android 走 `nanosleep` / `sched_yield` / `gettid`，macOS 走 libSystem 经 `resolve` 与 `THREAD_SELFID`，Windows 走 `Sleep` / `SwitchToThread` / `GetCurrentThreadId`。
+  - `env::{args, vars, var}`：Unix 通过 `environ`（macOS 另有 `_NSGetArgv`）读取，Linux/Android 的 argv 来自 `/proc/self/cmdline`；Windows 通过 `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `GetCommandLineW` 读取，并内置 `CommandLineToArgvW` 风格的命令行解析（含单元测试）。
+  - 新增 `tests/{time,thread,env}_test.rs`；Windows 交叉编译后已在 Wine 下验证（含 `args` 与 `std::env::args` 对拍、fs 时间戳、时钟与线程原语）。
 - `lib-unknown-sys` 新增 `resolve` 模块：`resolve::resolve` / `resolve::resolve_now` 为规范入口，平台实现收敛为内部 `resolve/unix`、`resolve/win`，缓存与字节原语移入 `resolve/`。
 - `lib-unknown-sys` 新增 `tests/io_test.rs`：进程内用例之外，另用 `lib-unknown-compiletest` 在只启用 `"io"` 的临时工程中编译并运行小程序，端到端校验 `print` / `eprint` / `stdout().write_all` 的标准输出、标准错误与退出码。
 

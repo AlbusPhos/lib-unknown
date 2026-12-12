@@ -73,6 +73,12 @@ pub(crate) struct Metadata {
     pub(crate) attributes: u32,
     /// 文件大小（字节）。
     pub(crate) size: u64,
+    /// 创建时间（自 1601-01-01 起的 100ns 数）。
+    pub(crate) creation_time: u64,
+    /// 最后访问时间（同上）。
+    pub(crate) access_time: u64,
+    /// 最后写入时间（同上）。
+    pub(crate) write_time: u64,
 }
 
 /// 以指定访问 / 共享 / 创建模式打开路径，返回文件句柄。
@@ -121,9 +127,13 @@ pub(crate) fn metadata(handle: Handle) -> SysResult<Metadata> {
     }
     // SAFETY: 调用成功时内核已完整写入该结构。
     let info = unsafe { info.assume_init() };
+    let ticks = |time: super::abi::FileTime| (u64::from(time.high) << 32) | u64::from(time.low);
     Ok(Metadata {
         attributes: info.file_attributes,
         size: (u64::from(info.file_size_high) << 32) | u64::from(info.file_size_low),
+        creation_time: ticks(info.creation_time),
+        access_time: ticks(info.last_access_time),
+        write_time: ticks(info.last_write_time),
     })
 }
 

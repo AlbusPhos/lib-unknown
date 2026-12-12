@@ -240,3 +240,34 @@ pub type DuplicateHandleFn = unsafe extern "system" fn(
     inherit: i32,
     options: u32,
 ) -> i32;
+
+/// `QueryPerformanceCounter` 的函数指针类型。
+pub type QueryPerformanceCounterFn = unsafe extern "system" fn(counter: *mut i64) -> i32;
+
+/// `QueryPerformanceFrequency` 的函数指针类型。
+pub type QueryPerformanceFrequencyFn = unsafe extern "system" fn(frequency: *mut i64) -> i32;
+
+/// `GetSystemTimePreciseAsFileTime` 的函数指针类型。
+pub type GetSystemTimePreciseAsFileTimeFn = unsafe extern "system" fn(time: *mut FileTime);
+
+/// `Sleep` 的函数指针类型。
+pub type SleepFn = unsafe extern "system" fn(milliseconds: u32);
+
+/// `SwitchToThread` 的函数指针类型。
+pub type SwitchToThreadFn = unsafe extern "system" fn() -> i32;
+
+/// `GetCurrentThreadId` 的函数指针类型。
+pub type GetCurrentThreadIdFn = unsafe extern "system" fn() -> u32;
+
+/// `GetEnvironmentVariableW` 的函数指针类型。
+pub type GetEnvironmentVariableWFn =
+    unsafe extern "system" fn(name: *const u16, buffer: *mut u16, size: u32) -> u32;
+
+/// `GetEnvironmentStringsW` 的函数指针类型。
+pub type GetEnvironmentStringsWFn = unsafe extern "system" fn() -> *mut u16;
+
+/// `FreeEnvironmentStringsW` 的函数指针类型。
+pub type FreeEnvironmentStringsWFn = unsafe extern "system" fn(block: *mut u16) -> i32;
+
+/// `GetCommandLineW` 的函数指针类型。
+pub type GetCommandLineWFn = unsafe extern "system" fn() -> *const u16;

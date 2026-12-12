@@ -241,6 +241,9 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-auto-open` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-auto-open` | `resolve` 未命中时自动加载系统目录未加载库；关闭后直接转发 `resolve_now` |
 | `sys-io` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/io` | 稳定、std 风格的高层 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`；Unix fd + Windows Win32 句柄） |
 | `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
+| `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
+| `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
+| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var`，拥有型 `String`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer` | UTF-8 安全字符串容器 |

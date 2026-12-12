@@ -22,6 +22,9 @@
 | L1 | `os` | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`），保留原始 OS 错误码、标量类型与函数指针类型 |
 | L2 | `io` | 跨平台、零分配、std 风格的高层接口：trait、错误模型、标准流句柄与 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API） |
 | L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
+| L2 | `time` | 跨平台时钟：`Instant`（单调）、`SystemTime`（墙钟）与 `Duration`，零分配 |
+| L2 | `thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
+| L2 | `env` | 环境变量与命令行参数：`args` / `vars` / `var`（拥有型 `String`，需 `alloc`） |
 
 依赖方向固定为 `fs` → `io` → `os` → `syscall` / `resolve`；`resolve` 只引用 `os` 中不含逻辑的 ABI 类型定义。`os` 层中会改变进程地址空间、进程状态或读取裸指针的函数（`mmap` / `munmap` / `mprotect` / `fork` / `wait4` / `execve` / `ptrace`）均为 `unsafe fn`，并以 `RawFd` / `Pid` / `Off` / `Mode` 等类型替代裸 `usize`。
 
@@ -142,7 +145,10 @@ fn main() {}
 | `sys-win`                  |    ❌    | 启用 Windows 零导入 PEB/PE 符号解析                                                                 |
 | `sys-auto-open`            |    ✅    | `resolve` 未命中时自动 `dlopen` / `LoadLibraryW` **系统目录**中的未加载库；关闭后直接转发 `resolve_now` |
 | `io`                       |    ❌    | 启用稳定、std 风格的 `io` 层（自动包含 `sys-unix` 与 `sys-win`）                                    |
-| `fs`                       |    ❌    | 启用稳定、std 风格的 `fs` 层（自动包含 `io`，零分配，平台原生借用路径）                              |
+| `time`                     |    ❌    | 启用跨平台时钟 `Instant` / `SystemTime` / `Duration`（`fs` 会自动启用）                             |
+| `thread`                   |    ❌    | 启用线程原语 `sleep` / `yield_now` / `current_id`                                                   |
+| `env`                      |    ❌    | 启用环境变量与命令行参数（自动包含 `alloc` 与 `io`）                                                |
+| `fs`                       |    ❌    | 启用稳定、std 风格的 `fs` 层（自动包含 `io` 与 `time`，零分配，平台原生借用路径）                    |
 | `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`）；启用后最终产物必须提供全局分配器 |
 | `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
 | `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
@@ -161,6 +167,7 @@ fn main() {}
   - macOS：`x86_64`、`aarch64`
   - Windows：`x86_64`、`x86`、`aarch64`（NT SSN 随系统版本变化，不提供静态常量表）
 - **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
+- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Unix 时钟与休眠走 `clock_gettime` / `nanosleep` / `sched_yield`（macOS 为 libSystem 经 `resolve`），Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`，环境变量走 `environ` / Win32 环境块与命令行 API。
 - **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
 
 ## 零导入自举的实现与约束

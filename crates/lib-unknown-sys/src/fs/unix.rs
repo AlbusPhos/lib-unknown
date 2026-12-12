@@ -116,6 +116,24 @@ pub trait MetadataExt {
     /// 已分配块数（512 字节块）。
     #[must_use]
     fn blocks(&self) -> u64;
+    /// 最后访问时间（秒）。
+    #[must_use]
+    fn atime(&self) -> i64;
+    /// 最后访问时间的纳秒部分。
+    #[must_use]
+    fn atime_nsec(&self) -> i64;
+    /// 最后修改时间（秒）。
+    #[must_use]
+    fn mtime(&self) -> i64;
+    /// 最后修改时间的纳秒部分。
+    #[must_use]
+    fn mtime_nsec(&self) -> i64;
+    /// 最后状态变更时间（秒）。
+    #[must_use]
+    fn ctime(&self) -> i64;
+    /// 最后状态变更时间的纳秒部分。
+    #[must_use]
+    fn ctime_nsec(&self) -> i64;
 }
 
 impl MetadataExt for Metadata {
@@ -157,6 +175,30 @@ impl MetadataExt for Metadata {
 
     fn blocks(&self) -> u64 {
         self.0.blocks
+    }
+
+    fn atime(&self) -> i64 {
+        self.0.atime.0
+    }
+
+    fn atime_nsec(&self) -> i64 {
+        i64::from(self.0.atime.1)
+    }
+
+    fn mtime(&self) -> i64 {
+        self.0.mtime.0
+    }
+
+    fn mtime_nsec(&self) -> i64 {
+        i64::from(self.0.mtime.1)
+    }
+
+    fn ctime(&self) -> i64 {
+        self.0.ctime.0
+    }
+
+    fn ctime_nsec(&self) -> i64 {
+        i64::from(self.0.ctime.1)
     }
 }
 

@@ -62,3 +62,4 @@ pub const FCHMODAT: usize = 306;
 pub const DUP: usize = 41;
 pub const LINKAT: usize = 303;
 pub const SYMLINKAT: usize = 304;
+pub const SCHED_YIELD: usize = 158;

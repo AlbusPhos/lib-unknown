@@ -111,3 +111,6 @@ pub const WSAESTALE: u32 = 10070;
 
 /// 目录枚举结束（`FindNextFileW`）。
 pub const ERROR_NO_MORE_FILES: u32 = 18;
+
+/// 环境变量不存在（`GetEnvironmentVariableW`）。
+pub const ERROR_ENVVAR_NOT_FOUND: u32 = 203;

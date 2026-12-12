@@ -31,6 +31,14 @@ pub(crate) struct Metadata {
     pub(crate) blksize: u64,
     /// 已分配块数（512 字节块）。
     pub(crate) blocks: u64,
+    /// 最后访问时间 `(秒, 纳秒)`。
+    pub(crate) atime: (i64, u32),
+    /// 最后修改时间 `(秒, 纳秒)`。
+    pub(crate) mtime: (i64, u32),
+    /// 最后状态变更时间 `(秒, 纳秒)`。
+    pub(crate) ctime: (i64, u32),
+    /// 创建时间（Linux 仅在 `statx` 支持 btime 时存在）。
+    pub(crate) btime: Option<(i64, u32)>,
 }
 
 /// 读取路径元数据（跟随符号链接）。
@@ -112,8 +120,11 @@ mod imp {
 
     /// `STATX_BASIC_STATS`：普通 `stat` 结构中的全部字段。
     const STATX_BASIC_STATS: u32 = 0x7ff;
+    /// `STATX_BTIME`：创建时间。
+    const STATX_BTIME: u32 = 0x800;
 
     fn from_statx(buf: &Statx) -> Metadata {
+        let timestamp = |ts: &StatxTimestamp| (ts.sec, ts.nsec);
         Metadata {
             mode: u32::from(buf.mode),
             size: buf.size,
@@ -125,6 +136,10 @@ mod imp {
             rdev: (u64::from(buf.rdev_major) << 32) | u64::from(buf.rdev_minor),
             blksize: u64::from(buf.blksize),
             blocks: buf.blocks,
+            atime: timestamp(&buf.atime),
+            mtime: timestamp(&buf.mtime),
+            ctime: timestamp(&buf.ctime),
+            btime: (buf.mask & STATX_BTIME != 0).then(|| timestamp(&buf.btime)),
         }
     }
 
@@ -139,7 +154,7 @@ mod imp {
                 dirfd as usize,
                 path.as_ptr() as usize,
                 at_flags,
-                STATX_BASIC_STATS as usize,
+                (STATX_BASIC_STATS | STATX_BTIME) as usize,
                 buf.as_mut_ptr() as usize,
             )
         };
@@ -219,6 +234,10 @@ mod imp {
             rdev: buf.rdev as u32 as u64,
             blksize: buf.blksize as u64,
             blocks: buf.blocks as u64,
+            atime: (buf.atime.sec, buf.atime.nsec.max(0) as u32),
+            mtime: (buf.mtime.sec, buf.mtime.nsec.max(0) as u32),
+            ctime: (buf.ctime.sec, buf.ctime.nsec.max(0) as u32),
+            btime: Some((buf.birthtime.sec, buf.birthtime.nsec.max(0) as u32)),
         }
     }
 

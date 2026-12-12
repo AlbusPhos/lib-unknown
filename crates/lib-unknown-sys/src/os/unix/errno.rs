@@ -56,11 +56,15 @@ pub(crate) fn as_ptr(ret: isize) -> SysResult<*mut u8> {
 
 /// 读取当前线程的 errno（用于 `realpath` 等 libc 函数失败后的错误映射）。
 ///
-/// 仅在 `"alloc"` 特性（`fs::canonicalize`）下使用。
+/// 仅在 `fs::canonicalize`（`"fs"` + `"alloc"`）与 macOS `thread::sleep`
+/// （`"thread"`）下使用。
 ///
 /// 通过 [`crate::resolve`] 零导入解析 `__errno_location`（Linux / Android）或
 /// `__error`（macOS），不链接 libc 的 `errno` 符号。
-#[cfg(feature = "alloc")]
+#[cfg(any(
+    all(feature = "fs", feature = "alloc"),
+    all(target_os = "macos", feature = "thread")
+))]
 pub(crate) fn current_errno() -> i32 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     type ErrnoFn = unsafe extern "C" fn() -> *mut core::ffi::c_int;

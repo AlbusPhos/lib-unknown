@@ -15,6 +15,8 @@
 pub mod abi;
 #[cfg(feature = "fs")]
 pub(crate) mod dir;
+#[cfg(feature = "env")]
+pub(crate) mod env;
 pub mod error;
 #[cfg(feature = "fs")]
 pub(crate) mod file;
@@ -22,5 +24,7 @@ pub mod handle;
 #[cfg(feature = "fs")]
 pub(crate) mod ops;
 pub mod path;
+#[cfg(any(feature = "time", feature = "thread"))]
+pub(crate) mod time;
 
 pub use super::SysResult;

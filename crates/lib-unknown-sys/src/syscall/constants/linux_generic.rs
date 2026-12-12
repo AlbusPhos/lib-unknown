@@ -57,3 +57,5 @@ pub const FCHMODAT: usize = 53;
 pub const DUP: usize = 23;
 pub const LINKAT: usize = 37;
 pub const SYMLINKAT: usize = 36;
+pub const SCHED_YIELD: usize = 124;
+pub const NANOSLEEP: usize = 101;

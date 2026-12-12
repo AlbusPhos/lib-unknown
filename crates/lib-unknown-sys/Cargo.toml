@@ -34,11 +34,17 @@ sys-unix = []
 io = ["sys-unix", "sys-win"]
 # 稳定、std 风格的高层 `fs` 模块：`File` / `OpenOptions`、元数据、目录迭代与
 # 常用文件系统操作（零分配，路径为平台原生借用类型）。
-fs = ["io"]
+fs = ["io", "time"]
 # 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口
 # （`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、
 # `DirEntry::path`）。启用后最终产物必须提供全局分配器。
 alloc = []
+# 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配）。
+time = ["sys-unix", "sys-win"]
+# 线程原语：sleep / yield_now / current_id。
+thread = ["sys-unix", "sys-win"]
+# 环境变量与命令行参数（拥有型 `String` 接口，需 alloc）。
+env = ["alloc", "io"]
 # 在 resolve 未命中已加载模块时，枚举并 dlopen / LoadLibraryW 系统目录中未加载的动态库。
 sys-auto-open = []
 # 控制 resolve 内置 LRU 缓存槽位数量（默认 48；同时启用多个时取最大值）。

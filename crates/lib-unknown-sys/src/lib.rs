@@ -152,6 +152,84 @@ pub mod io;
 #[cfg_attr(docsrs, doc(cfg(feature = "fs")))]
 pub mod fs;
 
+#[cfg(all(
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ),
+    feature = "time"
+))]
+#[cfg_attr(docsrs, doc(cfg(feature = "time")))]
+pub mod time;
+
+#[cfg(all(
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ),
+    feature = "thread"
+))]
+#[cfg_attr(docsrs, doc(cfg(feature = "thread")))]
+pub mod thread;
+
+#[cfg(all(
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ),
+    feature = "env"
+))]
+#[cfg_attr(docsrs, doc(cfg(feature = "env")))]
+pub mod env;
+
 // `lib-unknown-errors` / `lib-unknown-lock` 是始终依赖：部分目标 / 特性组合下没有
 // 实际使用点，这里显式引用以避免 `unused_crate_dependencies` 告警。
 use lib_unknown_errors as _;

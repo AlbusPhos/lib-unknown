@@ -21,6 +21,8 @@
 pub mod abi;
 #[cfg(feature = "fs")]
 pub(crate) mod dir;
+#[cfg(feature = "env")]
+pub(crate) mod env;
 pub mod errno;
 pub mod fd;
 pub mod fs;
@@ -29,5 +31,7 @@ pub(crate) mod meta;
 pub mod mm;
 pub mod net;
 pub mod process;
+#[cfg(any(feature = "time", feature = "thread"))]
+pub(crate) mod time;
 
 pub use super::SysResult;

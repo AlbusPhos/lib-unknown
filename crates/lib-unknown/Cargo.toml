@@ -120,6 +120,12 @@ sys-auto-open = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-auto-open"]
 sys-io = ["dep:lib-unknown-sys", "lib-unknown-sys/io"]
 # 稳定、std 风格的 `fs` 层（File / OpenOptions、元数据、目录迭代与常用文件操作）。
 sys-fs = ["dep:lib-unknown-sys", "lib-unknown-sys/fs"]
+# 跨平台时钟（Instant / SystemTime / Duration）。
+sys-time = ["dep:lib-unknown-sys", "lib-unknown-sys/time"]
+# 线程原语（sleep / yield_now / current_id）。
+sys-thread = ["dep:lib-unknown-sys", "lib-unknown-sys/thread"]
+# 环境变量与命令行参数。
+sys-env = ["dep:lib-unknown-sys", "lib-unknown-sys/env"]
 sys-cache-48 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-48"]
 sys-cache-64 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-64"]
 sys-cache-96 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-96"]

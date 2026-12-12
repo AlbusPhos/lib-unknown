@@ -113,6 +113,78 @@ impl Metadata {
         self.0.size == 0
     }
 
+    /// 最后访问时间。
+    ///
+    /// # Feature flags
+    ///
+    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    ///
+    /// # Errors
+    ///
+    /// 平台无法提供该时间戳时返回 [`crate::io::ErrorKind::Unsupported`]。
+    pub fn accessed(&self) -> crate::io::Result<crate::time::SystemTime> {
+        #[cfg(unix)]
+        {
+            Ok(crate::time::SystemTime::from_parts(
+                self.0.atime.0,
+                self.0.atime.1,
+            ))
+        }
+        #[cfg(windows)]
+        {
+            Ok(crate::time::SystemTime::from_filetime(self.0.access_time))
+        }
+    }
+
+    /// 创建时间。
+    ///
+    /// Linux 仅在底层文件系统 / `statx` 提供 `btime` 时可用，否则返回
+    /// [`crate::io::ErrorKind::Unsupported`]。
+    ///
+    /// # Feature flags
+    ///
+    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    ///
+    /// # Errors
+    ///
+    /// 平台无法提供创建时间时返回 [`crate::io::ErrorKind::Unsupported`]。
+    pub fn created(&self) -> crate::io::Result<crate::time::SystemTime> {
+        #[cfg(unix)]
+        {
+            self.0.btime.map_or_else(
+                || Err(crate::io::Error::new(crate::io::ErrorKind::Unsupported)),
+                |(secs, nanos)| Ok(crate::time::SystemTime::from_parts(secs, nanos)),
+            )
+        }
+        #[cfg(windows)]
+        {
+            Ok(crate::time::SystemTime::from_filetime(self.0.creation_time))
+        }
+    }
+
+    /// 最后修改时间。
+    ///
+    /// # Feature flags
+    ///
+    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    ///
+    /// # Errors
+    ///
+    /// 平台无法提供该时间戳时返回 [`crate::io::ErrorKind::Unsupported`]。
+    pub fn modified(&self) -> crate::io::Result<crate::time::SystemTime> {
+        #[cfg(unix)]
+        {
+            Ok(crate::time::SystemTime::from_parts(
+                self.0.mtime.0,
+                self.0.mtime.1,
+            ))
+        }
+        #[cfg(windows)]
+        {
+            Ok(crate::time::SystemTime::from_filetime(self.0.write_time))
+        }
+    }
+
     /// 文件权限。
     #[must_use]
     pub fn permissions(&self) -> Permissions {
