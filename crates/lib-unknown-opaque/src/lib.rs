@@ -186,25 +186,25 @@ mod tests {
     #[test]
     fn test_all_entry_macros() {
         for x in [0u64, 1, 42, 9999, u64::MAX] {
-            assert!(verify(opaque_true_fast!()).unwrap());
-            assert!(verify(opaque_true_fast!(x)).unwrap());
-            assert!(!verify(opaque_false_fast!()).unwrap());
-            assert!(!verify(opaque_false_fast!(x)).unwrap());
+            assert!(verify(opaque_true_fast!()).unwrap().0);
+            assert!(verify(opaque_true_fast!(x)).unwrap().0);
+            assert!(!verify(opaque_false_fast!()).unwrap().0);
+            assert!(!verify(opaque_false_fast!(x)).unwrap().0);
 
-            assert!(verify(opaque_true_medium!()).unwrap());
-            assert!(verify(opaque_true_medium!(x)).unwrap());
-            assert!(!verify(opaque_false_medium!()).unwrap());
-            assert!(!verify(opaque_false_medium!(x)).unwrap());
+            assert!(verify(opaque_true_medium!()).unwrap().0);
+            assert!(verify(opaque_true_medium!(x)).unwrap().0);
+            assert!(!verify(opaque_false_medium!()).unwrap().0);
+            assert!(!verify(opaque_false_medium!(x)).unwrap().0);
 
-            assert!(verify(opaque_true_heavy!()).unwrap());
-            assert!(verify(opaque_true_heavy!(x)).unwrap());
-            assert!(!verify(opaque_false_heavy!()).unwrap());
-            assert!(!verify(opaque_false_heavy!(x)).unwrap());
+            assert!(verify(opaque_true_heavy!()).unwrap().0);
+            assert!(verify(opaque_true_heavy!(x)).unwrap().0);
+            assert!(!verify(opaque_false_heavy!()).unwrap().0);
+            assert!(!verify(opaque_false_heavy!(x)).unwrap().0);
 
-            assert!(verify(opaque_true!()).unwrap());
-            assert!(verify(opaque_true!(x)).unwrap());
-            assert!(!verify(opaque_false!()).unwrap());
-            assert!(!verify(opaque_false!(x)).unwrap());
+            assert!(verify(opaque_true!()).unwrap().0);
+            assert!(verify(opaque_true!(x)).unwrap().0);
+            assert!(!verify(opaque_false!()).unwrap().0);
+            assert!(!verify(opaque_false!(x)).unwrap().0);
         }
     }
 }

@@ -13,6 +13,11 @@
 
 ## [Unreleased]
 
+### Added
+- `lib-unknown-opaque` 新增令牌聚合接口 `token_and` / `token_or`：对一组不透明谓词令牌归约求与 / 或并重新签发聚合令牌，逐一校验全部令牌（布尔维度不短路），摘要逐字节异或累积；`lib-unknown-errors` 新增 `ErrType::EmptyInput`，于空输入时返回。
+### Changed
+- **[BREAKING]** `lib-unknown-opaque` 的 `verify` 返回由 `Result<bool>` 改为 `Result<(bool, (u8, u8))>`：首项为布尔值，次项为输入摘要；迁移方式为以 `.0` 取布尔值。令牌格式同步变更（校验头 14 → 18 位、载荷改为 16 位摘要 + 30 位 nonce），旧格式令牌不兼容，须重新签发。
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

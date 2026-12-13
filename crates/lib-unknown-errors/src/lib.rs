@@ -270,6 +270,8 @@ pub enum ErrType {
     CargoFailed,
     /// 子进程无法启动（详细原因见 [`Error::context`]）。
     ProcessSpawnFailed,
+    /// 输入为空（如向聚合函数传入空切片）。
+    EmptyInput,
 }
 
 impl fmt::Display for ErrType {
@@ -325,6 +327,7 @@ impl fmt::Display for ErrType {
             ErrType::CompileFailed => f.write_str("compilation failed"),
             ErrType::CargoFailed => f.write_str("cargo command failed"),
             ErrType::ProcessSpawnFailed => f.write_str("failed to spawn process"),
+            ErrType::EmptyInput => f.write_str("empty input"),
         }
     }
 }
@@ -508,7 +511,8 @@ impl Hash for ErrType {
             | ErrType::Other
             | ErrType::CompileFailed
             | ErrType::CargoFailed
-            | ErrType::ProcessSpawnFailed => {}
+            | ErrType::ProcessSpawnFailed
+            | ErrType::EmptyInput => {}
         }
     }
 }

@@ -57,13 +57,13 @@ mod tests {
         for (f, s, not) in ALL {
             // x = 0 会命中 f_goldbach_even_split 的 even == 4 边界分支
             for &edge in &[0u64, 1, 2, u64::MAX] {
-                assert!(verify(f(edge, *not)).unwrap());
-                assert!(!verify(f(edge, !*not)).unwrap());
+                assert!(verify(f(edge, *not)).unwrap().0);
+                assert!(!verify(f(edge, !*not)).unwrap().0);
             }
 
             let i = Instant::now();
             for &val in &x {
-                assert!(verify(f(val, *not)).unwrap());
+                assert!(verify(f(val, *not)).unwrap().0);
             }
             println!("{s:<30}  {} ns", i.elapsed().as_nanos() / n as u128);
         }
