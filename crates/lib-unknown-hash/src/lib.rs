@@ -23,14 +23,14 @@ pub mod hashmap;
 hide_array_lazy!(static C : u64 = [0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9, 31, 13, 27, 41]);
 
 /// 32 字节分块的多泳道乘法链哈希器（兼容 `core::hash::Hasher`）。
-pub struct LightHasher {
+pub struct Hasher2612181 {
     h: [u64; 4],
     buf: [u8; 32],
     buf_len: u8,
     size: u64,
 }
 
-impl LightHasher {
+impl Hasher2612181 {
     /// 以显式种子构造哈希器；
     #[poly(inline = 0.7, cold = 0.05)]
     pub fn new(seed: u64) -> Self {
@@ -132,7 +132,7 @@ impl LightHasher {
     }
 }
 
-impl core::hash::Hasher for LightHasher {
+impl core::hash::Hasher for Hasher2612181 {
     #[poly(inline = 0.6)]
     fn finish(&self) -> u64 {
         let mut h = self.h;
@@ -162,33 +162,68 @@ impl core::hash::Hasher for LightHasher {
     fn write(&mut self, bytes: &[u8]) {
         self.write_bytes(bytes);
     }
+
+    // 数值类型统一使用固定小端编码，避免标准库默认 `to_ne_bytes()` 带来的
+    // 端序差异，以及 `usize` 在 32/64 位平台上的宽度差异。
+    // `write_length_prefix` 的默认实现会调用 `write_usize`，因此切片/数组的
+    // 长度前缀也会被统一编码为固定 8 字节。
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.write_bytes(&[i]);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.write_bytes(&i.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_bytes(&i.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.write_bytes(&i.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.write_bytes(&i.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_bytes(&(i as u64).to_le_bytes());
+    }
 }
 
-/// [`LightHasher`] 的 [`BuildHasher`](core::hash::BuildHasher) 工厂类型。
+/// [`Hasher2612181`] 的 [`BuildHasher`](core::hash::BuildHasher) 工厂类型。
 #[derive(Clone, Copy, Default)]
-pub struct LightBuildHasher {
-    /// 构造 [`LightHasher`] 时使用的基础种子。
+pub struct BuildHasher2612181 {
+    /// 构造 [`Hasher2612181`] 时使用的基础种子。
     pub seed: u64,
 }
 
-impl LightBuildHasher {
-    /// 以指定 `seed` 构造 [`LightBuildHasher`]。
+impl BuildHasher2612181 {
+    /// 以指定 `seed` 构造 [`BuildHasher2612181`]。
     #[inline(always)]
     pub const fn new(seed: u64) -> Self {
         Self { seed }
     }
 }
 
-impl core::hash::BuildHasher for LightBuildHasher {
-    type Hasher = LightHasher;
+impl core::hash::BuildHasher for BuildHasher2612181 {
+    type Hasher = Hasher2612181;
     #[inline(always)]
     fn build_hasher(&self) -> Self::Hasher {
-        LightHasher::new(self.seed)
+        Hasher2612181::new(self.seed)
     }
 }
 #[cfg(test)]
 mod tests {
-    use crate::{LightBuildHasher, LightHasher};
+    use crate::{BuildHasher2612181, Hasher2612181};
 
     #[test]
     fn test_hash() {
@@ -197,26 +232,54 @@ mod tests {
             id: u32,
             name: &'static str,
         }
-        let _h1: u64 = LightHasher::hash(&42_u64);
-        let _h2: u64 = LightHasher::hash("hello world");
-        let _h3: u64 = LightHasher::hash(&[1_u8, 2, 3, 4]);
+        let _h1: u64 = Hasher2612181::hash(&42_u64);
+        let _h2: u64 = Hasher2612181::hash("hello world");
+        let _h3: u64 = Hasher2612181::hash(&[1_u8, 2, 3, 4]);
 
         let user = User {
             id: 1,
             name: "Alice",
         };
-        let _h4: u64 = LightHasher::hash_with_seed(&user, 0x1234_5678);
+        let _h4: u64 = Hasher2612181::hash_with_seed(&user, 0x1234_5678);
 
         use core::hash::BuildHasher;
-        let builder = LightBuildHasher::new(0);
+        let builder = BuildHasher2612181::new(0);
         let _h5: u64 = builder.hash_one(&user);
         let _h6: u64 = builder.hash_one("hello world");
 
         assert_eq!(
-            LightHasher::hash("hello world"),
+            Hasher2612181::hash("hello world"),
             builder.hash_one("hello world")
         );
-        assert_ne!(LightHasher::hash(&0), 0);
+        assert_ne!(Hasher2612181::hash(&0), 0);
+
+        // 数值类型必须使用固定小端编码；与直接写入小端字节的结果一致，
+        // 不随目标端序或 usize 宽度变化。
+        use core::hash::Hasher;
+        fn raw_hash(f: impl FnOnce(&mut Hasher2612181)) -> u64 {
+            let mut h = Hasher2612181::new(0);
+            f(&mut h);
+            h.finish()
+        }
+        assert_eq!(
+            Hasher2612181::hash(&42u64),
+            raw_hash(|h| h.write(&42u64.to_le_bytes()))
+        );
+        assert_eq!(
+            Hasher2612181::hash(&42u32),
+            raw_hash(|h| h.write(&42u32.to_le_bytes()))
+        );
+        assert_eq!(
+            Hasher2612181::hash(&42usize),
+            raw_hash(|h| h.write(&(42u64).to_le_bytes()))
+        );
+        assert_eq!(
+            Hasher2612181::hash(&[1u8, 2, 3, 4]),
+            raw_hash(|h| {
+                h.write_usize(4);
+                h.write(&[1, 2, 3, 4]);
+            })
+        );
     }
 
     #[test]
@@ -229,14 +292,14 @@ mod tests {
         let iters = 1000u64;
 
         for _ in 0..10 {
-            let mut h = LightHasher::new(0);
+            let mut h = Hasher2612181::new(0);
             h.write(core::hint::black_box(&data));
             core::hint::black_box(h.finish());
         }
 
         let start = Instant::now();
         for _ in 0..iters {
-            let mut h = LightHasher::new(0);
+            let mut h = Hasher2612181::new(0);
             h.write(core::hint::black_box(&data));
             core::hint::black_box(h.finish());
         }

@@ -69,11 +69,11 @@ pub use lib_unknown_types as types;
 #[cfg(any(
     feature = "crypto",
     feature = "crypto-core",
-    feature = "crypto-mse",
-    feature = "crypto-mse2",
+    feature = "crypto-aac2612181",
+    feature = "crypto-aac2612182",
     feature = "crypto-chacha20"
 ))]
-/// 混淆密码（MSE 系列）、RFC 8439 ChaCha20 与填充/置换原语。详见 [`crypto`]。
+/// 混淆密码（AAC2612181 / AAC2612182 系列）、RFC 8439 ChaCha20 与填充/置换原语。详见 [`crypto`]。
 pub use lib_unknown_crypto as crypto;
 
 #[cfg(any(feature = "hash", feature = "hash-core", feature = "hash-hashmap",))]
@@ -84,9 +84,9 @@ pub use lib_unknown_hash as hash;
     feature = "encoding",
     feature = "encoding-hex",
     feature = "encoding-base64",
-    feature = "encoding-hb2",
+    feature = "encoding-e2612181",
 ))]
-/// hex / base64 / hb2 编码辅助。详见 [`encoding`]。
+/// hex / base64 / e2612181 编码辅助。详见 [`encoding`]。
 pub use lib_unknown_encoding as encoding;
 
 #[cfg(feature = "compiletest")]

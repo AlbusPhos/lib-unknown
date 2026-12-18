@@ -1,6 +1,6 @@
 # lib-unknown-encoding
 
-> **hex, base64 and hb2 encodings for lib-unknown.**
+> **hex, base64 and e2612181 encodings for lib-unknown.**
 
 [![Crates.io](https://img.shields.io/crates/v/lib-unknown-encoding?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-encoding)
 [![Docs.rs](https://img.shields.io/docsrs/lib-unknown-encoding?logo=docs.rs)](https://docs.rs/lib-unknown-encoding)
@@ -11,11 +11,11 @@
 
 `lib-unknown-encoding` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供面向 `no_std` 定容缓冲与可选 `alloc` 堆分配的轻量编解码原语（在门面启用 `"encoding"` 系列 feature 时经 `lib_unknown::encoding` 导出）。
 
-提供十六进制（`hex`）、RFC 4648 标准与 URL-safe `base64`，以及面向空白字符隐写的二值符号按索引扰动编码 `hb2`。
+提供十六进制（`hex`）、RFC 4648 标准与 URL-safe `base64`，以及面向空白字符隐写的二值符号按索引扰动编码 `e2612181`。
 
 ## 快速开始
 
-添加依赖（默认启用 `encoding` 聚合，含 hex / base64 / hb2）：
+添加依赖（默认启用 `encoding` 聚合，含 hex / base64 / e2612181）：
 
 ```toml
 [dependencies]
@@ -48,17 +48,17 @@ fn main() {}
 |:-----|:-------------|:---------|
 | `hex` | `encoding-hex` | 十六进制大小写编解码与长度计算（解码自动跳过非十六进制空白/分隔符） |
 | `base64` | `encoding-base64` | RFC 4648 标准与 URL-safe Base64 编解码（支持定容切片与 `alloc` `Vec` 接口） |
-| `hb2` | `encoding-hb2` | 将每个字节按大端序展开为 8 个二值符号并叠加索引扰动与 `mix8_2` 双射置换（默认符号表 `\0\n`） |
+| `e2612181` | `encoding-e2612181` | 将每个字节按大端序展开为 8 个二值符号并叠加索引扰动与 `mix8_2612183` 双射置换（默认符号表 `\0\n`） |
 
 ## 特性标志 (Feature Flags)
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
 | `alloc` | ❌ | 为各模块启用返回 `Vec<u8>` / `String` 的堆分配便捷接口 |
-| `encoding` | ✅ | 聚合启用 `encoding-hex`、`encoding-base64` 与 `encoding-hb2` |
+| `encoding` | ✅ | 聚合启用 `encoding-hex`、`encoding-base64` 与 `encoding-e2612181` |
 | `encoding-hex` | ✅ | 启用 `hex` 模块 |
 | `encoding-base64` | ✅ | 启用 `base64` 模块 |
-| `encoding-hb2` | ✅ | 启用 `hb2` 模块（依赖 `lib-unknown-crypto/crypto-core`） |
+| `encoding-e2612181` | ✅ | 启用 `e2612181` 模块（依赖 `lib-unknown-crypto/crypto-core`） |
 | `reproducible` | ❌ | 固定内部 `#[poly]` 编译期多态决策 |
 
 ## 平台与环境支持
@@ -69,7 +69,8 @@ fn main() {}
 ## 安全性边界
 
 - 所有解码器对恶意长度、表外字符与截断输入均保持内存安全且不 panic，按 `(已消耗输入字节, 已写入输出字节)` 截断或跳过非法符号；
-- `hb2` 为格式混淆与隐写编码，**不提供机密性或完整性保护**。
+- `e2612181` 为格式混淆与隐写编码，**不提供机密性或完整性保护**；
+- `e2612181`（及 Feature `encoding-e2612181`）中的 `2612181` 为开发日期编号（`26` 年 `12` 月 `18` 日第 `1` 个同类实现，格式 `年年月月日日X`）。该非标准自研实现**不承诺跨版本稳定**，编码格式与输出可能随版本变化，跨版本传输或持久化数据应固定版本或提供适配层。
 
 ## 开源协议 (License)
 

@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "hex, base64 and hb2 encodings for lib-unknown."
+description = "hex, base64 and e2612181 encodings for lib-unknown."
 documentation = "https://docs.rs/lib-unknown-encoding"
 readme = "README.md"
 keywords = ["no-std", "encoding", "base64", "hex"]
@@ -23,14 +23,14 @@ alloc = []
 reproducible = ["lib-unknown-polymorphism?/reproducible", "lib-unknown-crypto?/reproducible"]
 
 encoding-hex = ["dep:lib-unknown-polymorphism"]
-encoding-hb2 = [
+encoding-e2612181 = [
     "dep:lib-unknown-crypto",
     "dep:lib-unknown-polymorphism",
     "lib-unknown-crypto/crypto-core",
 ]
 encoding-base64 = ["dep:lib-unknown-polymorphism"]
 encoding = [
-    "encoding-hb2",
+    "encoding-e2612181",
     "encoding-hex",
     "encoding-base64",
 ]

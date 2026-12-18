@@ -18,11 +18,11 @@ pub mod core;
 #[cfg(feature = "crypto-chacha20")]
 pub mod chacha20;
 
-/// MSE 第一代：字节级链式混淆（无盒 / 无动态盒 / 完整版及其逆）。
-#[cfg(feature = "crypto-mse")]
-pub mod mse;
-/// MSE2：64 字节块、32 字节密钥、64 位 nonce 的分组混淆（PKCS#7 对齐）。
-#[cfg(feature = "crypto-mse2")]
-pub mod mse2;
+/// AAC2612181（Anti Analysis Crypto 第一代）：字节级链式混淆（无盒 / 无动态盒 / 完整版及其逆）。
+#[cfg(feature = "crypto-aac2612181")]
+pub mod aac2612181;
+/// AAC2612182（Anti Analysis Crypto 第二代）：64 字节块、32 字节密钥、64 位 nonce 的分组混淆（PKCS#7 对齐）。
+#[cfg(feature = "crypto-aac2612182")]
+pub mod aac2612182;
 
 lib_unknown_polymorphism::poly_track_env!();

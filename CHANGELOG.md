@@ -14,7 +14,28 @@
 ## [Unreleased]
 
 ### Added
+- `types::buffer` 新增 `FixedWidthPrimitive` 标记 trait（覆盖 `u8`–`u128` / `i8`–`i128`，不含指针宽度的 `usize` / `isize`），用于约束跨类型字节流与端序转换接口；外部不可实现。
+
+### Changed
+- **[BREAKING]** 非标准自研实现的模块、函数、类型与 Feature 统一改用开发日期编号命名（格式 `年年月月日日X`，见 `CONTRIBUTING.md` 2.4 节）：
+  - `lib-unknown-crypto`：`mse` → `aac2612181`（函数 `mse` / `imse` / `mse_no_s` / `imse_no_s` / `mse_no_ps` / `imse_no_ps` → `aac2612181` / `iaac2612181` / `aac2612181_no_s` / `iaac2612181_no_s` / `aac2612181_no_ps` / `iaac2612181_no_ps`）；`mse2` → `aac2612182`（`mse2` / `imse2` → `aac2612182` / `iaac2612182`）；Feature `crypto-mse` / `crypto-mse2` → `crypto-aac2612181` / `crypto-aac2612182`。
+  - `lib-unknown-crypto::core`：`mix2` → `mix2612183`（`mix8_2` / `mix16_2` / `mix32_2` / `mix64_2` / `mix128_2` 及逆函数 `inv_mix*_2` → `mix8_2612183` / `mix16_2612183` / `mix32_2612183` / `mix64_2612183` / `mix128_2612183` 及 `inv_mix*_2612183`）；`rp` → `rp2612181`（`rp8`–`rp128`、`rpp8`–`rpp128` → `rp2612181_*`、`rpp2612181_*`）。
+  - `lib-unknown-encoding`：`hb2` → `e2612181`（`hb2_encode` / `hb2_decode` / `hb2_encode_to_vec` / `hb2_decode_to_vec` → `e2612181_encode` / `e2612181_decode` / `e2612181_encode_to_vec` / `e2612181_decode_to_vec`）；Feature `encoding-hb2` → `encoding-e2612181`。
+  - `lib-unknown-hash`：`LightHasher` → `Hasher2612181`，`LightBuildHasher` → `BuildHasher2612181`。
+- **[BREAKING]** `crypto::core::Key` 对 `usize` / `isize` 改为固定 8 字节小端编码（`usize` 零扩展为 `u64`、`isize` 符号扩展为 `i64` 后再编码），保证同一数值在 32/64 位平台产生一致密钥字节；32 位平台上以指针宽度整数作为密钥的结果会变化。
+- **[BREAKING]** `types::buffer` 的 `extend_from_zeroable_primitive_slice` / `extend_from_zeroable_primitive_slice_le` / `extend_from_zeroable_primitive_slice_be` 现要求源与目标类型均实现 `FixedWidthPrimitive`，不再接受 `usize` / `isize`；仅约束 `ZeroablePrimitive` 的泛型代码或使用指针宽度类型调用这些接口的代码需调整。
+- **[BREAKING]** `hash::Hasher2612181` 的整数写入统一采用固定小端编码，`usize` 固定按 8 字节写入（切片长度前缀同步固定为 8 字节），避免主机端序与指针宽度差异；32 位及大端平台上的哈希值会变化，64 位小端平台的固定位宽整数哈希不变。
+- **[BREAKING]** `rand` 的 `usize` / `isize` 区间采样（`SampleRange`、`choose` / `choose_mut` 等）统一改用固定 64 位随机源，`Random for usize/isize` 按目标位宽取数；32 位平台上相关随机序列与结果会变化，并使 32/64 位平台在可表示范围内的采样结果一致。
+- 文档补充 `crypto::core::Key` 的整数编码与指针宽度类型约定，并新增 `CONTRIBUTING.md` 2.4 节“非标准自研实现的时间代号与稳定性约定”：此类实现不承诺跨版本稳定，输出结果、数据格式与公开 API 可能随版本调整。
+
+### Fixed
+- 修复 `types::buffer` 跨位宽端序转换在源与目标元素宽度不一致时的错误：此前按 `max(size_of::<M>(), size_of::<T>())` 分组反转，现依次按源、目标元素宽度反转，使 `M == T` 保持数值不变、`M > T` 按目标宽度拆分、`M < T` 按目标宽度合并且结果与主机端序无关。
+
+## [0.8.1] - 2026-12-13
+
+### Added
 - `lib-unknown-opaque` 新增令牌聚合接口 `token_and` / `token_or`：对一组不透明谓词令牌归约求与 / 或并重新签发聚合令牌，逐一校验全部令牌（布尔维度不短路），摘要逐字节异或累积；`lib-unknown-errors` 新增 `ErrType::EmptyInput`，于空输入时返回。
+
 ### Changed
 - **[BREAKING]** `lib-unknown-opaque` 的 `verify` 返回由 `Result<bool>` 改为 `Result<(bool, (u8, u8))>`：首项为布尔值，次项为输入摘要；迁移方式为以 `.0` 取布尔值。令牌格式同步变更（校验头 14 → 18 位、载荷改为 16 位摘要 + 30 位 nonce），旧格式令牌不兼容，须重新签发。
 
@@ -525,7 +546,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.7.2
 [0.7.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...v0.7.1

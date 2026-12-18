@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// src/crypto/mse2.rs
+// src/crypto/aac2612182.rs
 
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
@@ -8,7 +8,7 @@ use super::core::boxs::{DYB, P1, P2, S1, S2};
 use super::core::mix::mix64;
 use super::core::padding::{pkcs7_pad, pkcs7_unpad};
 use super::core::rotate::{f_rotate_left_u64, f_rotate_right_u64};
-use super::core::rp::{rp64, rpp64, rpp128};
+use super::core::rp2612181::{rp2612181_64, rpp2612181_64, rpp2612181_128};
 use super::core::{Key, shuffle_with};
 use crate::core::inv_mul::inv_mul64;
 use core::hint::black_box;
@@ -33,14 +33,14 @@ fn write_u64_le(buf: &mut [u8], offset: usize, val: u64) {
     buf[offset..offset + 8].copy_from_slice(&val.to_le_bytes());
 }
 
-struct Mse2<const N: usize> {
+struct Aac2612182<const N: usize> {
     s: [u64; 4],
     prev: u64,
     sb: DYB<256>,
     pb: DYB<8>,
 }
 
-impl<const N: usize> Mse2<N> {
+impl<const N: usize> Aac2612182<N> {
     #[poly(inline = 0.2, cold = 0.05)]
     fn new(k: &[u8; 32], nonce: u64) -> Self {
         lib_unknown_hide::hide_array_lazy! {
@@ -60,12 +60,12 @@ impl<const N: usize> Mse2<N> {
             let box_mask = (S2[(i * 13 + (nonce as usize)) & 0xFF] as u64)
                 | ((P2[i & 7] as u64) << 8)
                 | ((i as u64) << 32);
-            acc0 = rp64(acc0 ^ w.wrapping_add(box_mask));
+            acc0 = rp2612181_64(acc0 ^ w.wrapping_add(box_mask));
             acc1 = acc1.wrapping_add(mix64(w ^ acc0 ^ box_mask));
         }
 
         let seed = ((acc1 as u128) << 64) | (acc0 as u128);
-        let [x1, x2] = rpp128(seed);
+        let [x1, x2] = rpp2612181_128(seed);
 
         let mut state = Self {
             s: [
@@ -96,7 +96,7 @@ impl<const N: usize> Mse2<N> {
     }
 
     #[inline(always)]
-    fn mix2(&mut self, a: usize, b: usize, c: usize, d: usize) {
+    fn mix_state(&mut self, a: usize, b: usize, c: usize, d: usize) {
         self.s[a] = self.s[a].wrapping_add(self.s[b]);
         self.s[d] ^= self.s[a];
         self.s[d] = self.s[d].rotate_left(32);
@@ -116,7 +116,7 @@ impl<const N: usize> Mse2<N> {
 
     #[inline(always)]
     fn mix3(&mut self) {
-        let seed128 = rpp64(self.prev ^ self.s[0].wrapping_add(self.s[2]));
+        let seed128 = rpp2612181_64(self.prev ^ self.s[0].wrapping_add(self.s[2]));
         self.s = shuffle_with(self.s, seed128);
 
         let dyn_seed = (seed128 as u64) ^ ((seed128 >> 32) as u64) ^ self.s[1];
@@ -145,7 +145,7 @@ impl<const N: usize> Mse2<N> {
 
     #[poly(inline = 0.6)]
     fn round(&mut self) {
-        let expanded = rpp64(self.prev);
+        let expanded = rpp2612181_64(self.prev);
         let e0 = expanded as u64;
         let e1 = (expanded >> 64) as u64;
 
@@ -157,11 +157,11 @@ impl<const N: usize> Mse2<N> {
         let initial = self.s;
 
         self.mix1();
-        self.mix2(0, 1, 2, 3);
+        self.mix_state(0, 1, 2, 3);
         self.mix3();
 
         self.mix1();
-        self.mix2(0, 2, 1, 3);
+        self.mix_state(0, 2, 1, 3);
         self.mix3();
 
         for (s_val, ini) in self.s.iter_mut().zip(initial) {
@@ -206,7 +206,7 @@ impl<const N: usize> Mse2<N> {
         let a = ct[0].wrapping_add(ct[4]) ^ f_rotate_left_u64(ct[2], 17);
         let b = ct[1].wrapping_add(ct[5]) ^ f_rotate_left_u64(ct[3], 39);
         let d = ct[6].wrapping_mul(ct[7] | 1) ^ self.prev;
-        self.prev = rp64(a ^ b.wrapping_mul(d | 1));
+        self.prev = rp2612181_64(a ^ b.wrapping_mul(d | 1));
     }
 
     #[poly(inline = 0.2)]
@@ -323,7 +323,7 @@ impl<const N: usize> Mse2<N> {
     }
 }
 
-/// MSE2（64 字节块、32 字节密钥、64 位 nonce）：对 `src`（含尾部任意长度）
+/// AAC2612182（64 字节块、32 字节密钥、64 位 nonce）：对 `src`（含尾部任意长度）
 /// 做 PKCS#7 填充并逐块加密写入 `dest`，返回填充后的总长度。
 ///
 /// # Errors
@@ -331,13 +331,13 @@ impl<const N: usize> Mse2<N> {
 /// - 当 `pkcs7_pad` 的填充规则被违反或 `dest` 容量不足时，透传对应的错误变体；
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.6)]
-pub fn mse2<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
+pub fn aac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
 
     let k = key.into_key(true)?;
     let total_len = pkcs7_pad(src, dest, BLK_SZ)?;
 
-    let mut st: Mse2<4> = Mse2::new(&k, nonce);
+    let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
 
     for chunk in dest[..total_len].as_chunks_mut::<BLK_SZ>().0 {
         let mut words = [0u64; 8];
@@ -355,7 +355,7 @@ pub fn mse2<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Resu
     Ok(total_len)
 }
 
-/// [`mse2`] 的逆过程：`src` 必须为已填充密文（长度为 64 字节的整数倍且非空），
+/// [`aac2612182`] 的逆过程：`src` 必须为已填充密文（长度为 64 字节的整数倍且非空），
 /// 解密最后一个块用于还原填充长度，前缀块逐块解密写入 `dest`，返回明文长度。
 ///
 /// # Errors
@@ -367,7 +367,7 @@ pub fn mse2<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Resu
 /// - 当 `dest` 容量不足时返回 [`ErrType::BufferTooSmall`]；
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.2)]
-pub fn imse2<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
+pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
 
     ensure!(
@@ -398,7 +398,7 @@ pub fn imse2<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Res
     );
 
     let k = key.into_key(true)?;
-    let mut st: Mse2<4> = Mse2::new(&k, nonce);
+    let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
 
     for (src_chunk, dst_chunk) in src[..prefix_len]
         .as_chunks::<BLK_SZ>()
@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mse2_aligned_64b_blocks() {
+    fn test_aac2612182_aligned_64b_blocks() {
         let key = 0xDEADBEEF_CAFEBABE_01234567_89ABCDEF_u128;
         let nonce = 0x1122_3344_5566_7788_u64;
 
@@ -480,17 +480,17 @@ mod tests {
         let mut ct = [0u8; 320]; // PKCS#7 填充后为 256 + 64 = 320 字节
         let mut dec = [0u8; 256];
 
-        let ct_len = mse2(&pt, &mut ct, key, nonce).unwrap();
+        let ct_len = aac2612182(&pt, &mut ct, key, nonce).unwrap();
         assert_eq!(ct_len, 320);
         assert_ne!(&ct[..256], &pt[..]);
 
-        let pt_len = imse2(&ct[..ct_len], &mut dec, key, nonce).unwrap();
+        let pt_len = iaac2612182(&ct[..ct_len], &mut dec, key, nonce).unwrap();
         assert_eq!(pt_len, 256);
         assert_eq!(dec, pt);
     }
 
     #[test]
-    fn test_mse2_unaligned() {
+    fn test_aac2612182_unaligned() {
         let key = [0x5Au8; 64];
         let nonce = 0xA5A5_5A5A_F0F0_0F0F_u64;
 
@@ -502,17 +502,17 @@ mod tests {
         let mut ct = [0u8; 192]; // 155 对齐到 64 字节后为 192 字节
         let mut dec = [0u8; 155];
 
-        let ct_len = mse2(&pt, &mut ct, key, nonce).unwrap();
+        let ct_len = aac2612182(&pt, &mut ct, key, nonce).unwrap();
         assert_eq!(ct_len, 192);
         assert_ne!(&ct[..155], &pt[..]);
 
-        let pt_len = imse2(&ct[..ct_len], &mut dec, key, nonce).unwrap();
+        let pt_len = iaac2612182(&ct[..ct_len], &mut dec, key, nonce).unwrap();
         assert_eq!(pt_len, 155);
         assert_eq!(dec, pt);
     }
 
     #[test]
-    fn test_mse2_intra_block_and_inter_block_avalanche() {
+    fn test_aac2612182_intra_block_and_inter_block_avalanche() {
         let key = 0x99887766_55443322_1100FFEE_DDCCBBAA_u128;
         let nonce = 42u64;
 
@@ -524,8 +524,8 @@ mod tests {
             let mut ct1 = [0u8; 192];
             let mut ct2 = [0u8; 192];
 
-            mse2(&pt1, &mut ct1, key, nonce).unwrap();
-            mse2(&pt2, &mut ct2, key, nonce).unwrap();
+            aac2612182(&pt1, &mut ct1, key, nonce).unwrap();
+            aac2612182(&pt2, &mut ct2, key, nonce).unwrap();
 
             for w_idx in 0..8 {
                 let range = (w_idx * 8)..((w_idx + 1) * 8);
@@ -560,15 +560,15 @@ mod tests {
         let s = std::time::Instant::now();
         let mut ct_len = 0;
         for i in 0..black_box(I) {
-            ct_len = mse2(&src, &mut ct, key, i).unwrap();
+            ct_len = aac2612182(&src, &mut ct, key, i).unwrap();
         }
-        println!("mse2: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
+        println!("aac2612182: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
 
         let s = std::time::Instant::now();
         for _ in 0..black_box(I) {
-            imse2(&ct[..ct_len], &mut dec, key, I - 1).unwrap();
+            iaac2612182(&ct[..ct_len], &mut dec, key, I - 1).unwrap();
         }
-        println!("imse2: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
+        println!("iaac2612182: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
 
         assert_eq!(src, dec);
     }

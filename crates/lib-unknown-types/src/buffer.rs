@@ -75,6 +75,25 @@ impl_zeroable_primitive!(
     u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
 );
 
+/// 固定位宽原始类型标记（不包含指针宽度的 `usize` / `isize`）。
+///
+/// 用于跨类型字节流与端序转换接口。`usize` / `isize` 的宽度随目标平台变化，
+/// 若允许其参与字节流转换，同一份逻辑数据在 32 位与 64 位平台会产生不同的
+/// 字节长度与元素内容；因此这类协议型接口只接受固定位宽类型。
+///
+/// 该 Trait 由 [`ZeroablePrimitive`] 封闭体系自动封闭，外部不可实现。
+pub trait FixedWidthPrimitive: ZeroablePrimitive {}
+
+macro_rules! impl_fixed_width_primitive {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl FixedWidthPrimitive for $t {}
+        )*
+    };
+}
+
+impl_fixed_width_primitive!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128);
+
 /// 安全容器操作的统一返回类型。
 ///
 /// # Feature Requirement
@@ -103,9 +122,8 @@ pub type BufferResult<T = ()> = lib_unknown_errors::Result<T>;
 
 /// 将 `bytes` 按 `chunk_size` 字节分组并就地反转（仅在目标端序与主机端序不同时使用）。
 ///
-/// `chunk_size` 由 `_le` / `_be` 路径取 `max(size_of::<M>(), size_of::<T>())`；
-/// 基础整数宽度均为 2 的幂，且调用前已验证字节总长为 `size_of::<T>()` 的整数倍，
-/// 因此 `bytes.len()` 必为 `chunk_size` 的整数倍。
+/// `chunk_size` 取 `size_of::<M>()` 或 `size_of::<T>()`；基础整数宽度均为 2 的幂，
+/// 且调用前已验证字节总长为对应元素宽度的整数倍。
 #[inline]
 fn reverse_endian_chunks(bytes: &mut [u8], chunk_size: usize) {
     if chunk_size <= 1 {
@@ -345,17 +363,22 @@ pub trait Buffer<T: ZeroablePrimitive = u8>:
     /// - 当追加后总长度超出容量时返回 [`ErrType::CapacityExceeded`]，容器内容不变。
     fn extend_from_slice(&mut self, other: &[T]) -> BufferResult;
 
-    /// 按本机字节序（Native Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+    /// 按本机字节序（Native Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
+    ///
+    /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
     ///
     /// # Errors
     ///
     /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
     /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
     #[poly(inline = 0.2)]
-    fn extend_from_zeroable_primitive_slice<M: ZeroablePrimitive>(
+    fn extend_from_zeroable_primitive_slice<M: FixedWidthPrimitive>(
         &mut self,
         other: &[M],
-    ) -> BufferResult {
+    ) -> BufferResult
+    where
+        T: FixedWidthPrimitive,
+    {
         let elem_size = core::mem::size_of::<T>();
         let byte_len = core::mem::size_of_val(other);
 
@@ -409,56 +432,70 @@ pub trait Buffer<T: ZeroablePrimitive = u8>:
         }
     }
 
-    /// 按小端字节序（Little Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+    /// 按小端字节序（Little Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
     ///
-    /// 端序转换的分组宽度取 `max(size_of::<M>(), size_of::<T>())`：
+    /// 语义与主机端序无关：先将每个源值按小端编码为字节流，再按目标元素宽度 `T`
+    /// 以小端解释为 `T` 值追加：
     ///
-    /// - `M` 与 `T` 同宽（或其中一侧为 1 字节）时，按较宽一侧逐元素转换；
-    /// - `M > T`（源更宽）时，容器字节序列等于每个源值按小端编码后的拼接；
-    /// - `M < T`（目标更宽）时，把源字节流按 `T` 大小分组，解释为目标宽度的
-    ///   小端值（因此结果数值会随主机端序不同而变化）。
+    /// - `M == T`：保留数值不变；
+    /// - `T` 为 `u8`：容器字节序列等于源值小端编码后的拼接；
+    /// - `M > T`：源值的小端编码按 `T` 宽度拆分为多个目标值；
+    /// - `M < T`：源值的小端编码按 `T` 宽度合并并解释为目标值。
+    ///
+    /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
     ///
     /// # Errors
     ///
     /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
     /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
     #[inline]
-    fn extend_from_zeroable_primitive_slice_le<M: ZeroablePrimitive>(
+    fn extend_from_zeroable_primitive_slice_le<M: FixedWidthPrimitive>(
         &mut self,
         other: &[M],
-    ) -> BufferResult {
+    ) -> BufferResult
+    where
+        T: FixedWidthPrimitive,
+    {
         let old_byte_len = self.len() * core::mem::size_of::<T>();
         self.extend_from_zeroable_primitive_slice(other)?;
         if cfg!(target_endian = "big") {
-            let chunk_size = core::cmp::max(core::mem::size_of::<M>(), core::mem::size_of::<T>());
-            reverse_endian_chunks(&mut self.as_mut_byte_slice()[old_byte_len..], chunk_size);
+            let added = &mut self.as_mut_byte_slice()[old_byte_len..];
+            reverse_endian_chunks(added, core::mem::size_of::<M>());
+            reverse_endian_chunks(added, core::mem::size_of::<T>());
         }
         Ok(())
     }
 
-    /// 按大端字节序（Big Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+    /// 按大端字节序（Big Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
     ///
-    /// 端序转换的分组宽度取 `max(size_of::<M>(), size_of::<T>())`：
+    /// 语义与主机端序无关：先将每个源值按大端编码为字节流，再按目标元素宽度 `T`
+    /// 以大端解释为 `T` 值追加：
     ///
-    /// - `M` 与 `T` 同宽（或其中一侧为 1 字节）时，按较宽一侧逐元素转换；
-    /// - `M > T`（源更宽）时，容器字节序列等于每个源值按大端编码后的拼接；
-    /// - `M < T`（目标更宽）时，把源字节流按 `T` 大小分组，解释为目标宽度的
-    ///   大端值（因此结果数值会随主机端序不同而变化）。
+    /// - `M == T`：保留数值不变；
+    /// - `T` 为 `u8`：容器字节序列等于源值大端编码后的拼接；
+    /// - `M > T`：源值的大端编码按 `T` 宽度拆分为多个目标值；
+    /// - `M < T`：源值的大端编码按 `T` 宽度合并并解释为目标值。
+    ///
+    /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
     ///
     /// # Errors
     ///
     /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
     /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
     #[inline]
-    fn extend_from_zeroable_primitive_slice_be<M: ZeroablePrimitive>(
+    fn extend_from_zeroable_primitive_slice_be<M: FixedWidthPrimitive>(
         &mut self,
         other: &[M],
-    ) -> BufferResult {
+    ) -> BufferResult
+    where
+        T: FixedWidthPrimitive,
+    {
         let old_byte_len = self.len() * core::mem::size_of::<T>();
         self.extend_from_zeroable_primitive_slice(other)?;
         if cfg!(target_endian = "little") {
-            let chunk_size = core::cmp::max(core::mem::size_of::<M>(), core::mem::size_of::<T>());
-            reverse_endian_chunks(&mut self.as_mut_byte_slice()[old_byte_len..], chunk_size);
+            let added = &mut self.as_mut_byte_slice()[old_byte_len..];
+            reverse_endian_chunks(added, core::mem::size_of::<M>());
+            reverse_endian_chunks(added, core::mem::size_of::<T>());
         }
         Ok(())
     }
@@ -799,17 +836,22 @@ macro_rules! impl_secure_buffer {
                 Ok(())
             }
 
-            /// 按本机字节序（Native Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+            /// 按本机字节序（Native Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
+            ///
+            /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
             ///
             /// # Errors
             ///
             /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
             /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
             #[poly(inline = 0.2)]
-            pub fn extend_from_zeroable_primitive_slice<M: ZeroablePrimitive>(
+            pub fn extend_from_zeroable_primitive_slice<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 let elem_size = core::mem::size_of::<T>();
                 let byte_len = core::mem::size_of_val(other);
 
@@ -852,64 +894,70 @@ macro_rules! impl_secure_buffer {
                 Ok(())
             }
 
-            /// 按小端字节序（Little Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+            /// 按小端字节序（Little Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
             ///
-            /// 端序转换的分组宽度取 `max(size_of::<M>(), size_of::<T>())`：
+            /// 语义与主机端序无关：先将每个源值按小端编码为字节流，再按目标元素宽度 `T`
+            /// 以小端解释为 `T` 值追加。
             ///
-            /// - `M` 与 `T` 同宽（或其中一侧为 1 字节）时，按较宽一侧逐元素转换；
-            /// - `M > T`（源更宽）时，容器字节序列等于每个源值按小端编码后的拼接；
-            /// - `M < T`（目标更宽）时，把源字节流按 `T` 大小分组，解释为目标宽度的
-            ///   小端值（因此结果数值会随主机端序不同而变化）。
+            /// - `M == T`：保留数值不变；
+            /// - `T` 为 `u8`：容器字节序列等于源值小端编码后的拼接；
+            /// - `M > T`：源值的小端编码按 `T` 宽度拆分为多个目标值；
+            /// - `M < T`：源值的小端编码按 `T` 宽度合并并解释为目标值。
+            ///
+            /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
             ///
             /// # Errors
             ///
             /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
             /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
             #[inline]
-            pub fn extend_from_zeroable_primitive_slice_le<M: ZeroablePrimitive>(
+            pub fn extend_from_zeroable_primitive_slice_le<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 let old_byte_len = self.len * core::mem::size_of::<T>();
                 self.extend_from_zeroable_primitive_slice(other)?;
                 if cfg!(target_endian = "big") {
-                    let chunk_size =
-                        core::cmp::max(core::mem::size_of::<M>(), core::mem::size_of::<T>());
-                    reverse_endian_chunks(
-                        &mut self.as_mut_byte_slice()[old_byte_len..],
-                        chunk_size,
-                    );
+                    let added = &mut self.as_mut_byte_slice()[old_byte_len..];
+                    reverse_endian_chunks(added, core::mem::size_of::<M>());
+                    reverse_endian_chunks(added, core::mem::size_of::<T>());
                 }
                 Ok(())
             }
 
-            /// 按大端字节序（Big Endian）将任意 [`ZeroablePrimitive`] 切片的字节数据追加到容器中。
+            /// 按大端字节序（Big Endian）将任意 [`FixedWidthPrimitive`] 切片的字节数据追加到容器中。
             ///
-            /// 端序转换的分组宽度取 `max(size_of::<M>(), size_of::<T>())`：
+            /// 语义与主机端序无关：先将每个源值按大端编码为字节流，再按目标元素宽度 `T`
+            /// 以大端解释为 `T` 值追加。
             ///
-            /// - `M` 与 `T` 同宽（或其中一侧为 1 字节）时，按较宽一侧逐元素转换；
-            /// - `M > T`（源更宽）时，容器字节序列等于每个源值按大端编码后的拼接；
-            /// - `M < T`（目标更宽）时，把源字节流按 `T` 大小分组，解释为目标宽度的
-            ///   大端值（因此结果数值会随主机端序不同而变化）。
+            /// - `M == T`：保留数值不变；
+            /// - `T` 为 `u8`：容器字节序列等于源值大端编码后的拼接；
+            /// - `M > T`：源值的大端编码按 `T` 宽度拆分为多个目标值；
+            /// - `M < T`：源值的大端编码按 `T` 宽度合并并解释为目标值。
+            ///
+            /// `usize` / `isize` 不实现 [`FixedWidthPrimitive`]，不能用于此跨类型转换。
             ///
             /// # Errors
             ///
             /// - 当 `other` 的总字节数不是 `size_of::<T>()` 的整数倍时，返回 [`ErrType::UnalignedByteLength`]，容器内容不变。
             /// - 当追加后总元素长度超出容量时，返回 [`ErrType::CapacityExceeded`]，容器内容不变。
             #[inline]
-            pub fn extend_from_zeroable_primitive_slice_be<M: ZeroablePrimitive>(
+            pub fn extend_from_zeroable_primitive_slice_be<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 let old_byte_len = self.len * core::mem::size_of::<T>();
                 self.extend_from_zeroable_primitive_slice(other)?;
                 if cfg!(target_endian = "little") {
-                    let chunk_size =
-                        core::cmp::max(core::mem::size_of::<M>(), core::mem::size_of::<T>());
-                    reverse_endian_chunks(
-                        &mut self.as_mut_byte_slice()[old_byte_len..],
-                        chunk_size,
-                    );
+                    let added = &mut self.as_mut_byte_slice()[old_byte_len..];
+                    reverse_endian_chunks(added, core::mem::size_of::<M>());
+                    reverse_endian_chunks(added, core::mem::size_of::<T>());
                 }
                 Ok(())
             }
@@ -1121,25 +1169,34 @@ macro_rules! impl_secure_buffer {
                 self.extend_from_slice(other)
             }
             #[poly]
-            fn extend_from_zeroable_primitive_slice<M: ZeroablePrimitive>(
+            fn extend_from_zeroable_primitive_slice<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 self.extend_from_zeroable_primitive_slice(other)
             }
             #[inline]
-            fn extend_from_zeroable_primitive_slice_le<M: ZeroablePrimitive>(
+            fn extend_from_zeroable_primitive_slice_le<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 self.extend_from_zeroable_primitive_slice_le(other)
             }
 
             #[inline]
-            fn extend_from_zeroable_primitive_slice_be<M: ZeroablePrimitive>(
+            fn extend_from_zeroable_primitive_slice_be<M: FixedWidthPrimitive>(
                 &mut self,
                 other: &[M],
-            ) -> BufferResult {
+            ) -> BufferResult
+            where
+                T: FixedWidthPrimitive,
+            {
                 self.extend_from_zeroable_primitive_slice_be(other)
             }
             #[poly(inline = 0.9)]
@@ -1500,38 +1557,71 @@ mod tests {
 
     #[test]
     fn test_extend_from_zeroable_primitive_slice_endianness_mismatched_widths() {
-        // 源更宽：u64 -> u32。容器字节序列应等于源值按目标端序编码后的拼接。
+        // 同宽类型转换应保持数值不变，与主机端序无关。
+        let words: [u32; 2] = [0x1122_3344, 0x5566_7788];
+        let mut same_le = StackU32::<2>::new();
+        same_le
+            .extend_from_zeroable_primitive_slice_le(&words)
+            .unwrap();
+        assert_eq!(same_le.as_slice(), &words);
+        let mut same_be = StackU32::<2>::new();
+        same_be
+            .extend_from_zeroable_primitive_slice_be(&words)
+            .unwrap();
+        assert_eq!(same_be.as_slice(), &words);
+
+        // 源更宽：u64 -> u32。按指定端序编码为字节流，再按同端序按 u32 宽度拆分。
         let word = 0x1122_3344_5566_7788u64;
 
         let mut be_u32 = StackU32::<2>::new();
         be_u32
             .extend_from_zeroable_primitive_slice_be(&[word])
             .unwrap();
-        assert_eq!(be_u32.as_byte_slice(), &word.to_be_bytes());
+        assert_eq!(be_u32.as_slice(), &[0x1122_3344, 0x5566_7788]);
 
         let mut le_u32 = StackU32::<2>::new();
         le_u32
             .extend_from_zeroable_primitive_slice_le(&[word])
             .unwrap();
-        assert_eq!(le_u32.as_byte_slice(), &word.to_le_bytes());
+        assert_eq!(le_u32.as_slice(), &[0x5566_7788, 0x1122_3344]);
 
-        // 目标更宽：u32 -> u64。源字节流按 u64 分组后，以目标端序解释。
-        let words: [u32; 2] = [0x1122_3344, 0x5566_7788];
-        let mut native = [0u8; 8];
-        native[..4].copy_from_slice(&words[0].to_ne_bytes());
-        native[4..].copy_from_slice(&words[1].to_ne_bytes());
+        // 目标为字节容器时，字节序列等于源值指定端序编码后的拼接。
+        let mut be_bytes = StackBytes::<8>::new();
+        be_bytes
+            .extend_from_zeroable_primitive_slice_be(&[word])
+            .unwrap();
+        assert_eq!(be_bytes.as_slice(), &word.to_be_bytes());
+        let mut le_bytes = StackBytes::<8>::new();
+        le_bytes
+            .extend_from_zeroable_primitive_slice_le(&[word])
+            .unwrap();
+        assert_eq!(le_bytes.as_slice(), &word.to_le_bytes());
 
+        // 目标更宽：u32 -> u64。源值按指定端序编码后拼接，再按同端序解释为 u64。
         let mut be_u64 = StackU64::<1>::new();
         be_u64
             .extend_from_zeroable_primitive_slice_be(&words)
             .unwrap();
-        assert_eq!(be_u64.as_slice(), &[u64::from_be_bytes(native)]);
+        assert_eq!(be_u64.as_slice(), &[0x1122_3344_5566_7788]);
 
         let mut le_u64 = StackU64::<1>::new();
         le_u64
             .extend_from_zeroable_primitive_slice_le(&words)
             .unwrap();
-        assert_eq!(le_u64.as_slice(), &[u64::from_le_bytes(native)]);
+        assert_eq!(le_u64.as_slice(), &[0x5566_7788_1122_3344]);
+
+        // 不同宽度的窄转宽也保持端序语义一致。
+        let mut le_small = StackU64::<1>::new();
+        le_small
+            .extend_from_zeroable_primitive_slice_le(&[1u16, 2, 3, 4])
+            .unwrap();
+        assert_eq!(le_small.as_slice(), &[0x0004_0003_0002_0001]);
+
+        let mut be_small = StackU64::<1>::new();
+        be_small
+            .extend_from_zeroable_primitive_slice_be(&[1u16, 2, 3, 4])
+            .unwrap();
+        assert_eq!(be_small.as_slice(), &[0x0001_0002_0003_0004]);
     }
 
     #[test]

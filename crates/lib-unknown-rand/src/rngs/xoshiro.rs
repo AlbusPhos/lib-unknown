@@ -4,13 +4,13 @@ use lib_unknown_polymorphism::poly;
 
 #[cfg(feature = "rand-core")]
 use super::super::core::RngCore;
-use lib_unknown_crypto::core::rp::rpp128;
+use lib_unknown_crypto::core::rp2612181::rpp2612181_128;
 #[cfg(feature = "rand-seed")]
 use lib_unknown_seed::seed128;
 
 #[poly(inline = 0.7, cold = 0.05)]
 const fn seed_to_state4(seed: u128) -> [u64; 4] {
-    let [a, b] = rpp128(seed);
+    let [a, b] = rpp2612181_128(seed);
     [
         a as u64 | 1,
         (a >> 64) as u64 | 2,
@@ -21,7 +21,7 @@ const fn seed_to_state4(seed: u128) -> [u64; 4] {
 
 #[poly(inline = 0.9, cold = 0.05)]
 const fn seed_to_state2(seed: u128) -> [u64; 2] {
-    let [a, b] = rpp128(seed);
+    let [a, b] = rpp2612181_128(seed);
     [a as u64 | 1, b as u64 | 2]
 }
 

@@ -302,8 +302,39 @@ macro_rules! impl_random_int {
 }
 
 impl_random_int!(next_u32  => u8, u16, u32, i8, i16, i32);
-impl_random_int!(next_u64  => u64, usize, i64, isize);
+impl_random_int!(next_u64  => u64, i64);
 impl_random_int!(next_u128 => u128, i128);
+
+// 指针宽度类型按其目标位宽抽取随机数：32 位取 `next_u32`，64 位取 `next_u64`。
+// 这样 32 位目标不会先从 `next_u64` 取得 64 位值后再隐式截断，同时保持与
+// 原有 `next_u64() as usize`（低 32 位）相同的位模式。
+impl Random for usize {
+    #[poly(inline = 0.9)]
+    fn random<R: RngCore>(rng: &mut R) -> Self {
+        #[cfg(target_pointer_width = "32")]
+        {
+            rng.next_u32() as usize
+        }
+        #[cfg(not(target_pointer_width = "32"))]
+        {
+            rng.next_u64() as usize
+        }
+    }
+}
+
+impl Random for isize {
+    #[poly(inline = 0.9)]
+    fn random<R: RngCore>(rng: &mut R) -> Self {
+        #[cfg(target_pointer_width = "32")]
+        {
+            rng.next_u32() as isize
+        }
+        #[cfg(not(target_pointer_width = "32"))]
+        {
+            rng.next_u64() as isize
+        }
+    }
+}
 
 impl Random for bool {
     #[poly(inline = 0.9)]
@@ -372,7 +403,30 @@ pub trait SampleRange {
     fn sample<R: RngCore>(self, rng: &mut R) -> Self::Output;
 }
 
-/// Lemire 无除法无偏区间采样宏（适用于 u8..=u64 / usize，快路径 0 除法指令）。
+/// 以固定 64 位随机源执行一次 Lemire 无偏区间采样，返回 `[0, span)` 内的偏移。
+///
+/// 所有指针宽度类型（`usize` / `isize`）共享该函数，确保同一固定种子在 32/64 位
+/// 平台上对相同范围产生完全一致的采样结果。
+#[inline]
+fn sample_offset_u64<R: RngCore>(rng: &mut R, span: u64) -> u64 {
+    debug_assert!(span > 0);
+    let mut r = rng.next_u64();
+    let mut mul = (r as u128).wrapping_mul(span as u128);
+    let mut low = mul as u64;
+
+    if low < span {
+        let threshold = span.wrapping_neg() % span;
+        while low < threshold {
+            r = rng.next_u64();
+            mul = (r as u128).wrapping_mul(span as u128);
+            low = mul as u64;
+        }
+    }
+
+    (mul >> 64) as u64
+}
+
+/// Lemire 无除法无偏区间采样宏（适用于 u8..=u64，快路径 0 除法指令）。
 #[rustfmt::skip]
 macro_rules! impl_sample_range_int_lemire {
     ($($t:ty, $u:ty, $wide:ty),*) => {
@@ -501,9 +555,86 @@ macro_rules! impl_sample_range_int_128 {
 }
 
 impl_sample_range_int_lemire!(
-    u8, u8, u16, u16, u16, u32, u32, u32, u64, u64, u64, u128, usize, usize, u128, i8, u8, u16,
-    i16, u16, u32, i32, u32, u64, i64, u64, u128, isize, usize, u128
+    u8, u8, u16, u16, u16, u32, u32, u32, u64, u64, u64, u128, i8, u8, u16, i16, u16, u32, i32,
+    u32, u64, i64, u64, u128
 );
+
+// `usize` / `isize` 统一按固定 64 位随机源采样：
+// - `usize` 按零扩展映射到 u64 位模式；
+// - `isize` 按符号扩展映射到 i64 位模式。
+// 范围端点的数值在 32/64 位平台上只要落在 32 位可表示范围内，就产生一致的偏移，
+// 从而修复 `random_range(0usize..n)`、`choose` / `choose_mut` 的跨位宽差异。
+impl SampleRange for core::ops::Range<usize> {
+    type Output = usize;
+
+    #[poly(inline = 0.6)]
+    fn sample<R: RngCore>(self, rng: &mut R) -> usize {
+        assert!(
+            self.start < self.end,
+            "Invalid range: start must be less than end"
+        );
+        let span = (self.end as u64).wrapping_sub(self.start as u64);
+        let offset = sample_offset_u64(rng, span);
+        self.start.wrapping_add(offset as usize)
+    }
+}
+
+impl SampleRange for core::ops::RangeInclusive<usize> {
+    type Output = usize;
+
+    #[poly(inline = 0.6)]
+    fn sample<R: RngCore>(self, rng: &mut R) -> usize {
+        let (start, end) = (*self.start(), *self.end());
+        assert!(
+            start <= end,
+            "Invalid range: start must be less than or equal to end"
+        );
+        if start == usize::MIN && end == usize::MAX {
+            return <usize as Random>::random(rng);
+        }
+        let span = (end as u64).wrapping_sub(start as u64).wrapping_add(1);
+        let offset = sample_offset_u64(rng, span);
+        start.wrapping_add(offset as usize)
+    }
+}
+
+impl SampleRange for core::ops::Range<isize> {
+    type Output = isize;
+
+    #[poly(inline = 0.6)]
+    fn sample<R: RngCore>(self, rng: &mut R) -> isize {
+        assert!(
+            self.start < self.end,
+            "Invalid range: start must be less than end"
+        );
+        let start = self.start as i64 as u64;
+        let end = self.end as i64 as u64;
+        let span = end.wrapping_sub(start);
+        let offset = sample_offset_u64(rng, span);
+        start.wrapping_add(offset) as isize
+    }
+}
+
+impl SampleRange for core::ops::RangeInclusive<isize> {
+    type Output = isize;
+
+    #[poly(inline = 0.6)]
+    fn sample<R: RngCore>(self, rng: &mut R) -> isize {
+        let (start_val, end_val) = (*self.start(), *self.end());
+        assert!(
+            start_val <= end_val,
+            "Invalid range: start must be less than or equal to end"
+        );
+        if start_val == isize::MIN && end_val == isize::MAX {
+            return <isize as Random>::random(rng);
+        }
+        let start = start_val as i64 as u64;
+        let end = end_val as i64 as u64;
+        let span = end.wrapping_sub(start).wrapping_add(1);
+        let offset = sample_offset_u64(rng, span);
+        start.wrapping_add(offset) as isize
+    }
+}
 
 impl_sample_range_int_128!(u128, u128, i128, u128);
 
@@ -905,6 +1036,22 @@ mod tests {
             let w = rng.random_range(i128::MIN..=-1);
             assert!(w < 0);
         }
+    }
+
+    #[test]
+    fn pointer_width_ranges_are_stable_across_32_64() {
+        let mut rng = fixed(0x1234_5678_9ABC_DEF0);
+        let usize_vals: [usize; 8] = core::array::from_fn(|_| rng.random_range(0usize..100));
+        assert_eq!(usize_vals, [8, 67, 20, 25, 60, 36, 39, 32]);
+
+        let mut rng = fixed(0x1234_5678_9ABC_DEF0);
+        let isize_vals: [isize; 8] = core::array::from_fn(|_| rng.random_range(-50isize..50));
+        assert_eq!(isize_vals, [-42, 17, -30, -25, 10, -14, -11, -18]);
+
+        let mut rng = fixed(42);
+        let values = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let picked: [u8; 8] = core::array::from_fn(|_| *rng.choose(&values).unwrap());
+        assert_eq!(picked, [7, 1, 2, 3, 0, 8, 2, 8]);
     }
 
     #[test]

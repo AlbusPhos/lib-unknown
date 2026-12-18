@@ -7,7 +7,7 @@ use core::borrow::Borrow;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
-use super::LightHasher;
+use super::Hasher2612181;
 
 /// 定容开放寻址哈希表。
 ///
@@ -64,7 +64,7 @@ impl<K, V, const N: usize> SHashMap<K, V, N> {
     where
         Q: Hash + ?Sized,
     {
-        let mut hasher = LightHasher::new(self.seed);
+        let mut hasher = Hasher2612181::new(self.seed);
         key.hash(&mut hasher);
         (hasher.finish() as usize) & (N - 1)
     }

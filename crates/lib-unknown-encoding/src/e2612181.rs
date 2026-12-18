@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! HB2 编码：把每个输入字节按**大端序**展开为 8 个二值符号，典型用于空白字符隐写。
+//! E2612181 编码：把每个输入字节按**大端序**展开为 8 个二值符号，典型用于空白字符隐写。
 
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 
-use lib_unknown_crypto::core::mix2::{inv_mix8_2, mix8_2, mix128_2};
+use lib_unknown_crypto::core::mix2612183::{inv_mix8_2612183, mix8_2612183, mix128_2612183};
 use lib_unknown_polymorphism::poly;
 
 /// 默认符号表：`\0` 表示比特 0，`\n` 表示比特 1。
@@ -13,7 +13,7 @@ pub const DEFAULT_TABLE: &[u8; 2] = b"\0\n";
 /// 基于逻辑字节索引 `idx` 生成扰动参数：`(异或白化掩码, 循环移位位数)`。
 #[poly]
 const fn index_perturb(idx: usize) -> (u8, u32) {
-    let mut h = mix128_2(idx as u128);
+    let mut h = mix128_2612183(idx as u128);
     let mut m = 0;
     let mut r: u32 = 0;
 
@@ -30,37 +30,37 @@ const fn index_perturb(idx: usize) -> (u8, u32) {
 
 /// 对第 `idx` 个逻辑字节施加正向扰动（编码前调用）。
 ///
-/// 先结合索引参数做移位与异或白化，再经 `mix8_2` 做非线性双射置换。
+/// 先结合索引参数做移位与异或白化，再经 `mix8_2612183` 做非线性双射置换。
 #[poly]
 const fn perturb_byte(val: u8, idx: usize) -> u8 {
     let (mask, rot) = index_perturb(idx);
-    mix8_2(val.rotate_left(rot) ^ mask)
+    mix8_2612183(val.rotate_left(rot) ^ mask)
 }
 
 /// 对第 `idx` 个逻辑字节施加逆向解扰（解码后调用）。
 ///
-/// 先经 `inv_mix8_2` 还原非线性双射，再逆向还原异或白化与移位。
+/// 先经 `inv_mix8_2612183` 还原非线性双射，再逆向还原异或白化与移位。
 #[poly]
 const fn unperturb_byte(val: u8, idx: usize) -> u8 {
     let (mask, rot) = index_perturb(idx);
-    (inv_mix8_2(val) ^ mask).rotate_right(rot)
+    (inv_mix8_2612183(val) ^ mask).rotate_right(rot)
 }
 
-/// 将 `src` 逐字节编码为带索引扰动的 HB2 符号串，写入 `dest`。
+/// 将 `src` 逐字节编码为带索引扰动的 E2612181 符号串，写入 `dest`。
 ///
 /// 每读入 1 个输入字节需要 8 字节输出空间；当 `dest` 剩余空间不足 8 字节时停止。
 ///
 /// # Examples
 ///
 /// ```rust
-/// use lib_unknown_encoding::hb2::{hb2_encode, hb2_decode, DEFAULT_TABLE};
+/// use lib_unknown_encoding::e2612181::{e2612181_encode, e2612181_decode, DEFAULT_TABLE};
 ///
 /// let mut encoded = [0u8; 16];
-/// let (read, written) = hb2_encode(b"AB", &mut encoded, DEFAULT_TABLE);
+/// let (read, written) = e2612181_encode(b"AB", &mut encoded, DEFAULT_TABLE);
 /// assert_eq!((read, written), (2, 16));
 ///
 /// let mut decoded = [0u8; 2];
-/// hb2_decode(&encoded, &mut decoded, DEFAULT_TABLE);
+/// e2612181_decode(&encoded, &mut decoded, DEFAULT_TABLE);
 /// assert_eq!(&decoded, b"AB");
 /// ```
 ///
@@ -68,7 +68,7 @@ const fn unperturb_byte(val: u8, idx: usize) -> u8 {
 ///
 /// `(已读取的输入字节数, 已写入的输出字节数)`。
 #[poly]
-pub const fn hb2_encode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize, usize) {
+pub const fn e2612181_encode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize, usize) {
     let mut i = 0;
     let mut j = 0;
 
@@ -92,7 +92,7 @@ pub const fn hb2_encode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize,
     (i, j) // (已读字节数, 已写字节数)
 }
 
-/// HB2 解码（大端序，宽松模式：自动跳过非表内字节，并还原索引扰动）。
+/// E2612181 解码（大端序，宽松模式：自动跳过非表内字节，并还原索引扰动）。
 ///
 /// 每收集到 8 个表内符号即还原 1 个字节；`dest` 写满或尾部符号不足 8 个时停止。
 ///
@@ -100,7 +100,7 @@ pub const fn hb2_encode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize,
 ///
 /// `(已读取的输入字节数, 已写入的输出字节数)`。
 #[poly]
-pub const fn hb2_decode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize, usize) {
+pub const fn e2612181_decode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize, usize) {
     let mut lut = [0xFFu8; 256];
     lut[table[0] as usize] = 0;
     lut[table[1] as usize] = 1;
@@ -146,29 +146,29 @@ pub const fn hb2_decode(src: &[u8], dest: &mut [u8], table: &[u8; 2]) -> (usize,
     (i, j) // (已读字节数, 已写字节数)
 }
 
-/// 将 `src` 编码为 HB2 符号串并返回新分配的 `Vec<u8>`。
+/// 将 `src` 编码为 E2612181 符号串并返回新分配的 `Vec<u8>`。
 ///
 /// # Panics
 ///
 /// - 当 `src.len() * 8` 超出 `usize` 可表示范围时 panic（容量溢出）。
 #[poly]
 #[cfg(feature = "alloc")]
-pub fn hb2_encode_to_vec(src: &[u8], table: &[u8; 2]) -> Vec<u8> {
+pub fn e2612181_encode_to_vec(src: &[u8], table: &[u8; 2]) -> Vec<u8> {
     let Some(cap) = src.len().checked_mul(8) else {
-        panic!("HB2 encode capacity overflow");
+        panic!("E2612181 encode capacity overflow");
     };
     let mut dest = vec![0u8; cap];
-    let (_, written) = hb2_encode(src, &mut dest, table);
+    let (_, written) = e2612181_encode(src, &mut dest, table);
     dest.truncate(written);
     dest
 }
 
-/// 将 HB2 符号串解码为字节并返回新分配的 `Vec<u8>`（宽松模式，跳过表外字节）。
+/// 将 E2612181 符号串解码为字节并返回新分配的 `Vec<u8>`（宽松模式，跳过表外字节）。
 #[poly]
 #[cfg(feature = "alloc")]
-pub fn hb2_decode_to_vec(src: &[u8], table: &[u8; 2]) -> Vec<u8> {
+pub fn e2612181_decode_to_vec(src: &[u8], table: &[u8; 2]) -> Vec<u8> {
     let mut dest = vec![0u8; src.len() / 8];
-    let (_, written) = hb2_decode(src, &mut dest, table);
+    let (_, written) = e2612181_decode(src, &mut dest, table);
     dest.truncate(written);
     dest
 }
@@ -179,7 +179,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_hb2_roundtrip() {
+    fn test_e2612181_roundtrip() {
         let custom_table = b"01";
 
         let test_cases = [
@@ -191,22 +191,22 @@ mod tests {
         ];
 
         for text in test_cases {
-            let encoded = hb2_encode_to_vec(text.as_bytes(), custom_table);
-            let decoded = hb2_decode_to_vec(&encoded, custom_table);
+            let encoded = e2612181_encode_to_vec(text.as_bytes(), custom_table);
+            let decoded = e2612181_decode_to_vec(&encoded, custom_table);
             assert_eq!(text.as_bytes(), &decoded[..]);
         }
     }
 
     #[test]
-    fn test_hb2_feature_suppression() {
+    fn test_e2612181_feature_suppression() {
         let table = b"01";
 
         // 1. 验证单字节不会暴露原始二进制特征（'A' = 0b01000001）
-        let encoded_a = hb2_encode_to_vec(b"A", table);
+        let encoded_a = e2612181_encode_to_vec(b"A", table);
         assert_ne!(&encoded_a, b"01000001");
 
         // 2. 验证连续相同字节（如全零）编码后各块互不相同，消除周期与游程特征
-        let encoded_zeros = hb2_encode_to_vec(b"\0\0\0\0", table);
+        let encoded_zeros = e2612181_encode_to_vec(b"\0\0\0\0", table);
         let chunks: Vec<&[u8]> = encoded_zeros.chunks(8).collect();
         for m in 0..chunks.len() {
             for n in (m + 1)..chunks.len() {
@@ -216,9 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn test_hb2_loose_mode() {
+    fn test_e2612181_loose_mode() {
         let table = b"01";
-        let raw_encoded = hb2_encode_to_vec(b"AB", table);
+        let raw_encoded = e2612181_encode_to_vec(b"AB", table);
 
         // 在编码流中人为混入脏字符 '@'、换行符和空格
         let mut dirty_input = Vec::new();
@@ -228,7 +228,7 @@ mod tests {
         dirty_input.extend_from_slice(b"\n ");
         dirty_input.extend_from_slice(&raw_encoded[5..]);
 
-        let decoded = hb2_decode_to_vec(&dirty_input, table);
+        let decoded = e2612181_decode_to_vec(&dirty_input, table);
         assert_eq!(decoded, b"AB");
     }
 }

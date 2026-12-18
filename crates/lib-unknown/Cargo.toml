@@ -141,14 +141,14 @@ types = [
 ]
 
 crypto-core = ["lock", "dep:lib-unknown-crypto", "lib-unknown-crypto/crypto-core"]
-crypto-mse = ["crypto-core", "lib-unknown-crypto/crypto-mse"]
-crypto-mse2 = ["crypto-core", "lib-unknown-crypto/crypto-mse2"]
+crypto-aac2612181 = ["crypto-core", "lib-unknown-crypto/crypto-aac2612181"]
+crypto-aac2612182 = ["crypto-core", "lib-unknown-crypto/crypto-aac2612182"]
 crypto-chacha20 = ["crypto-core", "lib-unknown-crypto/crypto-chacha20"]
 crypto = [
     "crypto-core",
-    "crypto-mse",
+    "crypto-aac2612181",
     "crypto-chacha20",
-    "crypto-mse2",
+    "crypto-aac2612182",
 ]
 
 hash-core = ["lock", "dep:lib-unknown-hash", "lib-unknown-hash/hash-core"]
@@ -160,14 +160,14 @@ hash = [
 ]
 
 encoding-hex = ["dep:lib-unknown-encoding", "lib-unknown-encoding/encoding-hex"]
-encoding-hb2 = [
+encoding-e2612181 = [
     "dep:lib-unknown-encoding",
-    "lib-unknown-encoding/encoding-hb2",
+    "lib-unknown-encoding/encoding-e2612181",
     "crypto-core",
 ]
 encoding-base64 = ["dep:lib-unknown-encoding", "lib-unknown-encoding/encoding-base64"]
 encoding = [
-    "encoding-hb2",
+    "encoding-e2612181",
     "encoding-hex",
     "encoding-base64",
 ]

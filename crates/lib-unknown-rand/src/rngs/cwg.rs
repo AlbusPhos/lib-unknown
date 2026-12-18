@@ -4,13 +4,13 @@ use lib_unknown_polymorphism::poly;
 
 #[cfg(feature = "rand-core")]
 use super::super::core::{RngCore, fill_bytes_via_u128};
-use lib_unknown_crypto::core::rp::rpp128;
+use lib_unknown_crypto::core::rp2612181::rpp2612181_128;
 #[cfg(feature = "rand-seed")]
 use lib_unknown_seed::seed128;
 
 #[poly(inline = 0.7, cold = 0.05)]
 const fn seed_to_state_cwg64(seed: u128) -> [u64; 4] {
-    let [x1, x2] = rpp128(seed);
+    let [x1, x2] = rpp2612181_128(seed);
     [
         x1 as u64,     // x
         0,             // a
@@ -35,8 +35,8 @@ pub struct Cwg64 {
 impl Cwg64 {
     const WARMUP: usize = 48;
 
-    /// 由 128 位种子构造：`rpp128` 展开初始状态后执行暖启动步进（冷却噪声残留）。
-    /// 由 128 位种子构造：`rpp128` 展开初始状态后执行 48 次暖启动。
+    /// 由 128 位种子构造：`rpp2612181_128` 展开初始状态后执行暖启动步进（冷却噪声残留）。
+    /// 由 128 位种子构造：`rpp2612181_128` 展开初始状态后执行 48 次暖启动。
     #[poly(inline = 0.7, cold = 0.05)]
     pub const fn from_seed(seed: u128) -> Self {
         let mut state = seed_to_state_cwg64(seed);
@@ -98,10 +98,10 @@ pub struct Cwg128x64 {
 impl Cwg128x64 {
     const WARMUP: usize = 48;
 
-    /// 由 128 位种子构造（`rpp128` 展开状态后 48 次暖启动）。
+    /// 由 128 位种子构造（`rpp2612181_128` 展开状态后 48 次暖启动）。
     #[poly(inline = 0.4, cold = 0.05)]
     pub const fn from_seed(seed: u128) -> Self {
-        let [x1, x2] = rpp128(seed);
+        let [x1, x2] = rpp2612181_128(seed);
 
         let mut g = Self {
             x: x1,
@@ -160,7 +160,7 @@ impl Default for Cwg128x64 {
 
 #[poly(inline = 0.7, cold = 0.05)]
 const fn seed_to_state_cwg128(seed: u128) -> [u128; 4] {
-    let [x1, x2] = rpp128(seed);
+    let [x1, x2] = rpp2612181_128(seed);
     [
         x1 | 1, // s
         x2,     // x
@@ -185,7 +185,7 @@ pub struct Cwg128 {
 impl Cwg128 {
     const WARMUP: usize = 96;
 
-    /// 由 128 位种子构造（`rpp128` 展开状态后 96 次暖启动）。
+    /// 由 128 位种子构造（`rpp2612181_128` 展开状态后 96 次暖启动）。
     #[poly(inline = 0.7, cold = 0.05)]
     pub const fn from_seed(seed: u128) -> Self {
         let mut state = seed_to_state_cwg128(seed);

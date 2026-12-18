@@ -49,17 +49,17 @@
 设子 crate 名称为 `lib-unknown-<name>`（去掉 `lib-unknown-` 前缀后的短名为 `<name>`）：
 
 1. **功能较丰富、可正交拆分的子 crate**（如 `types`、`crypto`、`rand`、`encoding`、`hash`、`sys`）：
-   - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-hb2`）。
+   - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-e2612181`）。
    - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
    - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
    ```toml
    # 示例：crates/lib-unknown-encoding/Cargo.toml
    [features]
    default = ["encoding"]
-   encoding = ["encoding-hex", "encoding-base64", "encoding-hb2"]
+   encoding = ["encoding-hex", "encoding-base64", "encoding-e2612181"]
    encoding-hex = []
    encoding-base64 = []
-   encoding-hb2 = ["lib-unknown-crypto/crypto-core"]
+   encoding-e2612181 = ["lib-unknown-crypto/crypto-core"]
    alloc = []
    reproducible = ["lib-unknown-hide/reproducible", "lib-unknown-crypto?/reproducible"]
    ```
@@ -77,6 +77,18 @@
 
 2. **算法/后端实现切换（Backend & Strategy Flags）**：
    - **适用场景**：同一抽象接口下的底层实现替换。
+
+### 2.4 非标准自研实现的时间代号与稳定性约定
+
+对于**不承诺跨版本稳定**的非标准自研实现（包括模块、类型、算法函数、编码格式、Feature 名称及由该实现派生的公开符号），必须使用**开发日期编号**标识，格式为：
+
+> `年年月月日日X`：年、月、日各两位数字，尾序号 `X` 为一位数字，共 7 位
+
+- `X` **仅用于区分同一天开发的同一类算法**，取值为 `1`–`9`，不得扩展为多位序号。
+- 示例：`2612181` 表示 `26` 年 `12` 月 `18` 日开发的该类第 `1` 个实现；同日同类第 `2` 个实现使用 `2612182`。
+- 命名形式为在实现名后附加时间代号，例如 `Hasher2612181`、`AAC2612181`、`AAC2612182`、`mix2612183`、`E2612181`；对应的模块、函数与 Feature 名称保持同一代号（如 `aac2612181` / `crypto-aac2612181`、`e2612181` / `encoding-e2612181`）。
+- 标准协议与规范实现（如 ChaCha20、RFC 4648 base64、hex 等）不使用开发日期编号。
+- 这类实现**不承诺跨版本稳定**：其输出结果、数据格式、密文/令牌兼容性及公开 API 可能随版本调整；需要长期持久化或跨版本通信的场景应显式固定版本，或在版本升级时通过适配层完成转换。
 
 ## 3. `unsafe` 与内存安全规范
 

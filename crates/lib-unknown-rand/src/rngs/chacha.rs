@@ -4,15 +4,15 @@ use lib_unknown_polymorphism::poly;
 
 #[cfg(feature = "rand-core")]
 use super::super::core::RngCore;
-use lib_unknown_crypto::core::rp::{rp128, rpp128};
+use lib_unknown_crypto::core::rp2612181::{rp2612181_128, rpp2612181_128};
 use lib_unknown_hide::hide_array;
 #[cfg(feature = "rand-seed")]
 use lib_unknown_seed::seed128;
 
 #[poly(inline = 0.4, cold = 0.05)]
 const fn seed_to_state_chacha(seed: u128) -> [u32; 16] {
-    let [k0, k1] = rpp128(seed);
-    let nonce = rp128(seed.wrapping_add(3));
+    let [k0, k1] = rpp2612181_128(seed);
+    let nonce = rp2612181_128(seed.wrapping_add(3));
 
     let constants = hide_array!(u32, [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
 

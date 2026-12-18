@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-// src/crypto/mse.rs
+// src/crypto/aac2612181.rs
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
 use crate::core::Key;
-/// 本模块实现的 MSE（及其核心变换 r8/ir8）是一种面向软件保护与载荷混淆设计的CFB模式变体的字节级分组密码。
+/// 本模块实现的 AAC2612181（及其核心变换 r8/ir8）是一种面向软件保护与载荷混淆设计的CFB模式变体的字节级分组密码。
 /// 该算法工作在 8 位数据块粒度，采用密文反馈链式结构保证扩散性。算法在轮函数中引入了基于常数逼近的定点密钥调度、
 /// 时变动态 S/P 盒置换，以及模乘逆元混合以及基于数学常数（π、1/e）构造的非线性密钥派生机制。
 /// 其底层位运算算子均经过 IEEE-754 浮点代数重构。针对符号执行求解器进行了高强度防御，但不保证侧信道安全。
 use crate::core::boxs::{DYB, gen_p, gen_s};
 use crate::core::inv_mul::inv_mul8;
 use crate::core::rotate::{f_rotate_left_u8, f_rotate_left_u64, f_rotate_right_u8};
-use crate::core::rp::rp64;
+use crate::core::rp2612181::rp2612181_64;
 use lib_unknown_errors::*;
 
 #[poly(inline = 0.6)]
@@ -33,7 +33,7 @@ fn derive_r8_keys(k: u128, l: u8, i: usize) -> (u8, u64) {
 
     let ratio = (num / den) as u64;
 
-    let r = rp64(k ^ !ratio);
+    let r = rp2612181_64(k ^ !ratio);
 
     (ratio as u8, r)
 }
@@ -56,7 +56,7 @@ fn r8(mut x: u8, l: u8, i: usize, k: u128, p: Option<&mut DYB<8>>, s: Option<&mu
     }
 
     x = x.wrapping_mul(inv_mul8(ki | 1));
-    x = x.wrapping_mul(inv_mul8(rp64(r) as u8 | 1));
+    x = x.wrapping_mul(inv_mul8(rp2612181_64(r) as u8 | 1));
 
     if let Some(s_box) = s {
         x = s_box.apply_s8(x);
@@ -93,7 +93,7 @@ fn ir8(
         s_box.swap_by_idx(idx1, idx2);
     }
 
-    y = y.wrapping_mul(rp64(r) as u8 | 1);
+    y = y.wrapping_mul(rp2612181_64(r) as u8 | 1);
     y = y.wrapping_mul(ki | 1);
 
     if let Some(p_box) = p {
@@ -113,13 +113,13 @@ fn ir8(
 // =========================================================================
 // 外部调用接口与分组流模式
 // =========================================================================
-/// MSE（无 P/S 盒版本）：按字节对 `data` 做链式混淆（初始 IV 为 `iv`），原地写回。
+/// AAC2612181（无 P/S 盒版本）：按字节对 `data` 做链式混淆（初始 IV 为 `iv`），原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换为 `Key<16>` 失败时返回错误；本实现以宽松模式转换，实际不会触发。
 #[poly(inline = 0.85)]
-pub fn mse_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn aac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
@@ -134,13 +134,13 @@ pub fn mse_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Resu
     Ok(())
 }
 
-/// [`mse_no_s`] 的逆函数：按字节还原链式混淆，原地写回。
+/// [`aac2612181_no_s`] 的逆函数：按字节还原链式混淆，原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
-pub fn imse_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn iaac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
@@ -155,13 +155,13 @@ pub fn imse_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Res
     Ok(())
 }
 
-/// MSE（无 P 盒版本）：按字节对 `data` 做链式混淆，原地写回。
+/// AAC2612181（无 P 盒版本）：按字节对 `data` 做链式混淆，原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
-pub fn mse_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn aac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
@@ -175,13 +175,13 @@ pub fn mse_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Res
     Ok(())
 }
 
-/// [`mse_no_ps`] 的逆函数：按字节还原链式混淆，原地写回。
+/// [`aac2612181_no_ps`] 的逆函数：按字节还原链式混淆，原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
-pub fn imse_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn iaac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
@@ -195,19 +195,19 @@ pub fn imse_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Re
     Ok(())
 }
 
-/// MSE（完整版本，带动态生成的 P/S 盒）：按字节对 `data` 做链式混淆，原地写回。
+/// AAC2612181（完整版本，带动态生成的 P/S 盒）：按字节对 `data` 做链式混淆，原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.6)]
-pub fn mse<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn aac2612181<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
     let seed_p = (key ^ (key >> 64)) as u64;
-    let seed_s = rp64(seed_p);
+    let seed_s = rp2612181_64(seed_p);
 
     let mut p = DYB::new(gen_p(seed_p));
     let mut s = DYB::new(gen_s(seed_s));
@@ -221,19 +221,19 @@ pub fn mse<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()
     Ok(())
 }
 
-/// [`mse`] 的逆函数：按字节还原带 P/S 盒的链式混淆，原地写回。
+/// [`aac2612181`] 的逆函数：按字节还原带 P/S 盒的链式混淆，原地写回。
 ///
 /// # Errors
 ///
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.6)]
-pub fn imse<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
+pub fn iaac2612181<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
     let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
     let seed_p = (key ^ (key >> 64)) as u64;
-    let seed_s = rp64(seed_p);
+    let seed_s = rp2612181_64(seed_p);
 
     let mut p = DYB::new(gen_p(seed_p));
     let mut s = DYB::new(gen_s(seed_s));
@@ -273,21 +273,21 @@ mod tests {
         let original = [0u8, 1, 2, 3, 4, 42, 127, 128, 254, 255, 100, 200];
 
         let mut buffer = original;
-        mse(&mut buffer, key, iv).unwrap();
+        aac2612181(&mut buffer, key, iv).unwrap();
         assert_ne!(buffer, original);
-        imse(&mut buffer, key, iv).unwrap();
+        iaac2612181(&mut buffer, key, iv).unwrap();
         assert_eq!(buffer, original);
 
         let mut buffer_no_s = original;
-        mse_no_s(&mut buffer_no_s, key, iv).unwrap();
+        aac2612181_no_s(&mut buffer_no_s, key, iv).unwrap();
         assert_ne!(buffer_no_s, original);
-        imse_no_s(&mut buffer_no_s, key, iv).unwrap();
+        iaac2612181_no_s(&mut buffer_no_s, key, iv).unwrap();
         assert_eq!(buffer_no_s, original);
 
         let mut buffer_no_ps = original;
-        mse_no_ps(&mut buffer_no_ps, key, iv).unwrap();
+        aac2612181_no_ps(&mut buffer_no_ps, key, iv).unwrap();
         assert_ne!(buffer_no_ps, original);
-        imse_no_ps(&mut buffer_no_ps, key, iv).unwrap();
+        iaac2612181_no_ps(&mut buffer_no_ps, key, iv).unwrap();
         assert_eq!(buffer_no_ps, original);
     }
 
@@ -307,17 +307,17 @@ mod tests {
         let s = std::time::Instant::now();
 
         for i in 0..black_box(I) {
-            mse(&mut buf2, key, i as u8).unwrap();
+            aac2612181(&mut buf2, key, i as u8).unwrap();
         }
 
-        println!("mse: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
+        println!("aac2612181: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
         let s = std::time::Instant::now();
 
         for i in (0..black_box(I)).rev() {
-            imse(&mut buf2, key, i as u8).unwrap();
+            iaac2612181(&mut buf2, key, i as u8).unwrap();
         }
 
-        println!("imse: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
+        println!("iaac2612181: {:.3} mb/s", mb / s.elapsed().as_secs_f64());
 
         assert_eq!(buf, buf2);
     }

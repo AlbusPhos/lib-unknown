@@ -45,7 +45,7 @@ fn main() {}
 
 | 模块     | Feature 要求   | 核心导出                                                                                               | 职责说明                                                                                   |
 |:---------|:---------------|:-------------------------------------------------------------------------------------------------------|:-------------------------------------------------------------------------------------------|
-| `buffer` | `types-buffer` | `Buffer`、`StackBuffer`、`StackBytes`、`HeapBuffer`、`HeapBytes`、`volatile_zero`、`ZeroablePrimitive` | 多位宽（`u8`–`u128`）擦除式定容字节/整数容器与常量时间比较 `ct_eq`                         |
+| `buffer` | `types-buffer` | `Buffer`、`StackBuffer`、`StackBytes`、`HeapBuffer`、`HeapBytes`、`volatile_zero`、`ZeroablePrimitive`、`FixedWidthPrimitive` | 多位宽（`u8`–`u128`）擦除式定容字节/整数容器与常量时间比较 `ct_eq`；跨类型字节流/端序转换仅接受固定位宽类型（排除 `usize` / `isize`） |
 | `str`    | `types-str`    | `Str`、`StackStr`、`HeapStr`                                                                           | 保证内部恒为合法 UTF-8 的擦除式定容字符串容器，解析失败时仍清零源缓冲                      |
 | `cstr`   | `types-cstr`   | `CStr`、`StackCStr`、`HeapCStr`                                                                        | 恒以 `\0` 结尾、容量 `N` 含 NUL 位、可直接传入系统调用的 C 字符串容器（允许非 UTF-8 字节） |
 

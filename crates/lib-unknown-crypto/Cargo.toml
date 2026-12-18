@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "ChaCha20, MSE obfuscation ciphers and cryptographic primitives for lib-unknown."
+description = "ChaCha20, AAC2612181/AAC2612182 obfuscation ciphers and cryptographic primitives for lib-unknown."
 documentation = "https://docs.rs/lib-unknown-crypto"
 readme = "README.md"
 keywords = ["no-std", "crypto", "chacha20", "obfuscation"]
@@ -31,13 +31,13 @@ crypto-core = [
     "dep:lib-unknown-hide",
     "lib-unknown-hide/hide-lazy",
 ]
-crypto-mse = ["crypto-core"]
-crypto-mse2 = ["crypto-core"]
+crypto-aac2612181 = ["crypto-core"]
+crypto-aac2612182 = ["crypto-core"]
 crypto-chacha20 = ["crypto-core"]
 crypto = [
     "crypto-core",
-    "crypto-mse",
-    "crypto-mse2",
+    "crypto-aac2612181",
+    "crypto-aac2612182",
     "crypto-chacha20",
 ]
 

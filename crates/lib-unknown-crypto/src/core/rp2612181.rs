@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// src/crypto/core/rp.rs
+// src/crypto/core/rp2612181.rs
 //! 不可逆随机映射（random permutation）函数族：
 //! 以隐藏常量 + 半宽拆分 + 乘法链 mix 混合构造的单向折叠，无逆函数，
 //! 常用于洗牌与混淆路径中的种子派生。
@@ -11,7 +11,7 @@ use lib_unknown_polymorphism::poly;
 
 /// 公共核心：返回 (mix 后的 l, mix 后的 h, o)
 #[rustfmt::skip]
-macro_rules! rp_core {
+macro_rules! rp2612181_core {
     (
         $x:expr, $ty:ty,
         $half_shift:expr, $mask:expr, $add_c:expr,
@@ -56,7 +56,7 @@ macro_rules! rp_core {
     }};
 }
 #[rustfmt::skip]
-macro_rules! impl_rp {
+macro_rules! impl_rp2612181 {
     (@combine $lo:ident, $hi:ident, $ty:ty, [$elem:ty; 2]) => {
         [$lo, $hi]
     };
@@ -84,7 +84,7 @@ macro_rules! impl_rp {
             )]
             #[poly(inline = 0.85)]
             pub const fn $fn_name(x: $ty) -> $ty {
-                let (l, h, o) = rp_core!(
+                let (l, h, o) = rp2612181_core!(
                     x, $ty, $half_shift, $mask, $add_c,
                     $mul1, $mul2, $s1, $s2, $s3
                 );
@@ -98,41 +98,41 @@ macro_rules! impl_rp {
                 )]
                 #[poly(inline = 0.85)]
                 pub const fn $rpp_name(x: $ty) -> $out_ty {
-                    let (l, h, o) = rp_core!(
+                    let (l, h, o) = rp2612181_core!(
                         x, $ty, $half_shift, $mask, $add_c,
                         $mul1, $mul2, $s1, $s2, $s3
                     );
                     let lo = !l ^ o;
                     let hi = h ^ o;
-                    impl_rp!(@combine lo, hi, $ty, $out_ty)
+                    impl_rp2612181!(@combine lo, hi, $ty, $out_ty)
                 }
             )?
         )*
     };
 }
 
-impl_rp! {
-    rp8, rpp8 -> u16 : u8 => (
+impl_rp2612181! {
+    rp2612181_8, rpp2612181_8 -> u16 : u8 => (
         4, 0x0f,
         0x11, 0xbf, 0x95,
         4, 3, 4
     );
-    rp16, rpp16 -> u32 : u16 => (
+    rp2612181_16, rpp2612181_16 -> u32 : u16 => (
         8, 0x00ff,
         0x116a, 0xbf59, 0x94d1,
         7, 6, 8
     );
-    rp32, rpp32 -> u64 : u32 => (
+    rp2612181_32, rpp2612181_32 -> u64 : u32 => (
         16, 0x0000_ffff,
         0x116a_3b35, 0xbf58_476d, 0x94d0_49bb,
         15, 13, 16
     );
-    rp64, rpp64 -> u128 : u64 => (
+    rp2612181_64, rpp2612181_64 -> u128 : u64 => (
         32, 0x0000_0000_ffff_ffff,
         0x116a_3b35_fc84_5a8e, 0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb,
         30, 27, 31
     );
-    rp128, rpp128 -> [u128; 2] : u128 => (
+    rp2612181_128, rpp2612181_128 -> [u128; 2] : u128 => (
         64, 0x0000_0000_0000_0000_ffff_ffff_ffff_ffff,
         0x116a_3b35_fc84_5a8e_cd7f_2116_a3b3_5fc8,
         0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645,
@@ -151,12 +151,12 @@ mod tests {
         let t = std::time::Instant::now();
         let l = 10000;
         for i in 0..std::hint::black_box(l) {
-            std::hint::black_box(rp64(i));
+            std::hint::black_box(rp2612181_64(i));
         }
         println!("avg {:?} ns", t.elapsed().as_nanos() / l as u128);
 
-        println!("rp64(0) {}", rp64(0));
-        println!("rpp64(0) {:#034x}", rpp64(0));
+        println!("rp2612181_64(0) {}", rp2612181_64(0));
+        println!("rpp2612181_64(0) {:#034x}", rpp2612181_64(0));
     }
 
     #[test]
@@ -164,11 +164,11 @@ mod tests {
     fn test_mix64_and_128() {
         use super::*;
 
-        println!("rp64(0)  {}", rp64(0));
-        println!("rpp64(0) {:#034x}", rpp64(0));
+        println!("rp2612181_64(0)  {}", rp2612181_64(0));
+        println!("rpp2612181_64(0) {:#034x}", rpp2612181_64(0));
 
-        let [lo, hi] = rpp128(0);
-        println!("rp128(0)  {:#034x}", rp128(0));
-        println!("rpp128(0) lo={:#034x}, hi={:#034x}", lo, hi);
+        let [lo, hi] = rpp2612181_128(0);
+        println!("rp2612181_128(0)  {:#034x}", rp2612181_128(0));
+        println!("rpp2612181_128(0) lo={:#034x}, hi={:#034x}", lo, hi);
     }
 }

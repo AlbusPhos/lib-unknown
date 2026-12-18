@@ -6,7 +6,7 @@ use lib_unknown_polymorphism::poly;
 use super::inv_mul::{inv_mul8, inv_mul16, inv_mul32, inv_mul64, inv_mul128};
 
 #[rustfmt::skip]
-macro_rules! impl_mix2 {
+macro_rules! impl_mix2612183 {
     ($(
         $(#[$meta:meta])*
         $fn_name:ident, $ty:ty => ($h:expr, $s1:expr, $s2:expr)
@@ -38,21 +38,21 @@ macro_rules! impl_mix2 {
     };
 }
 
-impl_mix2! {
-    /// 对 `u8` 执行第二代可逆双射混合（可用 [`inv_mix8_2`] 逆向还原）。
-    mix8_2,   u8   => (4,  3, 5);
-    /// 对 `u16` 执行第二代可逆双射混合（可用 [`inv_mix16_2`] 逆向还原）。
-    mix16_2,  u16  => (8,  5, 11);
-    /// 对 `u32` 执行第二代可逆双射混合（可用 [`inv_mix32_2`] 逆向还原）。
-    mix32_2,  u32  => (16, 11, 21);
-    /// 对 `u64` 执行第二代可逆双射混合（可用 [`inv_mix64_2`] 逆向还原）。
-    mix64_2,  u64  => (32, 21, 43);
-    /// 对 `u128` 执行第二代可逆双射混合（可用 [`inv_mix128_2`] 逆向还原）。
-    mix128_2, u128 => (64, 43, 85);
+impl_mix2612183! {
+    /// 对 `u8` 执行第二代可逆双射混合（可用 [`inv_mix8_2612183`] 逆向还原）。
+    mix8_2612183,   u8   => (4,  3, 5);
+    /// 对 `u16` 执行第二代可逆双射混合（可用 [`inv_mix16_2612183`] 逆向还原）。
+    mix16_2612183,  u16  => (8,  5, 11);
+    /// 对 `u32` 执行第二代可逆双射混合（可用 [`inv_mix32_2612183`] 逆向还原）。
+    mix32_2612183,  u32  => (16, 11, 21);
+    /// 对 `u64` 执行第二代可逆双射混合（可用 [`inv_mix64_2612183`] 逆向还原）。
+    mix64_2612183,  u64  => (32, 21, 43);
+    /// 对 `u128` 执行第二代可逆双射混合（可用 [`inv_mix128_2612183`] 逆向还原）。
+    mix128_2612183, u128 => (64, 43, 85);
 }
 
 #[rustfmt::skip]
-macro_rules! impl_inv_mix2 {
+macro_rules! impl_inv_mix2612183 {
     ($(
         $(#[$meta:meta])*
         $fn_name:ident, $ty:ty, $inv_mul:ident => ($h:expr, $s1:expr, $s2:expr)
@@ -105,17 +105,17 @@ macro_rules! impl_inv_mix2 {
     };
 }
 
-impl_inv_mix2! {
-    /// [`mix8_2`] 的精确逆变换。
-    inv_mix8_2,   u8,   inv_mul8   => (4,  3, 5);
-    /// [`mix16_2`] 的精确逆变换。
-    inv_mix16_2,  u16,  inv_mul16  => (8,  5, 11);
-    /// [`mix32_2`] 的精确逆变换。
-    inv_mix32_2,  u32,  inv_mul32  => (16, 11, 21);
-    /// [`mix64_2`] 的精确逆变换。
-    inv_mix64_2,  u64,  inv_mul64  => (32, 21, 43);
-    /// [`mix128_2`] 的精确逆变换。
-    inv_mix128_2, u128, inv_mul128 => (64, 43, 85);
+impl_inv_mix2612183! {
+    /// [`mix8_2612183`] 的精确逆变换。
+    inv_mix8_2612183,   u8,   inv_mul8   => (4,  3, 5);
+    /// [`mix16_2612183`] 的精确逆变换。
+    inv_mix16_2612183,  u16,  inv_mul16  => (8,  5, 11);
+    /// [`mix32_2612183`] 的精确逆变换。
+    inv_mix32_2612183,  u32,  inv_mul32  => (16, 11, 21);
+    /// [`mix64_2612183`] 的精确逆变换。
+    inv_mix64_2612183,  u64,  inv_mul64  => (32, 21, 43);
+    /// [`mix128_2612183`] 的精确逆变换。
+    inv_mix128_2612183, u128, inv_mul128 => (64, 43, 85);
 }
 #[cfg(test)]
 mod tests {
@@ -162,11 +162,39 @@ mod tests {
     }
 
     static ALL: &[MixSpec] = &[
-        mix_spec!("mix8_2", 8, u8, mix8_2, inv_mix8_2, full),
-        mix_spec!("mix16_2", 16, u16, mix16_2, inv_mix16_2, full),
-        mix_spec!("mix32_2", 32, u32, mix32_2, inv_mix32_2, boundary),
-        mix_spec!("mix64_2", 64, u64, mix64_2, inv_mix64_2, boundary),
-        mix_spec!("mix128_2", 128, u128, mix128_2, inv_mix128_2, boundary),
+        mix_spec!("mix8_2612183", 8, u8, mix8_2612183, inv_mix8_2612183, full),
+        mix_spec!(
+            "mix16_2612183",
+            16,
+            u16,
+            mix16_2612183,
+            inv_mix16_2612183,
+            full
+        ),
+        mix_spec!(
+            "mix32_2612183",
+            32,
+            u32,
+            mix32_2612183,
+            inv_mix32_2612183,
+            boundary
+        ),
+        mix_spec!(
+            "mix64_2612183",
+            64,
+            u64,
+            mix64_2612183,
+            inv_mix64_2612183,
+            boundary
+        ),
+        mix_spec!(
+            "mix128_2612183",
+            128,
+            u128,
+            mix128_2612183,
+            inv_mix128_2612183,
+            boundary
+        ),
     ];
 
     /// 根据位宽返回单次比特翻转允许的最低输出翻转位数
