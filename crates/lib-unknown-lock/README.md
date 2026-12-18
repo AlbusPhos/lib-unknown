@@ -21,7 +21,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-lock = "0.8"
+lib-unknown-lock = "0.9"
 ```
 
 基本用法：

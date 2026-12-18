@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-errors = "0.8"
+lib-unknown-errors = "0.9"
 ```
 
 基本用法：

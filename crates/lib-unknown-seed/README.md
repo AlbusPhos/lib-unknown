@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-seed = "0.8"
+lib-unknown-seed = "0.9"
 ```
 
 基本用法：

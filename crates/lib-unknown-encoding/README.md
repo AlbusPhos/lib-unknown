@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-encoding = "0.8"
+lib-unknown-encoding = "0.9"
 ```
 
 基本用法（示例的 `#[cfg]` 供本 crate 的 doctest 使用，复制到下游项目时可去掉它和空入口）：
