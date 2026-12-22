@@ -13,6 +13,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
 ### Added
 - `lib-unknown-sys` 新增三组低层平台原语（均 opt-in，不进入默认特性，不提供跨平台 `exception` 高层接口、处理器注册表或自动分发）：
   - `signal` feature（`os::unix::signal`）：POSIX 信号 `sigaction` / `sigaltstack` 封装与原始 ABI 布局（`SigAction` / `SigSet` / `StackT` / `SigInfo` / `UContext`）及平台常量；Linux/Android x86_64/aarch64/riscv64/loongarch64 走裸 `rt_sigaction` / `sigaltstack` 并提供 `rt_sigreturn` naked 跳板（`restorer_addr`），macOS x86_64/aarch64 经 `resolve_now` 调用 libSystem（不触发自动加载）；`syscall::constants` 补齐 Linux `RT_SIGRETURN` / `SIGALTSTACK` / `TGKILL` 调用号与 macOS `THREAD_SELF` Mach trap 常量。
@@ -562,7 +564,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.8.0
