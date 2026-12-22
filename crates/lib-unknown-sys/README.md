@@ -19,7 +19,7 @@
 |:---|:-----|:-----|
 | L0 | `syscall` | 裸内联汇编 `syscall0`–`syscall6` 与纯数值常量，不做 errno 映射 |
 | L0 | `resolve` | 零导入动态符号解析（`unix` / `win` 平台实现与 `cache` 均为内部模块） |
-| L1 | `os` | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`），保留原始 OS 错误码、标量类型与函数指针类型 |
+| L1 | `os` | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process` / `signal`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process` / `mach_exc`）、`os::win`（`abi` / `handle` / `path` / `veh`），保留原始 OS 错误码、标量类型与函数指针类型 |
 | L2 | `io` | 跨平台、零分配、std 风格的高层接口：trait、错误模型、标准流句柄与 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API） |
 | L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
 | L2 | `time` | 跨平台时钟：`Instant`（单调）、`SystemTime`（墙钟）与 `Duration`，零分配 |
@@ -130,9 +130,12 @@ fn main() {}
 | 模块 / 导出项 | Feature / 平台要求                                       | 职责说明                                                                                                |
 |:--------------|:---------------------------------------------------------|:--------------------------------------------------------------------------------------------------------|
 | `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
-| `os`          | `sys-unix`（Unix）或 `sys-win`（Windows）                | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process`）、`os::win`（`abi`）；保留原始 OS 错误码与平台 ABI |
+| `os`          | `sys-unix`（Unix）或 `sys-win`（Windows）                | 平台薄封装：`os::unix`（`abi` / `errno` / `fd` / `fs` / `mm` / `net` / `process` / `signal`）、`os::linux`（`errno` / `mm` / `process`）、`os::macos`（`errno` / `mach` / `process` / `mach_exc`）、`os::win`（`abi` / `handle` / `path` / `veh`）；保留原始 OS 错误码与平台 ABI |
 | `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | `resolve::resolve`：跨平台统一入口；无需传入库名，内置无锁读 LRU 缓存（默认 48 槽位，始终缓存非零解析结果）；默认启用自动系统库加载；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
 | `resolve_now` | 同上                                                     | `resolve::resolve_now`：仅查已加载模块的严格版本；永不 `dlopen` / `LoadLibraryW`；缓存与版本策略同 `resolve`                                                      |
+| `os::unix::signal` | `signal`（Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS） | 低层 POSIX 信号原语：`sigaction` / `sigaltstack`、`SigAction`/`StackT`/`SigSet`、`SigInfo`/`UContext` 原始 ABI 与 `restorer_addr`；不做处理器注册表或自动分发 |
+| `os::win::veh` | `veh`（Windows） | 低层 VEH：`add_vectored_exception_handler` / `remove_vectored_exception_handler`、`ExceptionPointers`/`ExceptionRecord`/`Context` 原始 ABI 与异常码常量；不做异常分类或过滤 |
+| `os::macos::mach_exc` | `mach-exception`（macOS） | 低层 Mach 异常端口与消息原语（`task_set_exception_ports` / `thread_set_exception_ports` / `mach_msg` 等）及线程状态 ABI；不提供服务线程或端口转发 |
 | `io`          | `io`（Unix / Windows 受支持目标）                        | `Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`、`stdin` / `stdout` / `stderr` 句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`；Unix 走 fd，Windows 走 `GetStdHandle` / `ReadFile` / `WriteFile` |
 | `fs`          | `fs`（Unix / Windows 受支持目标）                        | `File` / `OpenOptions`（实现 `Read` / `Write` / `Seek`，`Drop` 自动关闭，`try_clone`）、`Metadata` / `FileType` / `Permissions`、`ReadDir` / `DirEntry`（无分配，条目借用迭代器缓冲区）、`metadata` / `symlink_metadata` / `exists`、`read_into` / `write` / `copy`、`create_dir` / `create_dir_all` / `remove_dir` / `remove_dir_all` / `remove_file` / `rename` / `set_permissions` / `hard_link`，以及平台符号链接创建（`fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`）；Unix 走 `statx` / `getdents64` / `*at` 系统调用，Windows 走零导入解析的 Win32 文件 API。启用 `"alloc"` 后另有 `PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path` |
 
@@ -148,6 +151,9 @@ fn main() {}
 | `time`                     |    ❌    | 启用跨平台时钟 `Instant` / `SystemTime` / `Duration`（`fs` 会自动启用）                             |
 | `thread`                   |    ❌    | 启用线程原语 `sleep` / `yield_now` / `current_id`                                                   |
 | `env`                      |    ❌    | 启用环境变量与命令行参数（自动包含 `alloc` 与 `io`）                                                |
+| `signal`                   |    ❌    | 启用 `os::unix::signal`：POSIX 信号 `sigaction` / `sigaltstack` 低层封装与原始 `siginfo` / `ucontext` ABI（Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS x86_64/aarch64） |
+| `veh`                      |    ❌    | 启用 `os::win::veh`：Windows VEH 注册/卸载与原始 `EXCEPTION_POINTERS` / `EXCEPTION_RECORD` / `CONTEXT` ABI |
+| `mach-exception`           |    ❌    | 启用 `os::macos::mach_exc`：Mach 异常端口、消息收发与线程状态低层原语（仅 macOS）                    |
 | `fs`                       |    ❌    | 启用稳定、std 风格的 `fs` 层（自动包含 `io` 与 `time`，零分配，平台原生借用路径）                    |
 | `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`）；启用后最终产物必须提供全局分配器 |
 | `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
@@ -166,6 +172,9 @@ fn main() {}
   - Linux / Android：`x86_64`、`x86`、`aarch64`、`riscv64`、`loongarch64`
   - macOS：`x86_64`、`aarch64`
   - Windows：`x86_64`、`x86`、`aarch64`（NT SSN 随系统版本变化，不提供静态常量表）
+- **`signal` 支持目标**：Linux / Android `x86_64`、`aarch64`、`riscv64`、`loongarch64` 与 macOS `x86_64`、`aarch64`；Linux 走裸 `rt_sigaction` / `sigaltstack`，macOS 经 `resolve_now` 调用 libSystem（不触发自动加载）；仅提供原始 `SigAction` / `SigInfo` / `UContext` ABI 与跳板地址，不提供处理器注册表、自动链式调用或指令长度解码。
+- **`veh` 支持目标**：Windows `x86_64`、`x86`、`aarch64`；通过 `resolve_now` 解析 `AddVectoredExceptionHandler` / `RemoveVectoredExceptionHandler`（不触发自动加载），不自动过滤异常码，回调在异常上下文执行。
+- **`mach-exception` 支持目标**：macOS `x86_64`、`aarch64`；经 `resolve_now` 调用 libSystem 的 Mach 端口/异常端口 API（不触发自动加载）并提供 `mach_msg` 原始收发封装，不创建服务线程、不自动转发或回复异常消息。
 - **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
 - **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Unix 时钟与休眠走 `clock_gettime` / `nanosleep` / `sched_yield`（macOS 为 libSystem 经 `resolve`），Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API。
 - **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
@@ -208,6 +217,7 @@ fn main() {}
 - `fs` 层的路径是平台原生的**借用**类型（Unix `CStr`、Windows `WideStr`），不会做 UTF-8 / 宽字符转换或 `..` 规范化；`File::from_raw_fd` / `from_raw_handle` 会接管描述符 / 句柄所有权，调用方不得再关闭它们；`ReadDir::next` 返回的 `DirEntry` 借用迭代器缓冲区，下次迭代后失效；Windows 上 `set_permissions` 只映射只读属性，符号链接检测基于重解析点（可能包含 junction）；
 - `lib-unknown-errors` 与 `lib-unknown-lock` 是**始终依赖**（不再随 `sys-unix` 变为可选依赖）；核心 crate（含 `io` 与 `fs` 的核心 API）零分配，不依赖任何分配器；启用 `"alloc"` 后最终产物必须提供 `#[global_allocator]`；
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
+- `signal` / `veh` / `mach-exception` 只提供 OS 原语与原始 ABI 布局：处理函数在信号/异常上下文执行，必须遵守 async-signal-safe 约束（不得 panic、分配、加锁、加载库或调用 `resolve` / `resolve_now`），且库不会自动过滤、链式调用或恢复异常指令；`mach-exception` 还需调用方提供独立处理线程并自行管理异常端口转发与消息回复。
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；回退到的非默认版本可能对应旧 ABI/旧语义，调用前需自行确认；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 - `sys-auto-open` 默认启用；命中系统库后仍会执行其构造器（Unix）或 `DllMain`（Windows）。只扫描系统目录不等于内容可信；高安全场景应关闭该特性并使用 `resolve_now`。

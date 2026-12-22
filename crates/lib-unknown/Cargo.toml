@@ -128,6 +128,12 @@ sys-time = ["dep:lib-unknown-sys", "lib-unknown-sys/time"]
 sys-thread = ["dep:lib-unknown-sys", "lib-unknown-sys/thread"]
 # 环境变量与命令行参数。
 sys-env = ["dep:lib-unknown-sys", "lib-unknown-sys/env"]
+# POSIX 信号低层封装（os::unix::signal）。
+sys-signal = ["dep:lib-unknown-sys", "lib-unknown-sys/signal"]
+# Windows VEH 低层封装（os::win::veh）。
+sys-veh = ["dep:lib-unknown-sys", "lib-unknown-sys/veh"]
+# macOS Mach 异常端口与消息原语（os::macos::mach_exc）。
+sys-mach-exception = ["dep:lib-unknown-sys", "lib-unknown-sys/mach-exception"]
 sys-cache-48 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-48"]
 sys-cache-64 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-64"]
 sys-cache-96 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-96"]

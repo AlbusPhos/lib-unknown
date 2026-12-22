@@ -14,6 +14,12 @@
 ## [Unreleased]
 
 ### Added
+- `lib-unknown-sys` 新增三组低层平台原语（均 opt-in，不进入默认特性，不提供跨平台 `exception` 高层接口、处理器注册表或自动分发）：
+  - `signal` feature（`os::unix::signal`）：POSIX 信号 `sigaction` / `sigaltstack` 封装与原始 ABI 布局（`SigAction` / `SigSet` / `StackT` / `SigInfo` / `UContext`）及平台常量；Linux/Android x86_64/aarch64/riscv64/loongarch64 走裸 `rt_sigaction` / `sigaltstack` 并提供 `rt_sigreturn` naked 跳板（`restorer_addr`），macOS x86_64/aarch64 经 `resolve_now` 调用 libSystem（不触发自动加载）；`syscall::constants` 补齐 Linux `RT_SIGRETURN` / `SIGALTSTACK` / `TGKILL` 调用号与 macOS `THREAD_SELF` Mach trap 常量。
+  - `veh` feature（`os::win::veh`）：经 `resolve_now` 解析 `AddVectoredExceptionHandler` / `RemoveVectoredExceptionHandler` 的低层封装，提供 `ExceptionPointers` / `ExceptionRecord` / `Context`（x86_64 / x86 / aarch64）原始 ABI 布局与常用 `EXCEPTION_*` / `EXCEPTION_FLT_*` 异常码常量；不做异常过滤或自动链式处理。
+  - `mach-exception` feature（`os::macos::mach_exc`）：经 `resolve_now` 调用 libSystem 的 Mach 端口与 task/thread 异常端口配置/查询接口（不触发自动加载），以及 `mach_msg` 原始收发封装、`MachMsgHeader` / `ThreadState64` 布局与 `EXC_*` / `EXCEPTION_*` 常量；不提供异常服务线程、自动转发或回复逻辑。
+- `lib-unknown` 门面新增 `sys-signal`、`sys-veh`、`sys-mach-exception` 特性转发。
+- 新增 `lib-unknown-sys/tests/signal_test.rs`（通过 `lib-unknown-compiletest` 在子进程中验证 `SIGILL` handler 修改 `ucontext` 跳过非法指令后恢复执行，以及 `sigaltstack` 设置/查询/恢复；覆盖 Linux/Android x86_64/aarch64/riscv64/loongarch64 与 macOS x86_64/aarch64）、`tests/veh_test.rs`（Windows x86_64/x86/aarch64 下 VEH 捕获非法指令并恢复；动态片段显式指定当前测试目标三元组）与 `tests/mach_exc_test.rs`（macOS 下 Mach trap、端口分配/释放、`mach_msg` 往返与异常端口查询烟雾测试）；新增信号/VEH/Mach 结构的 ABI 偏移单元测试。
 - `lib-unknown-opaque` 新增 `runtime_lock` 模块（`"runtime-lock"` feature）：双副本不透明令牌锁与单向熔断状态机，仅包含纯锁与熔断逻辑（探针采集、崩溃处置与任务调度由调用方组合）。
   - 生命周期 `Unprimed` / `Active` / `Fused` 存入双副本并参与链式 hash（快照含 `prev_hash` 链接上一帧并纳入结构校验，同时校验令牌完整性及 phase-token 布尔一致性）；新增公开 `LockState` 与 `status()` 区分 `Unprimed` / `Active` / `Fused` / `Tampered` / `Contended` / `Poisoned`（`LockState::is_retryable()` 仅 `Contended` 为真）；`fast_check()` 默认严格 fail-closed，仅 `Active` 放行，首次 `advance` 失败即进入 `Fused` 不再被后续真令牌复活；另提供 `is_primed()` 判断是否已完成首次推进。
   - `advance(new_token)` 返回可交给 `verify` 校验的不透明结果令牌，`advance_checked(new_token)` 直接返回校验后的布尔结果；有效 `Fused` 状态下推进为无副作用终态，直接返回合法假令牌且不改写槽位/计数器；读路径为纯只读（仅原子读取、结构校验与 `verify`，不调用 `mask`/不触碰全局 nonce/不执行不透明谓词），快照读取后复检 `poisoned`，在竞争或异常期间由 `fast_check()`/`status()` 保守 fail-closed。

@@ -169,7 +169,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 下默认每线程 CWG128 取数） |
-| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量与零导入 ELF / Mach-O / Windows DLL 动态符号解析 |
+| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及可选的低层信号/VEH/Mach 异常原语（`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc`） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181` 与无 `std` 定容开放寻址 `SHashMap` |
@@ -244,6 +244,9 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
 | `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
 | `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var`，拥有型 `String`） |
+| `sys-signal` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/signal` | 低层 POSIX 信号原语（`os::unix::signal`：`sigaction` / `sigaltstack` 与原始 `SigInfo`/`UContext` ABI，Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS） |
+| `sys-veh` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/veh` | 低层 Windows VEH 原语（`os::win::veh`：`AddVectoredExceptionHandler` 封装与原始异常/上下文 ABI） |
+| `sys-mach-exception` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/mach-exception` | 低层 macOS Mach 异常端口与消息原语（`os::macos::mach_exc`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer` | UTF-8 安全字符串容器 |
@@ -327,6 +330,7 @@ cargo build --release --no-default-features --features rand,types
 ## 安全性 (Security)
 
 - **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语及 `hide_array!` 展开等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
+- **原始信号/异常原语边界**：`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc` 仅提供 OS 原语与原始 ABI；处理函数在信号/异常上下文执行，必须遵守 async-signal-safe 约束（不得 panic、分配、加锁、加载库或调用 `resolve` / `resolve_now`）；库不提供异常过滤、链式调用、指令长度解码、异常服务线程或自动端口转发/回复。
 - **敏感数据擦除**：`types` 容器在 `Drop` 与显式 `wipe_data` 时对整块存储（含未使用容量）执行 `volatile` 清零；跨类型搬运、未对齐拷贝、`TryFrom` 转换以及 `truncate` / `pop` / `push` / `resize` 等原地操作同样会立即清零源数据或被丢弃的临时副本。
 - **常量时间比较**：`types` 容器提供 `ct_eq` / `ct_eq_cstr` 等常量时间比较接口，避免逐字节提前返回造成的时序侧信道；`Str` 与 `CStr` trait 均暴露对应的 `ct_eq`。
 - **漏洞披露**：若发现安全隐患，请通过 [GitHub Private Vulnerability Reporting](https://github.com/AlbusPhos/lib-unknown/security/advisories/new) 提交，或发送邮件至 `owo.zzz@proton.me`。**请勿**为未公开的安全漏洞创建公开 Issue 或 Pull Request。

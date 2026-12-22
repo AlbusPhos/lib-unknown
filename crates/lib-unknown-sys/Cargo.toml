@@ -45,6 +45,12 @@ time = ["sys-unix", "sys-win"]
 thread = ["sys-unix", "sys-win"]
 # 环境变量与命令行参数（拥有型 `String` 接口，需 alloc）。
 env = ["alloc", "io"]
+# POSIX 信号低层封装：`os::unix::signal`（Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS）。
+signal = ["sys-unix"]
+# Windows 低层 Vectored Exception Handler 封装：`os::win::veh`。
+veh = ["sys-win"]
+# macOS Mach 异常端口与消息原语：`os::macos::mach_exc`。
+mach-exception = ["sys-unix"]
 # 在 resolve 未命中已加载模块时，枚举并 dlopen / LoadLibraryW 系统目录中未加载的动态库。
 sys-auto-open = []
 # 控制 resolve 内置 LRU 缓存槽位数量（默认 48；同时启用多个时取最大值）。

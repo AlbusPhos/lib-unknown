@@ -210,6 +210,19 @@ jobs:
               --no-default-features --features alloc,rand,types,crypto,hash,lock,opaque,encoding
             echo "::endgroup::"
           done
+      - name: Clippy platform-specific modules (Windows / macOS targets)
+        run: |
+          set -euo pipefail
+          for target in \
+            x86_64-pc-windows-gnu \
+            aarch64-pc-windows-msvc \
+            x86_64-apple-darwin \
+            aarch64-apple-darwin; do
+            echo "::group::Clippy $target (lib-unknown-sys, all features/targets)"
+            cargo clippy -p lib-unknown-sys --target "$target" \
+              --all-features --all-targets --locked -- -D warnings
+            echo "::endgroup::"
+          done
       - name: Check non-sys targets (ARMv7, PowerPC & WASM)
         run: |
           set -euo pipefail

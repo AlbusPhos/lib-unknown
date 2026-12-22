@@ -8,7 +8,9 @@
 //! - `abi`：Win32 函数指针类型；
 //! - `error`：常用 Win32 / WinSock 错误码；
 //! - `handle`：句柄类型、标准句柄获取与 `ReadFile` / `WriteFile` /
-//!   `FlushFileBuffers` / `GetLastError` 封装。
+//!   `FlushFileBuffers` / `GetLastError` 封装；
+//! - `veh`（`"veh"` feature）：VEH 注册/卸载与原始 `EXCEPTION_POINTERS` /
+//!   `CONTEXT` ABI 布局。
 //!
 //! 需要启用 `"sys-win"` 特性，仅 Windows 目标有效。
 
@@ -26,5 +28,7 @@ pub(crate) mod ops;
 pub mod path;
 #[cfg(any(feature = "time", feature = "thread"))]
 pub(crate) mod time;
+#[cfg(feature = "veh")]
+pub mod veh;
 
 pub use super::SysResult;

@@ -58,6 +58,7 @@ pub mod mach {
     pub const PORT_DEALLOCATE: usize = 18;
     pub const PORT_MOD_REFS: usize = 19;
     pub const REPLY_PORT: usize = 26;
+    pub const THREAD_SELF: usize = 27;
     pub const TASK_SELF: usize = 28;
     pub const MSG_TRAP: usize = 31;
     pub const MSG2_TRAP: usize = 47;

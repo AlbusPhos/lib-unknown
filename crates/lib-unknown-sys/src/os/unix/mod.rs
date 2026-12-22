@@ -10,7 +10,8 @@
 //! - [`fs`]：路径打开；
 //! - [`mm`]：内存映射；
 //! - [`net`]：套接字；
-//! - [`process`]：进程、线程与调试操作。
+//! - [`process`]：进程、线程与调试操作；
+//! - `signal`（`"signal"` feature）：POSIX 信号安装、备用栈与原始上下文 ABI。
 //!
 //! 这里保留原始 OS 错误码与平台 ABI，不做跨平台抽象；需要可移植、std 风格的
 //! 接口时请使用 crate 根的 `io` / `fs` 等高层模块。调用号、标志位与 `ptrace`
@@ -31,6 +32,22 @@ pub(crate) mod meta;
 pub mod mm;
 pub mod net;
 pub mod process;
+#[cfg(all(
+    feature = "signal",
+    any(
+        target_os = "macos",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        )
+    )
+))]
+pub mod signal;
 #[cfg(any(feature = "time", feature = "thread"))]
 pub(crate) mod time;
 
