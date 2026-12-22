@@ -17,12 +17,23 @@ categories = ["no-std"]
 lib-unknown-polymorphism = { workspace = true }
 lib-unknown-errors = { workspace = true }
 lib-unknown-hide = { workspace = true, features = ["hide-lazy"] }
+lib-unknown-lock = { workspace = true, optional = true }
+lib-unknown-crypto = { workspace = true, optional = true }
 
 [features]
 default = []
+runtime-lock = [
+    "dep:lib-unknown-lock",
+    "dep:lib-unknown-crypto",
+    "lib-unknown-crypto/crypto-core",
+]
+std = ["lib-unknown-lock?/std"]
+runtime-lock-std = ["runtime-lock", "std"]
 reproducible = [
     "lib-unknown-polymorphism/reproducible",
     "lib-unknown-hide/reproducible",
+    "lib-unknown-lock?/reproducible",
+    "lib-unknown-crypto?/reproducible",
 ]
 
 [dev-dependencies]

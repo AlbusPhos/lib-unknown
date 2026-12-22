@@ -13,6 +13,14 @@
 
 ## [Unreleased]
 
+### Added
+- `lib-unknown-opaque` 新增 `runtime_lock` 模块（`"runtime-lock"` feature）：双副本不透明令牌锁与单向熔断状态机，仅包含纯锁与熔断逻辑（探针采集、崩溃处置与任务调度由调用方组合）。
+  - 生命周期 `Unprimed` / `Active` / `Fused` 存入双副本并参与链式 hash（快照含 `prev_hash` 链接上一帧并纳入结构校验，同时校验令牌完整性及 phase-token 布尔一致性）；新增公开 `LockState` 与 `status()` 区分 `Unprimed` / `Active` / `Fused` / `Tampered` / `Contended` / `Poisoned`（`LockState::is_retryable()` 仅 `Contended` 为真）；`fast_check()` 默认严格 fail-closed，仅 `Active` 放行，首次 `advance` 失败即进入 `Fused` 不再被后续真令牌复活；另提供 `is_primed()` 判断是否已完成首次推进。
+  - `advance(new_token)` 返回可交给 `verify` 校验的不透明结果令牌，`advance_checked(new_token)` 直接返回校验后的布尔结果；有效 `Fused` 状态下推进为无副作用终态，直接返回合法假令牌且不改写槽位/计数器；读路径为纯只读（仅原子读取、结构校验与 `verify`，不调用 `mask`/不触碰全局 nonce/不执行不透明谓词），快照读取后复检 `poisoned`，在竞争或异常期间由 `fast_check()`/`status()` 保守 fail-closed。
+  - 写路径将不透明谓词/令牌计算移出 `seq` 奇数区间，仅在短发布阶段持写锁（`SeqWriteGuard::begin` 后补 `Release` fence 显式保证 StoreStore 顺序）；`SeqWriteGuard` 以 CAS 提交，异常 Drop 或 CAS 失败时先置 `Poisoned` 再恢复偶数 `seq`（或保持外来 `seq` 不覆盖），消除奇数 `seq` 卡死与死循环；`rec` 读取异常统一持久化/中毒处理。
+  - 内部假令牌改用 `opaque_false_fast!` 生成；`runtime-lock` 要求 `target_has_atomic = "64"`（不支持目标编译期报错）；新增 `std` feature 仅转发已启用的 `lib-unknown-lock/std`，`runtime-lock-std` 切换阻塞 Mutex，门面 `std` 自动传递但不再隐式激活 `runtime-lock`；门面新增 `opaque-runtime-lock` feature。文档明确 hash 非密码学 MAC、整对历史快照回滚与旧真令牌重放边界、`new_random` 同构建共享种子等限制。
+- `lib-unknown-opaque` 补上 `poly_track_env!()` 根部调用，使 `POLY_SEED` 变化触发重编译。
+
 ## [0.9.0] - 2026-12-18
 
 ### Added

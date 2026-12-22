@@ -174,7 +174,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181` 与无 `std` 定容开放寻址 `SHashMap` |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
-| [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发与 `cfg_if!` / `cfg_match!` 宏 |
+| [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
@@ -217,7 +217,7 @@ assert_eq!(&decoded[..m], b"hi");
 | Feature | 默认启用 | 依赖 | 说明 |
 |:---|:---:|:---|:---|
 | `default` | ✅ | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding` | 默认启用的标准特性集合 |
-| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，同步原语切换为 `std::sync` 阻塞实现 |
+| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-opaque?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，同步原语及已启用的运行时锁切换为 `std::sync` 阻塞实现 |
 | `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
 | `reproducible` | ❌ | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible` | 固定编译期随机决策，不单独激活可选组件 |
 | `compiletest` | ❌ | `dep:lib-unknown-compiletest`, `std` | 动态编译运行代码片段（仅开发期） |
@@ -262,6 +262,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-e2612181` | ✅ | `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
 | `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
+| `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双副本运行时锁与单向熔断状态机（`status()` / `LockState` 区分瞬态竞争与终态、`fast_check()` 严格 fail-closed、`is_primed()`、仅纯锁与熔断） |
 
 ### 高级与平台专属特性
 

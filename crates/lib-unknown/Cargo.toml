@@ -51,6 +51,7 @@ reproducible = [
 std = [
     "alloc",
     "lib-unknown-lock?/std",
+    "lib-unknown-opaque?/std",
     "lib-unknown-rand?/std",
 ]
 alloc = [
@@ -63,6 +64,7 @@ alloc = [
 
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
+opaque-runtime-lock = ["opaque", "lib-unknown-opaque/runtime-lock"]
 
 rand-seed = [
     "dep:lib-unknown-rand",

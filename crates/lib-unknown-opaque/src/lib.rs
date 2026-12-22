@@ -5,6 +5,13 @@
 
 /// 分层不透明谓词实现（`fast` / `medium` / `heavy`）。
 pub mod calc;
+/// 双副本运行时锁与单向熔断状态机（需 `runtime-lock` feature，且目标须支持 64 位原子操作；通过 `runtime_lock::LockState` / `RuntimeLock::status` 区分瞬态竞争与终态）。
+#[cfg(all(feature = "runtime-lock", target_has_atomic = "64"))]
+pub mod runtime_lock;
+#[cfg(all(feature = "runtime-lock", not(target_has_atomic = "64")))]
+compile_error!(
+    "lib-unknown-opaque feature `runtime-lock` requires 64-bit atomics (target_has_atomic = \"64\")"
+);
 /// 数论辅助、掩码校验与抗优化分支分发宏。
 pub mod utils;
 
@@ -12,6 +19,8 @@ pub use utils::mask_and_verify::*;
 
 #[doc(hidden)]
 pub use lib_unknown_polymorphism::{const_random, poly_branch};
+
+lib_unknown_polymorphism::poly_track_env!();
 
 // ============================================================================
 // 1. Fast 层（约 10~120 ns）：适合高频热路径与循环内部
