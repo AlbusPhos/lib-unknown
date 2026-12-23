@@ -6,6 +6,18 @@
 //!
 //! 本模块只依赖 `alloc` 与 `lib-unknown-sys` 的 Windows 原生接口，
 //! 不依赖标准库。
+//!
+//! # 并发与临时文件
+//!
+//! 每次探测都用 64 位随机数生成文件名，并以独占方式（`CREATE_NEW` / `O_EXCL`）
+//! 在临时目录创建探针文件，只在创建成功后删除该文件。因此并发线程 / 进程各自
+//! 持有不同路径，不会截断、覆盖或误删其它实例（或调用前已存在）的文件。
+//!
+//! # 模块加载
+//!
+//! 导出符号优先从**已加载**模块中零导入解析；确实未加载时才按需
+//! `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 加载，并把模块句柄缓存到
+//! 静态槽位，重复调用不再累积引用计数。
 #![allow(
     non_camel_case_types,
     non_snake_case,
@@ -21,6 +33,7 @@ use alloc::vec::Vec;
 use core::ffi::{CStr, c_void};
 use core::mem;
 use core::ptr;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use lib_unknown_errors::{ErrType, Error, Result};
 use lib_unknown_hide::hide_bytes;
@@ -28,7 +41,7 @@ use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::fs;
 use lib_unknown_sys::os::win::path::WideStr;
-use lib_unknown_sys::resolve::resolve;
+use lib_unknown_sys::resolve::resolve_now;
 
 // ============= GUID / HRESULT =============
 
@@ -86,6 +99,8 @@ fn hresult_error(code: i32) -> Error {
 // ============= 按模块解析导出函数 =============
 
 type FnLoadLibraryW = unsafe extern "system" fn(*const u16) -> *mut c_void;
+type FnLoadLibraryExW = unsafe extern "system" fn(*const u16, *mut c_void, u32) -> *mut c_void;
+type FnFreeLibrary = unsafe extern "system" fn(*mut c_void) -> i32;
 type FnGetProcAddress = unsafe extern "system" fn(*mut c_void, *const u8) -> *mut c_void;
 type FnCoInitializeEx = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 type FnCoUninitialize = unsafe extern "system" fn();
@@ -98,7 +113,7 @@ type FnMFCreateSinkWriterFromURL = unsafe extern "system" fn(
     *const u16,
     *const c_void,
     *const c_void,
-    *mut *mut *mut c_void,
+    *mut *mut IMFSinkWriter,
 ) -> i32;
 type FnMFTEnumEx = unsafe extern "system" fn(
     GUID,
@@ -125,26 +140,101 @@ fn wide_with_nul(text: &[u8]) -> Option<Vec<u16>> {
     Some(wide)
 }
 
-/// 先 `LoadLibraryW(dll)` 再取导出函数；模块未加载时也能确定性解析。
+/// `LoadLibraryExW` 的 `LOAD_LIBRARY_SEARCH_SYSTEM32`：只在系统目录（System32）中查找。
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+/// 按需加载的 DLL 模块句柄缓存。
+///
+/// 每个 DLL 在进程生命周期内最多保留一次 `LoadLibrary` 引用；并发竞争失败的一方
+/// 立即 `FreeLibrary` 自己多余的引用，因此重复调用不会累积引用计数。
+static OLE32_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static MFPLAT_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static MFREADWRITE_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// 把 DLL 名映射到模块句柄缓存槽；只支持本模块用到的三个系统 DLL。
 #[poly]
-fn resolve_in_module<T: Copy>(dll: &[u8], func: &[u8]) -> Option<T> {
+fn module_slot(dll: &[u8]) -> Option<&'static AtomicPtr<c_void>> {
+    if dll.eq_ignore_ascii_case(&hide_bytes!(b"ole32.dll")) {
+        Some(&OLE32_MODULE)
+    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfplat.dll")) {
+        Some(&MFPLAT_MODULE)
+    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfreadwrite.dll")) {
+        Some(&MFREADWRITE_MODULE)
+    } else {
+        None
+    }
+}
+
+/// 在系统目录语义下加载 `dll` 并缓存模块句柄。
+///
+/// 优先 `LoadLibraryExW` + [`LOAD_LIBRARY_SEARCH_SYSTEM32`]，不搜索应用目录、
+/// 当前目录或 `PATH`；旧系统不支持该标志时回退 `LoadLibraryW` 的默认搜索顺序，
+/// 此时同名 DLL 劫持风险依然存在。
+#[poly]
+fn load_module_cached(dll: &[u8]) -> Option<*mut c_void> {
+    let slot = module_slot(dll)?;
+    let cached = slot.load(Ordering::Acquire);
+    if !cached.is_null() {
+        return Some(cached);
+    }
+
+    // 加载 / 释放原语都来自始终已加载的 kernel32，不需要再加载其它模块。
+    let load_library_ex: Option<FnLoadLibraryExW> =
+        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"LoadLibraryExW\0"))?) };
     let load_library: FnLoadLibraryW =
-        unsafe { resolve(hidden_cstr(&hide_bytes!(b"LoadLibraryW\0"))?) }?;
-    let get_proc_address: FnGetProcAddress =
-        unsafe { resolve(hidden_cstr(&hide_bytes!(b"GetProcAddress\0"))?) }?;
+        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"LoadLibraryW\0"))?) }?;
+    let free_library: FnFreeLibrary =
+        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"FreeLibrary\0"))?) }?;
 
-    let dll = core::str::from_utf8(dll).ok()?;
-    let wide_name: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
-    let func = hidden_cstr(func)?;
+    let wide_name = wide_with_nul(dll)?;
 
-    let module = unsafe { load_library(wide_name.as_ptr()) };
+    let mut module = match load_library_ex {
+        Some(load_ex) => unsafe {
+            load_ex(
+                wide_name.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        },
+        None => ptr::null_mut(),
+    };
+    if module.is_null() {
+        // 旧系统不支持 LOAD_LIBRARY_SEARCH_SYSTEM32 时回退默认搜索顺序。
+        module = unsafe { load_library(wide_name.as_ptr()) };
+    }
     if module.is_null() {
         return None;
     }
+
+    match slot.compare_exchange(ptr::null_mut(), module, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Some(module),
+        Err(existing) => {
+            // 竞争失败：缓存中的句柄保留一次有界引用，释放本次多加载的引用。
+            unsafe { free_library(module) };
+            Some(existing)
+        }
+    }
+}
+
+/// 先在**已加载**模块中解析 `func`；确实未加载时按需加载 `dll`（句柄有缓存）。
+#[poly]
+fn resolve_in_module<T: Copy>(dll: &[u8], func: &[u8]) -> Option<T> {
+    let func = hidden_cstr(func)?;
+
+    // 1. 已加载模块中解析：不增加任何 DLL 引用计数。
+    if let Some(symbol) = unsafe { resolve_now::<T>(func) } {
+        return Some(symbol);
+    }
+
+    // 2. 模块尚未加载：加载一次并缓存，之后所有调用都走第 1 步。
+    let module = load_module_cached(dll)?;
+    let get_proc_address: FnGetProcAddress =
+        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetProcAddress\0"))?) }?;
     let proc = unsafe { get_proc_address(module, func.as_ptr() as *const u8) };
     if proc.is_null() {
         None
     } else {
+        // SAFETY: 由调用方保证 `T` 与该导出的真实 ABI 一致；非空导出地址是有效函数指针。
         Some(unsafe { mem::transmute_copy(&proc) })
     }
 }
@@ -463,20 +553,142 @@ impl IMFSinkWriter {
     }
 }
 
-// ============= 临时文件管理 =============
+// ============= COM 接口所有权守卫 =============
 
-struct FileDeleteGuard {
-    path: Vec<u16>,
+/// COM 接口的统一释放操作。
+trait ComInterface {
+    /// 通过 vtable 的 `Release` 释放一个引用。
+    ///
+    /// # Safety
+    ///
+    /// `ptr` 必须指向有效对象，且调用方拥有它的一个引用。
+    unsafe fn release(ptr: *mut Self) -> u32;
 }
 
-impl FileDeleteGuard {
+macro_rules! impl_com_interface {
+    ($($iface:ident),+ $(,)?) => {
+        $(
+            impl ComInterface for $iface {
+                #[poly]
+                unsafe fn release(ptr: *mut Self) -> u32 {
+                    // SAFETY: 由调用方保证 `ptr` 有效且拥有一个引用。
+                    unsafe { ((*(*ptr).vtable).release)(ptr) }
+                }
+            }
+        )+
+    };
+}
+
+impl_com_interface!(IMFActivate, IMFAttributes, IMFMediaType, IMFSinkWriter);
+
+/// COM 接口指针的 RAII 所有权守卫。
+///
+/// 持有一个 COM 引用，`Drop` 时（包括 `?` 提前返回与 panic 展开路径）调用 vtable
+/// 的 `Release`；空指针不调用。成功路径可用 [`ComGuard::into_raw`] 转移所有权。
+struct ComGuard<T: ComInterface> {
+    ptr: *mut T,
+}
+
+impl<T: ComInterface> ComGuard<T> {
+    /// 接管 `ptr` 的一个引用（允许空指针）。
+    ///
+    /// # Safety
+    ///
+    /// 非空时 `ptr` 必须指向有效 COM 对象，且调用方把它的一个引用转移给本守卫。
     #[poly]
-    fn new(path: Vec<u16>) -> Self {
-        Self { path }
+    unsafe fn new(ptr: *mut T) -> Self {
+        Self { ptr }
+    }
+
+    /// 返回裸指针（不转移所有权）。
+    #[poly]
+    fn as_ptr(&self) -> *mut T {
+        self.ptr
+    }
+
+    /// 借用接口；守卫持有空指针时返回 `None`。
+    #[poly]
+    fn as_ref(&self) -> Option<&T> {
+        if self.ptr.is_null() {
+            None
+        } else {
+            // SAFETY: 非空指针由构造函数的安全契约保证指向有效对象，且守卫持有引用，
+            // 返回的借用不超出 `&self` 的生命周期。
+            Some(unsafe { &*self.ptr })
+        }
+    }
+
+    /// 放弃所有权并返回裸指针，之后由调用方负责释放。
+    #[poly]
+    fn into_raw(self) -> *mut T {
+        let ptr = self.ptr;
+        mem::forget(self);
+        ptr
     }
 }
 
-impl Drop for FileDeleteGuard {
+impl<T: ComInterface> Drop for ComGuard<T> {
+    #[poly]
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: 构造时接管了一个引用且未转移，非空指针有效。
+            unsafe { T::release(self.ptr) };
+        }
+    }
+}
+
+// ============= 临时文件管理 =============
+
+/// 独占创建探针文件的最大重试次数（仅随机名碰撞时重试）。
+const PROBE_PATH_ATTEMPTS: usize = 8;
+
+/// 探针临时文件：唯一路径，`Drop` 时删除。
+///
+/// 只有 [`ProbeFile::claim_in`] 以独占方式成功创建文件后才会存在，因此
+/// `Drop` 删除的一定是本次探测创建的文件，不会误删调用前已存在的同名文件；
+/// 并发探测各自持有不同路径，互不覆盖。
+struct ProbeFile {
+    path: Vec<u16>,
+}
+
+impl ProbeFile {
+    /// 在 `dir`（不含结尾 NUL 的 UTF-16 目录）中独占创建唯一文件。
+    ///
+    /// 文件名由 64 位随机数生成，并以 `CREATE_NEW` / `O_EXCL` 打开：名称已存在时
+    /// 换随机名重试，绝不截断或复用已有文件。
+    #[poly]
+    fn claim_in(dir: &[u16]) -> Option<Self> {
+        use lib_unknown_sys::fs::OpenOptions;
+        use lib_unknown_sys::io::ErrorKind;
+
+        for _ in 0..PROBE_PATH_ATTEMPTS {
+            let mut path = Vec::with_capacity(dir.len() + 33);
+            path.extend_from_slice(dir);
+            path.extend_from_slice(&probe_file_name());
+            path.push(0);
+            let wide = WideStr::from_slice_with_nul(&path)?;
+            match OpenOptions::new().write(true).create_new(true).open(wide) {
+                Ok(file) => {
+                    // 立即关闭：Media Foundation 随后以自己的句柄打开同一路径。
+                    drop(file);
+                    return Some(Self { path });
+                }
+                // 随机名碰撞：换一个名字重试，绝不复用已有文件。
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// NUL 结尾 UTF-16 路径。
+    #[poly]
+    fn path(&self) -> &[u16] {
+        &self.path
+    }
+}
+
+impl Drop for ProbeFile {
     #[poly]
     fn drop(&mut self) {
         if let Some(path) = WideStr::from_slice_with_nul(&self.path) {
@@ -485,19 +697,43 @@ impl Drop for FileDeleteGuard {
     }
 }
 
-/// 选择可写的临时文件路径（NUL 结尾 UTF-16）。
+/// 生成 `hw_probe_<16 位十六进制>.mp4`（ASCII 转为 UTF-16，不含 NUL）。
+///
+/// 只使用 `core` 的 UTF-16 编码能力，不依赖标准库。
 #[poly]
-fn pick_probe_path() -> Option<Vec<u16>> {
-    let preferred = wide_with_nul(&hide_bytes!(b"C:\\Windows\\Temp\\hw_probe.mp4"))?;
-    if let Some(path) = WideStr::from_slice_with_nul(&preferred)
-        && fs::write(path, b"").is_ok()
-    {
-        let _ = fs::remove_file(path);
-        return Some(preferred);
+fn probe_file_name() -> Vec<u16> {
+    let random: u64 = lib_unknown_rand::core::random();
+    let prefix = hide_bytes!(b"hw_probe_");
+    let suffix = hide_bytes!(b".mp4");
+
+    let mut name = Vec::with_capacity(prefix.len() + 16 + suffix.len());
+    name.extend(prefix.iter().map(|&byte| u16::from(byte)));
+    for shift in (0..16).rev() {
+        let nibble = ((random >> (shift * 4)) & 0xF) as u8;
+        let digit = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
+        name.push(u16::from(digit));
+    }
+    name.extend(suffix.iter().map(|&byte| u16::from(byte)));
+    name
+}
+
+/// 选择目录并以独占方式创建探针文件（NUL 结尾 UTF-16 路径）。
+///
+/// 优先 `C:\Windows\Temp`，不可写时回退 `%TEMP%`；文件名每次随机，
+/// 因此并发探测不会互相覆盖或误删。
+#[poly]
+fn claim_probe_path() -> Option<ProbeFile> {
+    let windows_temp = wide_with_nul(&hide_bytes!(b"C:\\Windows\\Temp"))?;
+    if let Some(probe) = ProbeFile::claim_in(&windows_temp[..windows_temp.len() - 1]) {
+        return Some(probe);
     }
 
     let get_temp_path: FnGetTempPathW =
-        unsafe { resolve(hidden_cstr(&hide_bytes!(b"GetTempPathW\0"))?) }?;
+        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetTempPathW\0"))?) }?;
     let mut buffer = alloc::vec![0u16; 1024];
     let mut len = unsafe { get_temp_path(buffer.len() as u32, buffer.as_mut_ptr()) };
     if len as usize >= buffer.len() {
@@ -508,11 +744,10 @@ fn pick_probe_path() -> Option<Vec<u16>> {
         return None;
     }
     buffer.truncate(len as usize);
-    if buffer.last() != Some(&(b'\\' as u16)) {
-        buffer.push(b'\\' as u16);
+    if buffer.last() == Some(&(b'\\' as u16)) {
+        buffer.pop();
     }
-    buffer.extend_from_slice(&wide_with_nul(&hide_bytes!(b"hw_probe.mp4"))?);
-    Some(buffer)
+    ProbeFile::claim_in(&buffer)
 }
 
 // ============= 主要逻辑 =============
@@ -641,12 +876,12 @@ unsafe fn check_hw_encoders() -> Result<u32> {
 
     let res = HRESULT(hr).ok();
 
-    if res.is_ok() && !activates.is_null() {
+    // `MFTEnumEx` 只要返回了 activate 数组，调用方就拥有每个 `IMFActivate`
+    // 引用以及数组本身的 `CoTaskMem` 所有权，必须全部释放（无论 HRESULT 成功与否）。
+    if !activates.is_null() {
         for i in 0..count as usize {
-            let activate = unsafe { *activates.add(i) };
-            if !activate.is_null() {
-                unsafe { ((*(*activate).vtable).release)(activate) };
-            }
+            // 非空指针交给守卫，循环体结束时（含 panic 展开）释放。
+            let _activate = unsafe { ComGuard::new(*activates.add(i)) };
         }
         if let Some(co_task_mem_free) = resolve_in_module::<FnCoTaskMemFree>(
             &hide_bytes!(b"ole32.dll"),
@@ -654,6 +889,7 @@ unsafe fn check_hw_encoders() -> Result<u32> {
         ) {
             unsafe { co_task_mem_free(activates as *mut c_void) };
         }
+        // 解析不到 `CoTaskMemFree` 时：所有 `IMFActivate` 已释放，但数组本身可能残留。
     }
     res.map(|_| count)
 }
@@ -671,60 +907,52 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
     )
     .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
 
+    // 先接管所有权再检查 HRESULT：失败时即使 out 参数非空也不会泄漏接口。
     let mut attributes: *mut IMFAttributes = ptr::null_mut();
-    HRESULT(unsafe { mf_create_attrs(&mut attributes as *mut _ as *mut *mut c_void, 1) }).ok()?;
+    let created =
+        HRESULT(unsafe { mf_create_attrs(&mut attributes as *mut _ as *mut *mut c_void, 1) });
+    let attributes = unsafe { ComGuard::new(attributes) };
+    created.ok()?;
 
-    if attributes.is_null() {
-        return Ok(false);
-    }
-
-    if let Err(error) =
-        unsafe { (*attributes).set_u32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
-    {
-        unsafe { ((*(*attributes).vtable).release)(attributes) };
-        return Err(error);
-    }
-
-    let Some(path_to_use) = pick_probe_path() else {
-        unsafe { ((*(*attributes).vtable).release)(attributes) };
+    let Some(attributes_ref) = attributes.as_ref() else {
         return Ok(false);
     };
-    let _delete_probe = FileDeleteGuard::new(path_to_use.clone());
+    unsafe { attributes_ref.set_u32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }?;
+
+    // 探针文件守卫只删除本次探测独占创建的文件，且在 writer 之后释放。
+    let Some(probe) = claim_probe_path() else {
+        return Ok(false);
+    };
 
     let mut writer: *mut IMFSinkWriter = ptr::null_mut();
-
-    let hr = unsafe {
+    let created = HRESULT(unsafe {
         mf_create_sink_writer(
-            path_to_use.as_ptr(),
+            probe.path().as_ptr(),
             ptr::null(),
-            attributes as *mut c_void,
-            &mut writer as *mut _ as *mut *mut *mut c_void,
+            attributes.as_ptr() as *const c_void,
+            &mut writer,
         )
+    });
+    let writer = unsafe { ComGuard::new(writer) };
+    created.ok()?;
+
+    let Some(writer_ref) = writer.as_ref() else {
+        return Ok(false);
     };
 
-    unsafe { ((*(*attributes).vtable).release)(attributes) };
-
-    HRESULT(hr).ok()?;
-
-    if writer.is_null() {
+    // 所有 `?` / panic 路径都由 ComGuard 释放接口，成功路径无需手工 Release。
+    let output_mt = unsafe { ComGuard::new(create_h264_type()?) };
+    let Some(output_mt_ref) = output_mt.as_ref() else {
         return Ok(false);
+    };
+    let stream_idx = unsafe { writer_ref.add_stream(output_mt_ref) }?;
+
+    let input_mt = unsafe { ComGuard::new(create_input_type()?) };
+    if let Some(input_mt_ref) = input_mt.as_ref() {
+        let _ = unsafe { writer_ref.set_input_media_type(stream_idx, input_mt_ref, None) };
     }
 
-    let output_mt = unsafe { create_h264_type() }?;
-    let stream_idx = unsafe { (*writer).add_stream(&*output_mt) }?;
-
-    let input_mt = unsafe { create_input_type() }?;
-    let _ = unsafe { (*writer).set_input_media_type(stream_idx, &*input_mt, None) };
-
-    let result = unsafe { (*writer).begin_writing() }.is_ok();
-
-    unsafe {
-        ((*(*writer).vtable).release)(writer);
-        ((*(*output_mt).vtable).release)(output_mt as *mut _);
-        ((*(*input_mt).vtable).release)(input_mt as *mut _);
-    }
-
-    Ok(result)
+    Ok(unsafe { writer_ref.begin_writing() }.is_ok())
 }
 
 #[poly]
@@ -736,22 +964,25 @@ unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
     .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
     let mut mt: *mut IMFMediaType = ptr::null_mut();
 
-    HRESULT(unsafe { mf_create_media_type(&mut mt as *mut _ as *mut *mut c_void) }).ok()?;
+    // 先接管所有权：HRESULT 失败或属性设置失败时也不会泄漏 `IMFMediaType`。
+    let created = HRESULT(unsafe { mf_create_media_type(&mut mt as *mut _ as *mut *mut c_void) });
+    let mt = unsafe { ComGuard::new(mt) };
+    created.ok()?;
 
-    if mt.is_null() {
+    let Some(media_type) = mt.as_ref() else {
         return Err(hresult_error(0x80004005u32 as i32));
-    }
+    };
 
     unsafe {
-        (*mt).set_guid(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        (*mt).set_guid(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-        (*mt).set_u32(&MF_MT_AVG_BITRATE, 4_000_000)?;
-        (*mt).set_u64(&MF_MT_FRAME_SIZE, (1280u64) << 32 | 720u64)?;
-        (*mt).set_u64(&MF_MT_FRAME_RATE, (30u64) << 32 | 1u64)?;
-        (*mt).set_u32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        media_type.set_guid(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        media_type.set_guid(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        media_type.set_u32(&MF_MT_AVG_BITRATE, 4_000_000)?;
+        media_type.set_u64(&MF_MT_FRAME_SIZE, (1280u64) << 32 | 720u64)?;
+        media_type.set_u64(&MF_MT_FRAME_RATE, (30u64) << 32 | 1u64)?;
+        media_type.set_u32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
     }
 
-    Ok(mt)
+    Ok(mt.into_raw())
 }
 
 #[poly]
@@ -763,19 +994,22 @@ unsafe fn create_input_type() -> Result<*mut IMFMediaType> {
     .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
     let mut mt: *mut IMFMediaType = ptr::null_mut();
 
-    HRESULT(unsafe { mf_create_media_type(&mut mt as *mut _ as *mut *mut c_void) }).ok()?;
+    // 先接管所有权：HRESULT 失败或属性设置失败时也不会泄漏 `IMFMediaType`。
+    let created = HRESULT(unsafe { mf_create_media_type(&mut mt as *mut _ as *mut *mut c_void) });
+    let mt = unsafe { ComGuard::new(mt) };
+    created.ok()?;
 
-    if mt.is_null() {
+    let Some(media_type) = mt.as_ref() else {
         return Err(hresult_error(0x80004005u32 as i32));
-    }
+    };
 
     unsafe {
-        (*mt).set_guid(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        (*mt).set_guid(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        (*mt).set_u64(&MF_MT_FRAME_SIZE, (1280u64) << 32 | 720u64)?;
+        media_type.set_guid(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        media_type.set_guid(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        media_type.set_u64(&MF_MT_FRAME_SIZE, (1280u64) << 32 | 720u64)?;
     }
 
-    Ok(mt)
+    Ok(mt.into_raw())
 }
 
 #[cfg(test)]

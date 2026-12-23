@@ -16,8 +16,8 @@
 ### Added
 - `lib-unknown-hide` 新增 `hide_bytes!` 宏：把字节串字面量以编译期 XOR 掩码存入 `.rodata`，运行时经 `black_box` 还原为 `[u8; N]`；`lib-unknown-protect` 的探针字符串统一改用该宏。
 - 新增 `lib-unknown-protect` 子 crate（始终 `#![no_std]`，需堆分配的探针通过 `alloc` 工作）：
-  - `anti-dbg`（默认特性）：反调试探针。Linux/Android 读取 `/proc/self/status` 的 `TracerPid`、`/proc/self/wchan`、`/proc/self/maps` 注入关键字、注入环境变量并用子进程 ptrace attach 探测；Windows 检查 `IsDebuggerPresent`、远程调试器、调试端口/对象/标志、PEB `BeingDebugged` / `NtGlobalFlag` 与硬件断点。所有探针直接返回 `Option<u64>` 不透明谓词令牌，`Some(token)` 经 `verify` 校验后 `true` 表示检查通过、无风险，`false` 表示命中风险（`None` 表示无法判定）；多步检测经 `token_and` 合并，合并失败强制回退为 `false` 语义令牌。
-  - `anti-sandbox`：时钟漂移检测（单调时钟 / 墙钟 / 硬件计时器交叉校验）与 Windows Media Foundation 硬件 H.264 编码器真实性检测（COM/MF 初始化、临时文件写入、真实编码管线尝试；仅 Windows 编译，应在专用阻塞线程执行），探针同样直接返回 `Option<u64>` 不透明令牌。
+  - `anti-dbg`（默认特性）：反调试探针。Linux/Android 读取 `/proc/self/status` 的 `TracerPid`、`/proc/self/wchan`、`/proc/self/maps` 注入关键字与注入环境变量，并提供单独调用的 `ptrace_traceme`（子进程 `PTRACE_SEIZE`、非阻塞锁、fork 前确认单线程、有界等待并强制回收子进程；不进入 `check` 默认聚合）；Windows 检查 `IsDebuggerPresent`、远程调试器、调试端口/对象/标志、PEB `BeingDebugged` / `NtGlobalFlag` 与硬件断点。所有探针直接返回 `Option<u64>` 不透明谓词令牌，`Some(token)` 经 `verify` 校验后 `true` 表示检查通过、无风险，`false` 表示命中风险（`None` 表示无法判定）；聚合 `check` 在没有任何可判定探针时返回 `None`，调用方不得把 `None` 当作通过；多步检测经 `token_and` 合并，合并失败强制回退为 `false` 语义令牌。
+  - `anti-sandbox`：时钟漂移检测（单调时钟 / 墙钟 / 硬件计时器交叉校验；时钟倒退按风险处理且不 panic，仅 `lib-unknown-sys` 支持的时钟目标上有真实实现，其它目标返回 `None`）与 Windows Media Foundation 硬件 H.264 编码器真实性检测（COM/MF 初始化、随机名独占临时文件、真实编码管线尝试；仅 Windows 编译，COM 接口经 RAII 守卫释放，应在专用阻塞线程执行），探针同样直接返回 `Option<u64>` 不透明令牌。
   - 提供 `alloc` 基础特性；所有函数按 workspace 规范应用 `#[poly]` 并在 crate 根调用 `poly_track_env!()`。
 - `lib-unknown` 门面新增 `protect` 特性转发（映射到 `lib-unknown-protect` 的默认特性）。
 

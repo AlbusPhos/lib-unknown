@@ -13,23 +13,30 @@ use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::OnceLock;
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
+use lib_unknown_sys::os::win::handle as win_handle;
 use lib_unknown_sys::resolve::resolve;
 
 type Handle = *mut c_void;
 
 type CurrentProcessFn = unsafe extern "system" fn() -> Handle;
+#[cfg(target_arch = "x86_64")]
 type CurrentThreadFn = unsafe extern "system" fn() -> Handle;
 type IsDbgFn = unsafe extern "system" fn() -> i32;
 type RemoteDbgFn = unsafe extern "system" fn(Handle, *mut i32) -> i32;
 type NtQueryFn = unsafe extern "system" fn(Handle, u32, *mut c_void, u32, *mut u32) -> i32;
+#[cfg(target_arch = "x86_64")]
 type ThreadCtxFn = unsafe extern "system" fn(Handle, *mut c_void) -> i32;
 
 struct Api {
     current_process: Option<CurrentProcessFn>,
+    /// 仅 x86_64 的硬件断点探针使用。
+    #[cfg(target_arch = "x86_64")]
     current_thread: Option<CurrentThreadFn>,
     is_debugger: Option<IsDbgFn>,
     remote_debugger: Option<RemoteDbgFn>,
     nt_query: Option<NtQueryFn>,
+    /// 仅 x86_64 的硬件断点探针使用。
+    #[cfg(target_arch = "x86_64")]
     thread_context: Option<ThreadCtxFn>,
 }
 
@@ -40,6 +47,9 @@ struct Api {
 /// 调用方必须保证 `name` 指向的目标函数签名与 `T` 完全一致。
 #[poly]
 unsafe fn resolve_hidden<T: Copy>(name: &[u8]) -> Option<T> {
+    // 所有调用方都传入函数指针类型：大小必须与指针一致，否则 `resolve` 的
+    // 指针写回会被截断 / 越界。
+    debug_assert_eq!(size_of::<T>(), size_of::<*const ()>());
     let name = CStr::from_bytes_with_nul(name).ok()?;
     // SAFETY: 由调用方保证签名匹配；名称已校验为 NUL 结尾 C 字符串。
     unsafe { resolve(name) }
@@ -52,10 +62,12 @@ fn api() -> Option<&'static Api> {
     API.call_once(|| unsafe {
         Some(Api {
             current_process: resolve_hidden(&hide_bytes!(b"GetCurrentProcess\0")),
+            #[cfg(target_arch = "x86_64")]
             current_thread: resolve_hidden(&hide_bytes!(b"GetCurrentThread\0")),
             is_debugger: resolve_hidden(&hide_bytes!(b"IsDebuggerPresent\0")),
             remote_debugger: resolve_hidden(&hide_bytes!(b"CheckRemoteDebuggerPresent\0")),
             nt_query: resolve_hidden(&hide_bytes!(b"NtQueryInformationProcess\0")),
+            #[cfg(target_arch = "x86_64")]
             thread_context: resolve_hidden(&hide_bytes!(b"GetThreadContext\0")),
         })
     })
@@ -137,6 +149,10 @@ pub fn debug_port() -> Option<u64> {
 
 /// `NtQueryInformationProcess(ProcessDebugObjectHandle)`。
 ///
+/// 内核通过 `ObOpenObjectByPointer` 在当前进程句柄表中打开调试对象句柄，
+/// 所有权归调用方，因此判定后立即 `CloseHandle`；这只关闭本探针的引用，
+/// 不会影响调试器持有的引用或调试会话本身。
+///
 /// 校验令牌为 `true` 表示调试对象句柄为空。
 #[poly]
 pub fn debug_object() -> Option<u64> {
@@ -145,6 +161,11 @@ pub fn debug_object() -> Option<u64> {
     let handle: *mut c_void = unsafe { query_process_info(api, PROCESS_DEBUG_OBJECT_HANDLE)? };
     let mut ret = opaque_true!();
     crate::merge_token(&mut ret, crate::step_token(handle.is_null()));
+    if !handle.is_null() {
+        // SAFETY: 非空句柄由 NtQueryInformationProcess 在当前进程句柄表中打开，
+        // 所有权归调用方；CloseHandle 只关闭本探针的引用。
+        let _ = win_handle::close(win_handle::Handle::from_raw(handle));
+    }
     Some(ret)
 }
 
@@ -166,6 +187,8 @@ pub fn debug_flags() -> Option<u64> {
 const NT_GLOBAL_FLAG_OFFSET: usize = 0xBC;
 #[cfg(target_arch = "x86")]
 const NT_GLOBAL_FLAG_OFFSET: usize = 0x68;
+/// `FLG_HEAP_ENABLE_TAIL_CHECK | FLG_HEAP_ENABLE_FREE_CHECK | FLG_HEAP_VALIDATE_PARAMETERS`。
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const DEBUG_GLOBAL_FLAGS: u32 = 0x70;
 
 /// 读取当前线程的 PEB 指针。
@@ -242,8 +265,10 @@ pub fn peb_nt_global_flag() -> Option<u64> {
 }
 
 /// `CONTEXT` 的调试寄存器前缀（x86_64）。
+///
+/// 显式 `align(16)` 与 Windows `CONTEXT` 的对齐要求一致（`M128A` 字段为 16 字节对齐）。
 #[cfg(target_arch = "x86_64")]
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy)]
 #[allow(dead_code)] // 仅用于对齐调试寄存器偏移，其余字段不读取。
 struct Context64 {

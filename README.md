@@ -175,7 +175,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181` 与无 `std` 定容开放寻址 `SHashMap` |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
-| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：反调试探针（Linux / macOS / Windows）与沙箱检测（时钟漂移、Windows Media Foundation 硬件编码器）；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险）；始终 `no_std` |
+| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：反调试探针（Linux/Android、Windows；其它平台仅环境变量探针）与沙箱检测（时钟漂移、Windows Media Foundation 硬件编码器）；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`None` 表示无法判定）；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
