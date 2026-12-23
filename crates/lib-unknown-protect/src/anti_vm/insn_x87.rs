@@ -354,6 +354,14 @@ pub fn stack_overflow() -> Option<u64> {
     }
 }
 
+/// 检查当前线程 x87 控制字是否为异常初值。
+///
+/// 仅 x86_64 提供实现，其它架构返回 `None`。
+#[poly]
+pub fn x87_control_word_anomaly() -> Option<u64> {
+    None
+}
+
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;

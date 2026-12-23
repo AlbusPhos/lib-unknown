@@ -17,11 +17,16 @@ mod insn_simd;
 mod insn_x87;
 mod macos;
 
-pub use cpuid::{hypervisor_leaf_consistent, hypervisor_signature};
+pub use cpuid::{
+    cpuid_identity_consistent, cpuid_virtual_brand, hypervisor_leaf_consistent,
+    hypervisor_signature,
+};
 pub use devices::pci_virtual_device;
-pub use firmware::dmi_fingerprint;
+pub use firmware::{
+    arm64_dt_hypervisor, dmi_fingerprint, sysfs_hypervisor_type, windows_acpi_hypervisor_vendor,
+};
 pub use insn_aarch64::lse_signed_minmax;
 pub use insn_bt::bt_flags;
 pub use insn_simd::{vex_three_operand, vminss_daz};
-pub use insn_x87::{fprem_pc, fsin_inf, stack_overflow};
+pub use insn_x87::{fprem_pc, fsin_inf, stack_overflow, x87_control_word_anomaly};
 pub use macos::hypervisor_present;

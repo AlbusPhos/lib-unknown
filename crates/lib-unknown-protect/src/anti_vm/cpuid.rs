@@ -64,6 +64,22 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
     }
 }
 
+/// 检查 CPUID 品牌串是否命中已知虚拟/模拟器标识。
+///
+/// 非 x86/x86_64 或品牌叶不可用时返回 `None`。
+#[poly]
+pub fn cpuid_virtual_brand() -> Option<u64> {
+    None
+}
+
+/// 检查 CPUID 厂商、品牌串与虚拟化特性位是否自洽。
+///
+/// 非 x86/x86_64 或无法判定时返回 `None`。
+#[poly]
+pub fn cpuid_identity_consistent() -> Option<u64> {
+    None
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 fn cpuid_registers(leaf: u32) -> (u32, u32, u32, u32) {

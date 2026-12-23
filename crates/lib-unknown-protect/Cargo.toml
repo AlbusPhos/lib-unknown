@@ -72,6 +72,7 @@ anti-vm = [
     "dep:lib-unknown-opaque",
     "dep:lib-unknown-sys",
     "lib-unknown-sys/fs",
+    "lib-unknown-sys/sys-auto-open",
 ]
 
 [package.metadata.docs.rs]
