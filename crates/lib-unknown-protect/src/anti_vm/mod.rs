@@ -1,0 +1,27 @@
+//! 虚拟化与模拟执行纯探针。
+//!
+//! 每个公开函数都是独立纯探针，统一返回 `Option<u64>`：`Some(token)` 经
+//! [`lib_unknown_opaque::verify`] 校验后，`true` 表示未发现目标特征，
+//! `false` 表示命中目标特征；`None` 表示平台不支持、CPU 特性不满足或
+//! 环境无法安全判定，调用方不得将 `None` 当作检查通过。
+//!
+//! 本模块不提供权重、评分、启发式阈值或聚合函数；需要组合多个探针时，
+//! 由调用方自行合并令牌并决定策略。
+
+mod cpuid;
+mod devices;
+mod firmware;
+mod insn_aarch64;
+mod insn_bt;
+mod insn_simd;
+mod insn_x87;
+mod macos;
+
+pub use cpuid::{hypervisor_leaf_consistent, hypervisor_signature};
+pub use devices::pci_virtual_device;
+pub use firmware::dmi_fingerprint;
+pub use insn_aarch64::lse_signed_minmax;
+pub use insn_bt::bt_flags;
+pub use insn_simd::{vex_three_operand, vminss_daz};
+pub use insn_x87::{fprem_pc, fsin_inf, stack_overflow};
+pub use macos::hypervisor_present;

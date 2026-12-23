@@ -64,6 +64,16 @@ anti-sandbox = [
     "lib-unknown-sys/sys-auto-open",
 ]
 
+# 虚拟化 / 模拟执行纯探针；默认关闭。
+anti-vm = [
+    "alloc",
+    "dep:lib-unknown-errors",
+    "dep:lib-unknown-hide",
+    "dep:lib-unknown-opaque",
+    "dep:lib-unknown-sys",
+    "lib-unknown-sys/fs",
+]
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

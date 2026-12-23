@@ -13,8 +13,10 @@ extern crate std;
 lib_unknown_polymorphism::poly_track_env!();
 
 #[cfg(any(feature = "anti-dbg", feature = "anti-sandbox"))]
-use lib_unknown_opaque::{opaque_false, opaque_true, token_and};
-#[cfg(any(feature = "anti-dbg", feature = "anti-sandbox"))]
+use lib_unknown_opaque::token_and;
+#[cfg(any(feature = "anti-dbg", feature = "anti-sandbox", feature = "anti-vm"))]
+use lib_unknown_opaque::{opaque_false, opaque_true};
+#[cfg(any(feature = "anti-dbg", feature = "anti-sandbox", feature = "anti-vm"))]
 use lib_unknown_polymorphism::poly;
 
 /// 把「通过 / 风险」布尔结果编码为不透明谓词令牌。
@@ -22,7 +24,7 @@ use lib_unknown_polymorphism::poly;
 /// `pass == true` 表示检查通过、未发现风险，对应令牌经
 /// [`verify`](lib_unknown_opaque::verify) 校验后布尔值为 `true`；
 /// `pass == false` 表示命中风险。
-#[cfg(any(feature = "anti-dbg", feature = "anti-sandbox"))]
+#[cfg(any(feature = "anti-dbg", feature = "anti-sandbox", feature = "anti-vm"))]
 #[poly]
 fn step_token(pass: bool) -> u64 {
     lib_unknown_opaque::cfg_if!(pass, { opaque_true!() }, { opaque_false!() })
@@ -48,6 +50,10 @@ pub mod anti_dbg;
 /// 沙箱探针：时钟漂移与 Windows Media Foundation 硬件编码器检测。
 #[cfg(feature = "anti-sandbox")]
 pub mod anti_sandbox;
+
+/// 虚拟化与模拟执行探针。
+#[cfg(feature = "anti-vm")]
+pub mod anti_vm;
 
 #[cfg(all(test, any(feature = "anti-dbg", feature = "anti-sandbox")))]
 mod tests {
