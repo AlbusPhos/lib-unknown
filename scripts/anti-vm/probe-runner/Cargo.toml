@@ -1,0 +1,13 @@
+[package]
+name = "probe-runner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+description = "Standalone verification harness for lib-unknown-protect anti-vm probes."
+
+[workspace]
+
+[dependencies]
+lib-unknown-opaque = { path = "../../../crates/lib-unknown-opaque" }
+lib-unknown-protect = { path = "../../../crates/lib-unknown-protect", default-features = false, features = ["anti-vm"] }
