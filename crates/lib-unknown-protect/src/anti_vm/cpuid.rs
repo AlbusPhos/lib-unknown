@@ -142,7 +142,7 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
 ///
 /// 读取 CPUID 扩展功能最大叶 `0x8000_0000`，小于 `0x8000_0004` 时返回
 /// `None`；否则读取 `0x8000_0002..=0x8000_0004` 拼出 48 字节品牌串，去除
-/// 首尾 ASCII 空白与尾部 NUL。去除后为空时返回 `None`；命中保守的已知虚拟/
+/// 首尾 ASCII 空白与 NUL。去除后为空时返回 `None`；命中保守的已知虚拟/
 /// 模拟器品牌前缀（`QEMU TCG CPU`、`QEMU Virtual CPU`、`Bochs`、
 /// `VirtualBox`、`VMware Virtual Platform`）时令牌校验为 `false`（命中风险），
 /// 其他非空品牌串令牌校验为 `true`（未发现风险）。
@@ -284,12 +284,12 @@ fn brand_from_registers(leaves: [(u32, u32, u32, u32); 3]) -> [u8; BRAND_STRING_
     brand
 }
 
-/// 去除品牌字节串首尾 ASCII 空白与尾部 NUL，返回裁剪后的切片。
+/// 去除品牌字节串首尾的 NUL 与 ASCII 空白，返回裁剪后的切片。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn trim_brand(bytes: &[u8]) -> &[u8] {
     let mut start = 0;
-    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+    while start < bytes.len() && (bytes[start] == 0 || bytes[start].is_ascii_whitespace()) {
         start += 1;
     }
     let mut end = bytes.len();
@@ -416,8 +416,8 @@ fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> 
 }
 
 /// 纯 helper：bit31 设置时校验 hypervisor 叶有效性；未设置时检查隐藏叶是否
-/// 暴露已知 hypervisor 签名。返回 `Some(true)` 表示自洽，`Some(false)` 表示
-/// 命中不一致。
+/// 暴露已知 hypervisor 签名（要求 max leaf 合理且厂商串命中已知签名）。
+/// 返回 `Some(true)` 表示自洽，`Some(false)` 表示命中不一致。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn consistency_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {
@@ -435,7 +435,11 @@ fn hypervisor_leaf_valid(max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> bool {
     max_leaf_is_reasonable(max_leaf) && vendor_is_valid(vendor)
 }
 
-/// 判断 bit31 未设置的隐藏叶是否返回合理 max leaf 与已知 hypervisor 厂商串。
+/// 判断 bit31 未设置的隐藏叶是否同时返回合理 max leaf 与已知 hypervisor 厂商串。
+///
+/// 仅当 `max_leaf` 位于 `0x4000_0000..=0x4000_FFFF` 且厂商串去除尾部填充后
+/// 精确等于 `KNOWN_HYPERVISOR_VENDORS` 中的签名时返回 `true`；缺少任一条件
+/// 均不判定为隐藏 hypervisor 签名。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn hidden_hypervisor_signature(max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> bool {
@@ -640,6 +644,11 @@ mod tests {
         }
         assert_eq!(
             brand_verdict(b" \tQEMU TCG CPU version 2.5+ \0\0"),
+            Some(false)
+        );
+        assert_eq!(brand_verdict(b"\0QEMU TCG CPU version 2.5+"), Some(false));
+        assert_eq!(
+            brand_verdict(b"\0 \t\0QEMU Virtual CPU version 2.5+\0 \0"),
             Some(false)
         );
 

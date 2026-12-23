@@ -258,7 +258,11 @@ mod tests {
     fn returns_token_only_when_lse_is_advertised() {
         if probe::supported() {
             let token = lse_signed_minmax().expect("HWCAP_ATOMICS 置位时应返回令牌");
-            assert!(lib_unknown_opaque::verify(token).is_ok());
+            assert!(
+                lib_unknown_opaque::verify(token)
+                    .expect("LSE token must verify")
+                    .0
+            );
         } else {
             assert!(lse_signed_minmax().is_none());
         }

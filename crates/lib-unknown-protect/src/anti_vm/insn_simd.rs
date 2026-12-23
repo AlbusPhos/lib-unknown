@@ -31,7 +31,11 @@ struct MxcsrSlot(u32);
 #[cfg(target_arch = "x86_64")]
 #[poly]
 fn avx_available() -> bool {
-    let leaf = core::arch::x86_64::__cpuid(1);
+    // SAFETY: CPUID 指令在所有 x86_64 处理器上可用且不访问内存；`__cpuid` 在
+    // MSRV 1.92 中仍为 unsafe，新工具链中已改为安全函数，保留 unsafe 块并允许
+    // 其在新工具链下未使用。
+    #[allow(unused_unsafe)]
+    let leaf = unsafe { core::arch::x86_64::__cpuid(1) };
     let required = (1u32 << 27) | (1u32 << 28);
     if leaf.ecx & required != required {
         return false;
