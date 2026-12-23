@@ -10,7 +10,7 @@ mod acpi_windows;
         any(target_os = "linux", target_os = "android"),
         target_endian = "little"
     ),
-    test
+    all(test, unix)
 ))]
 mod arm64_dt;
 #[cfg(any(target_os = "linux", target_os = "android"))]
