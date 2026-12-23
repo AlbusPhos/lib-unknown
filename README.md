@@ -175,7 +175,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181` 与无 `std` 定容开放寻址 `SHashMap` |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
-| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：反调试探针（Linux/Android、Windows；其它平台仅环境变量探针）与沙箱检测（时钟漂移、Windows Media Foundation 硬件编码器）；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`None` 表示无法判定）；始终 `no_std` |
+| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：反调试探针（Linux/Android、Windows；其它平台仅环境变量探针）、沙箱检测（时钟漂移、Windows Media Foundation 硬件编码器）与虚拟化 / 模拟执行纯探针（`anti-vm`）；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`None` 表示无法判定）；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
@@ -266,7 +266,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-e2612181` | ✅ | `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
 | `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
-| `protect` | ❌ | `dep:lib-unknown-protect` | 运行时保护探针；门面仅映射子 crate 的默认特性 `anti-dbg`，`anti-sandbox` 需直接依赖子 crate 启用 |
+| `protect` | ❌ | `dep:lib-unknown-protect` | 运行时保护探针；门面仅映射子 crate 的默认特性 `anti-dbg`，`anti-sandbox` 与 `anti-vm` 需直接依赖子 crate 启用 |
 | `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双副本运行时锁与单向熔断状态机（`status()` / `LockState` 区分瞬态竞争与终态、`fast_check()` 严格 fail-closed、`is_primed()`、仅纯锁与熔断） |
 
 ### 高级与平台专属特性
