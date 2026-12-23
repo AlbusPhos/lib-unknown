@@ -2,24 +2,96 @@
 
 use lib_unknown_polymorphism::poly;
 
+/// CPUID 基础特性叶（leaf 1）编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const BASIC_FEATURE_LEAF: u32 = 1;
+/// CPUID 扩展功能最大叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const EXTENDED_MAX_LEAF: u32 = 0x8000_0000;
+/// CPUID 扩展特性叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const EXTENDED_FEATURE_LEAF: u32 = 0x8000_0001;
+/// CPUID 品牌串首叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const BRAND_STRING_START_LEAF: u32 = 0x8000_0002;
+/// CPUID 品牌串中段叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const BRAND_STRING_MIDDLE_LEAF: u32 = 0x8000_0003;
+/// CPUID 品牌串末叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const BRAND_STRING_END_LEAF: u32 = 0x8000_0004;
+/// leaf 1 ECX 中的 VMX 特性位。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const VMX_BIT: u32 = 1 << 5;
+/// 扩展特性叶 ECX 中的 SVM 特性位。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const SVM_BIT: u32 = 1 << 2;
+/// CPUID 品牌串固定长度（字节）。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const BRAND_STRING_LEN: usize = 48;
+/// hypervisor 厂商叶编号。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+/// leaf 1 ECX 中的 hypervisor present 位。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const HYPERVISOR_PRESENT_BIT: u32 = 1 << 31;
+/// hypervisor 叶允许的最小 max leaf。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MIN_HYPERVISOR_LEAF: u32 = 0x4000_0000;
+/// hypervisor 叶允许的最大 max leaf。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MAX_HYPERVISOR_LEAF: u32 = 0x4000_FFFF;
+/// 有效 hypervisor 厂商串的最小长度。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MIN_VENDOR_LEN: usize = 4;
+/// CPUID 厂商串固定长度（字节）。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const VENDOR_LEN: usize = 12;
 
+/// 已知虚拟化/模拟器的保守 CPUID 品牌前缀。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const VIRTUAL_BRAND_PREFIXES: [&[u8]; 5] = [
+    b"QEMU TCG CPU",
+    b"QEMU Virtual CPU",
+    b"Bochs",
+    b"VirtualBox",
+    b"VMware Virtual Platform",
+];
+
+/// 已知 hypervisor 厂商签名（去除尾部 NUL/空格后的规范形式）。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const KNOWN_HYPERVISOR_VENDORS: [&[u8]; 9] = [
+    b"VMwareVMware",
+    b"KVMKVMKVM",
+    b"Microsoft Hv",
+    b"VBoxVBoxVBox",
+    b"XenVMMXenVMM",
+    b"TCGTCGTCGTCG",
+    b"bhyve bhyve",
+    b"prl hyperv",
+    b"ACRNACRNACRN",
+];
+
+/// GenuineIntel 厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const INTEL_VENDOR: [u8; VENDOR_LEN] = *b"GenuineIntel";
+/// AuthenticAMD 厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const AMD_VENDOR: [u8; VENDOR_LEN] = *b"AuthenticAMD";
+/// GenuineIntel 品牌串中不应出现的 AMD 标记。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const AMD_BRAND_MARKER: &[u8] = b"AMD";
+/// AuthenticAMD 品牌串中不应出现的 Intel 标记。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const INTEL_BRAND_MARKER: &[u8] = b"Intel";
+
 /// 检查 CPUID 是否暴露 hypervisor 签名。
 ///
-/// `pass=true` 表示未设置 hypervisor 位；`pass=false` 表示 hypervisor 位已设置
-/// 且 hypervisor 叶返回有效厂商串与合理 max leaf。hypervisor 位已设置但
-/// hypervisor 叶厂商串或 max leaf 无效时返回 `None`。
+/// 读取 CPUID leaf 1 ECX bit31 判断是否声明存在 hypervisor：
+/// - bit31 未设置：`pass=true`，本探针不检查 bit31 清零时的隐藏叶，隐藏叶
+///   自洽性由 `hypervisor_leaf_consistent` 负责；
+/// - bit31 已设置：仅当 leaf `0x4000_0000` 返回合理 max leaf 与有效厂商串时
+///   返回 `pass=false`（命中 hypervisor）；厂商串或 max leaf 无效时返回 `None`。
 ///
 /// 非 x86/x86_64 平台返回 `None`。
 #[poly]
@@ -42,20 +114,22 @@ pub fn hypervisor_signature() -> Option<u64> {
 
 /// 检查 CPUID hypervisor 位与 hypervisor 叶是否自洽。
 ///
-/// `pass=true` 表示未设置 hypervisor 位，或 hypervisor 叶的 max leaf 与厂商串
-/// 均有效；`pass=false` 表示设置了 hypervisor 位但 hypervisor 叶无效。
+/// 读取 CPUID leaf 1 ECX bit31 与 leaf `0x4000_0000`（EAX max leaf、
+/// EBX/ECX/EDX 厂商串）：
+/// - bit31 已设置：max leaf 位于 `0x4000_0000..=0x4000_FFFF` 且厂商串有效时
+///   `pass=true`，否则 `pass=false`；
+/// - bit31 未设置：仍查询 leaf `0x4000_0000`，若返回已知 hypervisor 厂商串且
+///   max leaf 合理，说明存在隐藏签名，判定 `pass=false`；返回全零、空串、
+///   未知或无效串时 `pass=true`。
 ///
-/// 非 x86/x86_64 平台返回 `None`。
+/// 返回 `Some(token)` 时，令牌校验为 `true` 表示自洽（未发现风险），`false`
+/// 表示命中不一致；非 x86/x86_64 平台返回 `None`。
 #[poly]
 pub fn hypervisor_leaf_consistent() -> Option<u64> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         let present = hypervisor_present(cpuid_registers(1).2);
-        let (max_leaf, vendor) = if present {
-            read_hypervisor_leaf()
-        } else {
-            (0, [0; VENDOR_LEN])
-        };
+        let (max_leaf, vendor) = read_hypervisor_leaf();
         consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
     }
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
@@ -66,20 +140,85 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
 
 /// 检查 CPUID 品牌串是否命中已知虚拟/模拟器标识。
 ///
-/// 非 x86/x86_64 或品牌叶不可用时返回 `None`。
+/// 读取 CPUID 扩展功能最大叶 `0x8000_0000`，小于 `0x8000_0004` 时返回
+/// `None`；否则读取 `0x8000_0002..=0x8000_0004` 拼出 48 字节品牌串，去除
+/// 首尾 ASCII 空白与尾部 NUL。去除后为空时返回 `None`；命中保守的已知虚拟/
+/// 模拟器品牌前缀（`QEMU TCG CPU`、`QEMU Virtual CPU`、`Bochs`、
+/// `VirtualBox`、`VMware Virtual Platform`）时令牌校验为 `false`（命中风险），
+/// 其他非空品牌串令牌校验为 `true`（未发现风险）。
+///
+/// 非 x86/x86_64 平台返回 `None`。
 #[poly]
 pub fn cpuid_virtual_brand() -> Option<u64> {
-    None
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let max_leaf = extended_max_leaf();
+        if max_leaf < BRAND_STRING_END_LEAF {
+            return None;
+        }
+        let brand = read_brand_string();
+        brand_verdict(&brand).map(crate::step_token)
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        None
+    }
 }
 
 /// 检查 CPUID 厂商、品牌串与虚拟化特性位是否自洽。
 ///
-/// 非 x86/x86_64 或无法判定时返回 `None`。
+/// 读取 CPUID leaf 0 厂商串，仅处理 `GenuineIntel` 与 `AuthenticAMD`，
+/// 其他厂商返回 `None`。可执行检查包括：
+/// - 扩展最大叶至少为 `0x8000_0004` 且品牌串非空时：GenuineIntel 品牌串
+///   出现按 ASCII 字母数字边界识别的 `AMD` token，或 AuthenticAMD 品牌串
+///   出现独立 `Intel` token（均大小写不敏感），判定不一致；
+/// - leaf 1 可用时：AuthenticAMD 厂商出现 ECX bit5（VMX）=1 判定不一致；
+/// - 扩展最大叶至少为 `0x8000_0001` 时读取 leaf `0x8000_0001` ECX bit2
+///   （SVM）：GenuineIntel 厂商出现 SVM=1 判定不一致。
+///
+/// 针对当前厂商没有任何可执行检查（例如 GenuineIntel 且扩展叶与品牌串均
+/// 不可用）时返回 `None`；存在矛盾时令牌校验为 `false`（命中风险），未发现
+/// 矛盾时令牌校验为 `true`（未发现风险）。
+///
+/// 本探针只检查 CPUID 身份自洽性，命中率不等于通用 VM 检测率。非
+/// x86/x86_64 平台返回 `None`。
 #[poly]
 pub fn cpuid_identity_consistent() -> Option<u64> {
-    None
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let (max_basic_leaf, ebx, ecx, edx) = cpuid_registers(0);
+        let vendor = vendor_from_basic_registers(ebx, edx, ecx);
+        if vendor != INTEL_VENDOR && vendor != AMD_VENDOR {
+            return None;
+        }
+        let vmx = if max_basic_leaf >= BASIC_FEATURE_LEAF {
+            let feature_ecx = cpuid_registers(BASIC_FEATURE_LEAF).2;
+            Some(feature_ecx & VMX_BIT != 0)
+        } else {
+            None
+        };
+        let max_extended_leaf = extended_max_leaf();
+        let svm = if max_extended_leaf >= EXTENDED_FEATURE_LEAF {
+            let feature_ecx = cpuid_registers(EXTENDED_FEATURE_LEAF).2;
+            Some(feature_ecx & SVM_BIT != 0)
+        } else {
+            None
+        };
+        let verdict = if max_extended_leaf >= BRAND_STRING_END_LEAF {
+            let brand = read_brand_string();
+            identity_consistency_verdict(vendor, Some(&brand[..]), vmx, svm)
+        } else {
+            identity_consistency_verdict(vendor, None, vmx, svm)
+        };
+        verdict.map(crate::step_token)
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        None
+    }
 }
 
+/// 读取指定 CPUID 叶（子叶 0）的四个寄存器，返回 `(EAX, EBX, ECX, EDX)`。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 fn cpuid_registers(leaf: u32) -> (u32, u32, u32, u32) {
@@ -94,6 +233,14 @@ fn cpuid_registers(leaf: u32) -> (u32, u32, u32, u32) {
     (result.eax, result.ebx, result.ecx, result.edx)
 }
 
+/// 读取 CPUID 扩展功能最大叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[poly]
+fn extended_max_leaf() -> u32 {
+    cpuid_registers(EXTENDED_MAX_LEAF).0
+}
+
+/// 读取 CPUID hypervisor 叶 `0x4000_0000`，返回 `(EAX max leaf, 厂商串)`。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 fn read_hypervisor_leaf() -> (u32, [u8; VENDOR_LEN]) {
@@ -101,6 +248,161 @@ fn read_hypervisor_leaf() -> (u32, [u8; VENDOR_LEN]) {
     (max_leaf, vendor_from_registers(ebx, ecx, edx))
 }
 
+/// 读取扩展品牌叶 `0x8000_0002..=0x8000_0004` 并拼成 48 字节品牌串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[poly]
+fn read_brand_string() -> [u8; BRAND_STRING_LEN] {
+    let leaves = [
+        cpuid_registers(BRAND_STRING_START_LEAF),
+        cpuid_registers(BRAND_STRING_MIDDLE_LEAF),
+        cpuid_registers(BRAND_STRING_END_LEAF),
+    ];
+    brand_from_registers(leaves)
+}
+
+/// 将三个品牌叶的寄存器值按 little-endian 顺序拼成 48 字节品牌串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn brand_from_registers(leaves: [(u32, u32, u32, u32); 3]) -> [u8; BRAND_STRING_LEN] {
+    let mut brand = [0u8; BRAND_STRING_LEN];
+    let mut leaf_index = 0;
+    while leaf_index < leaves.len() {
+        let (eax, ebx, ecx, edx) = leaves[leaf_index];
+        let registers = [eax, ebx, ecx, edx];
+        let mut register_index = 0;
+        while register_index < 4 {
+            let value = registers[register_index];
+            let offset = leaf_index * 16 + register_index * 4;
+            brand[offset] = value as u8;
+            brand[offset + 1] = (value >> 8) as u8;
+            brand[offset + 2] = (value >> 16) as u8;
+            brand[offset + 3] = (value >> 24) as u8;
+            register_index += 1;
+        }
+        leaf_index += 1;
+    }
+    brand
+}
+
+/// 去除品牌字节串首尾 ASCII 空白与尾部 NUL，返回裁剪后的切片。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn trim_brand(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start {
+        let last = bytes[end - 1];
+        if last == 0 || last.is_ascii_whitespace() {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    &bytes[start..end]
+}
+
+/// 判断已裁剪品牌串是否以已知虚拟/模拟器品牌前缀开头。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn is_known_virtual_brand(brand: &[u8]) -> bool {
+    VIRTUAL_BRAND_PREFIXES
+        .iter()
+        .any(|prefix| brand.starts_with(prefix))
+}
+
+/// 根据原始品牌字节串判定风险：为空返回 `None`，命中已知虚拟/模拟器品牌
+/// 返回 `Some(false)`，其他非空品牌返回 `Some(true)`。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn brand_verdict(brand: &[u8]) -> Option<bool> {
+    let trimmed = trim_brand(brand);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(!is_known_virtual_brand(trimmed))
+    }
+}
+
+/// 按 ASCII 字母数字词边界做大小写不敏感 token 搜索。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn contains_ascii_token(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let last_start = haystack.len() - needle.len();
+    let mut start = 0;
+    while start <= last_start {
+        let end = start + needle.len();
+        let left_boundary = start == 0 || !haystack[start - 1].is_ascii_alphanumeric();
+        let right_boundary = end == haystack.len() || !haystack[end].is_ascii_alphanumeric();
+        if left_boundary && right_boundary {
+            let mut index = 0;
+            let mut matched = true;
+            while index < needle.len() {
+                if !haystack[start + index].eq_ignore_ascii_case(&needle[index]) {
+                    matched = false;
+                    break;
+                }
+                index += 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        start += 1;
+    }
+    false
+}
+
+/// 根据厂商串、可选品牌串、VMX 与 SVM 特征位判定 CPUID 身份自洽性。
+///
+/// 仅 `GenuineIntel` 与 `AuthenticAMD` 有判定；其他厂商或当前厂商没有任何
+/// 可执行检查时返回 `None`，存在矛盾返回 `Some(false)`，否则返回 `Some(true)`。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn identity_consistency_verdict(
+    vendor: [u8; VENDOR_LEN],
+    brand: Option<&[u8]>,
+    vmx: Option<bool>,
+    svm: Option<bool>,
+) -> Option<bool> {
+    let is_intel = vendor == INTEL_VENDOR;
+    let is_amd = vendor == AMD_VENDOR;
+    if !is_intel && !is_amd {
+        return None;
+    }
+    let mut checked = false;
+    let mut contradictory = false;
+    if let Some(raw_brand) = brand {
+        let trimmed = trim_brand(raw_brand);
+        if !trimmed.is_empty() {
+            checked = true;
+            let marker = if is_intel {
+                AMD_BRAND_MARKER
+            } else {
+                INTEL_BRAND_MARKER
+            };
+            if contains_ascii_token(trimmed, marker) {
+                contradictory = true;
+            }
+        }
+    }
+    let feature = if is_intel { svm } else { vmx };
+    if let Some(feature_present) = feature {
+        checked = true;
+        if feature_present {
+            contradictory = true;
+        }
+    }
+    if checked { Some(!contradictory) } else { None }
+}
+
+/// 纯 helper：bit31 未设置返回 `Some(true)`；设置时仅在 hypervisor 叶有效时
+/// 返回 `Some(false)`，否则返回 `None`。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {
@@ -113,37 +415,60 @@ fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> 
     }
 }
 
+/// 纯 helper：bit31 设置时校验 hypervisor 叶有效性；未设置时检查隐藏叶是否
+/// 暴露已知 hypervisor 签名。返回 `Some(true)` 表示自洽，`Some(false)` 表示
+/// 命中不一致。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn consistency_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {
-    if !present {
-        Some(true)
-    } else {
+    if present {
         Some(hypervisor_leaf_valid(max_leaf, vendor))
+    } else {
+        Some(!hidden_hypervisor_signature(max_leaf, vendor))
     }
 }
 
+/// 判断 hypervisor 叶 max leaf 合理且厂商串有效。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn hypervisor_leaf_valid(max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> bool {
     max_leaf_is_reasonable(max_leaf) && vendor_is_valid(vendor)
 }
 
+/// 判断 bit31 未设置的隐藏叶是否返回合理 max leaf 与已知 hypervisor 厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn hidden_hypervisor_signature(max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> bool {
+    max_leaf_is_reasonable(max_leaf) && known_hypervisor_vendor(vendor)
+}
+
+/// 判断厂商串去除尾部 NUL/空格后是否精确等于已知 hypervisor 厂商签名。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn known_hypervisor_vendor(vendor: [u8; VENDOR_LEN]) -> bool {
+    let end = vendor_trimmed_end(vendor);
+    let trimmed = &vendor[..end];
+    KNOWN_HYPERVISOR_VENDORS.contains(&trimmed)
+}
+
+/// 判断 leaf 1 ECX 的 bit31 hypervisor present 位是否设置。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn hypervisor_present(ecx: u32) -> bool {
     ecx & HYPERVISOR_PRESENT_BIT != 0
 }
 
+/// 判断 hypervisor max leaf 是否位于 `0x4000_0000..=0x4000_FFFF`。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn max_leaf_is_reasonable(max_leaf: u32) -> bool {
     (MIN_HYPERVISOR_LEAF..=MAX_HYPERVISOR_LEAF).contains(&max_leaf)
 }
 
+/// 计算去除尾部 NUL 与空格后的厂商串长度。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
-fn vendor_is_valid(vendor: [u8; VENDOR_LEN]) -> bool {
+fn vendor_trimmed_end(vendor: [u8; VENDOR_LEN]) -> usize {
     let mut end = VENDOR_LEN;
     while end > 0 {
         let byte = vendor[end - 1];
@@ -153,6 +478,14 @@ fn vendor_is_valid(vendor: [u8; VENDOR_LEN]) -> bool {
             break;
         }
     }
+    end
+}
+
+/// 判断厂商串去除尾部填充后是否至少 4 字节且全部为可打印 ASCII。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn vendor_is_valid(vendor: [u8; VENDOR_LEN]) -> bool {
+    let end = vendor_trimmed_end(vendor);
     if end < MIN_VENDOR_LEN {
         return false;
     }
@@ -166,6 +499,7 @@ fn vendor_is_valid(vendor: [u8; VENDOR_LEN]) -> bool {
     true
 }
 
+/// 按 EBX/ECX/EDX little-endian 顺序将寄存器值拼成 12 字节厂商串。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn vendor_from_registers(ebx: u32, ecx: u32, edx: u32) -> [u8; VENDOR_LEN] {
@@ -185,6 +519,13 @@ fn vendor_from_registers(ebx: u32, ecx: u32, edx: u32) -> [u8; VENDOR_LEN] {
     ]
 }
 
+/// 按 CPUID leaf 0 的 EBX/EDX/ECX 顺序将寄存器值拼成 12 字节厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn vendor_from_basic_registers(ebx: u32, edx: u32, ecx: u32) -> [u8; VENDOR_LEN] {
+    vendor_from_registers(ebx, edx, ecx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +533,15 @@ mod tests {
     const KVM_VENDOR: [u8; VENDOR_LEN] = *b"KVMKVMKVM\0\0\0";
     const VBOX_VENDOR: [u8; VENDOR_LEN] = *b"VBoxVBoxVBox";
     const EMPTY_VENDOR: [u8; VENDOR_LEN] = [0; VENDOR_LEN];
+    const UNKNOWN_VENDOR: [u8; VENDOR_LEN] = *b"UnknownHV\0\0\0";
+    const EMPTY_BRAND: [u8; BRAND_STRING_LEN] = [0; BRAND_STRING_LEN];
+
+    const INTEL_BRAND: &[u8] = b"Intel(R) Core(TM) i5-1135G7 CPU @ 2.40GHz";
+    const INTEL_BRAND_AMD_MARKER: &[u8] = b"amd ryzen 7 5800X";
+    const INTEL_BRAND_AMD64_COINCIDENCE: &[u8] = b"Intel(R) Core(TM) i5-1135G7 (AMD64)";
+    const AMD_BRAND: &[u8] = b"AMD Ryzen 7 5800X 8-Core Processor";
+    const AMD_BRAND_INTEL_MARKER: &[u8] = b"INTEL(R) XEON(R) CPU";
+    const AMD_BRAND_INTEL_COINCIDENCE: &[u8] = b"AMD Ryzen 7 5800X Intelligent";
 
     #[test]
     fn hypervisor_present_checks_bit31() {
@@ -238,8 +588,193 @@ mod tests {
     }
 
     #[test]
+    fn vendor_from_basic_registers_matches_leaf0_order() {
+        let intel = vendor_from_basic_registers(0x756E_6547, 0x4965_6E69, 0x6C65_746E);
+        assert_eq!(intel, INTEL_VENDOR);
+        let amd = vendor_from_basic_registers(0x6874_7541, 0x6974_6E65, 0x444D_4163);
+        assert_eq!(amd, AMD_VENDOR);
+    }
+
+    #[test]
+    fn known_hypervisor_vendors_are_recognized() {
+        let known: [[u8; VENDOR_LEN]; 9] = [
+            *b"VMwareVMware",
+            *b"KVMKVMKVM\0\0\0",
+            *b"Microsoft Hv",
+            *b"VBoxVBoxVBox",
+            *b"XenVMMXenVMM",
+            *b"TCGTCGTCGTCG",
+            *b"bhyve bhyve ",
+            *b"prl hyperv  ",
+            *b"ACRNACRNACRN",
+        ];
+        for vendor in known {
+            assert!(known_hypervisor_vendor(vendor));
+            assert!(hidden_hypervisor_signature(0x4000_0001, vendor));
+        }
+        assert!(known_hypervisor_vendor(*b"KVMKVMKVM   "));
+        assert!(!known_hypervisor_vendor(EMPTY_VENDOR));
+        assert!(!known_hypervisor_vendor([b' '; VENDOR_LEN]));
+        assert!(!known_hypervisor_vendor([0xFF; VENDOR_LEN]));
+        assert!(!known_hypervisor_vendor(UNKNOWN_VENDOR));
+        assert!(!known_hypervisor_vendor(*b"KVMKVMKVMX\0\0"));
+        assert!(!hidden_hypervisor_signature(0, KVM_VENDOR));
+        assert!(!hidden_hypervisor_signature(0x3FFF_FFFF, KVM_VENDOR));
+        assert!(!hidden_hypervisor_signature(0x4001_0000, KVM_VENDOR));
+        assert!(!hidden_hypervisor_signature(u32::MAX, KVM_VENDOR));
+        assert!(!hidden_hypervisor_signature(0x4000_0001, EMPTY_VENDOR));
+        assert!(!hidden_hypervisor_signature(0x4000_0001, UNKNOWN_VENDOR));
+    }
+
+    #[test]
+    fn brand_fixtures_cover_virtual_and_normal_cpus() {
+        let virtual_brands: [&[u8]; 5] = [
+            b"QEMU TCG CPU version 2.5+",
+            b"QEMU Virtual CPU version 2.5+",
+            b"Bochs",
+            b"VirtualBox",
+            b"VMware Virtual Platform",
+        ];
+        for brand in virtual_brands {
+            assert_eq!(brand_verdict(brand), Some(false));
+        }
+        assert_eq!(
+            brand_verdict(b" \tQEMU TCG CPU version 2.5+ \0\0"),
+            Some(false)
+        );
+
+        let normal_brands: [&[u8]; 4] = [
+            INTEL_BRAND,
+            b"Intel Core Processor (Haswell)",
+            AMD_BRAND,
+            b"Virtually Normal QEMU CPU",
+        ];
+        for brand in normal_brands {
+            assert_eq!(brand_verdict(brand), Some(true));
+        }
+
+        assert_eq!(brand_verdict(b""), None);
+        assert_eq!(brand_verdict(&EMPTY_BRAND), None);
+        assert_eq!(brand_verdict(b"   \t\r\n\0 \0"), None);
+    }
+
+    #[test]
+    fn brand_from_registers_orders_leaves_and_bytes() {
+        let leaves = [
+            (0x4443_4241, 0x4847_4645, 0x4C4B_4A49, 0x504F_4E4D),
+            (0x5453_5251, 0x5857_5655, 0x5C5B_5A59, 0x605F_5E5D),
+            (0x6463_6261, 0x6867_6665, 0x6C6B_6A69, 0x706F_6E6D),
+        ];
+        let brand = brand_from_registers(leaves);
+        assert_eq!(brand.len(), BRAND_STRING_LEN);
+        assert_eq!(&brand[..16], b"ABCDEFGHIJKLMNOP");
+        assert_eq!(&brand[16..32], b"QRSTUVWXYZ[\\]^_`");
+        assert_eq!(&brand[32..], b"abcdefghijklmnop");
+    }
+
+    #[test]
+    fn contains_ascii_token_checks_boundaries_case_insensitively() {
+        assert!(contains_ascii_token(b"AMD Ryzen 7", b"AMD"));
+        assert!(contains_ascii_token(b"amd ryzen 7", b"AMD"));
+        assert!(contains_ascii_token(b"(AMD)", b"AMD"));
+        assert!(contains_ascii_token(b"Genuine Intel CPU", b"Intel"));
+        assert!(contains_ascii_token(b"INTEL(R) XEON", b"Intel"));
+        assert!(!contains_ascii_token(b"AMD64 processor", b"AMD"));
+        assert!(!contains_ascii_token(b"Intelligent CPU", b"Intel"));
+        assert!(!contains_ascii_token(b"XIntel", b"Intel"));
+        assert!(!contains_ascii_token(b"", b"Intel"));
+        assert!(!contains_ascii_token(b"Intel", b""));
+    }
+
+    #[test]
+    fn identity_consistency_verdict_covers_intel_and_amd_cases() {
+        assert_eq!(
+            identity_consistency_verdict(UNKNOWN_VENDOR, Some(INTEL_BRAND), Some(true), Some(true)),
+            None
+        );
+
+        assert_eq!(
+            identity_consistency_verdict(INTEL_VENDOR, Some(INTEL_BRAND), Some(true), Some(false)),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(INTEL_VENDOR, Some(INTEL_BRAND), Some(false), Some(true)),
+            Some(false)
+        );
+        assert_eq!(
+            identity_consistency_verdict(
+                INTEL_VENDOR,
+                Some(INTEL_BRAND_AMD_MARKER),
+                Some(false),
+                Some(false)
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            identity_consistency_verdict(
+                INTEL_VENDOR,
+                Some(INTEL_BRAND_AMD64_COINCIDENCE),
+                Some(false),
+                Some(false)
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(INTEL_VENDOR, None, Some(false), Some(false)),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(INTEL_VENDOR, None, Some(true), None),
+            None
+        );
+        assert_eq!(
+            identity_consistency_verdict(INTEL_VENDOR, Some(&EMPTY_BRAND), Some(false), None),
+            None
+        );
+
+        assert_eq!(
+            identity_consistency_verdict(AMD_VENDOR, Some(AMD_BRAND), Some(false), Some(true)),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(AMD_VENDOR, Some(AMD_BRAND), Some(true), Some(false)),
+            Some(false)
+        );
+        assert_eq!(
+            identity_consistency_verdict(
+                AMD_VENDOR,
+                Some(AMD_BRAND_INTEL_MARKER),
+                Some(false),
+                Some(false)
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            identity_consistency_verdict(
+                AMD_VENDOR,
+                Some(AMD_BRAND_INTEL_COINCIDENCE),
+                Some(false),
+                Some(true)
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(AMD_VENDOR, None, Some(false), None),
+            Some(true)
+        );
+        assert_eq!(
+            identity_consistency_verdict(AMD_VENDOR, None, None, Some(true)),
+            None
+        );
+    }
+
+    #[test]
     fn signature_verdict_covers_cases() {
         assert_eq!(signature_verdict(false, 0, EMPTY_VENDOR), Some(true));
+        assert_eq!(
+            signature_verdict(false, 0x4000_0001, KVM_VENDOR),
+            Some(true)
+        );
         assert_eq!(
             signature_verdict(true, 0x4000_0001, KVM_VENDOR),
             Some(false)
@@ -261,6 +796,23 @@ mod tests {
     #[test]
     fn consistency_verdict_covers_cases() {
         assert_eq!(consistency_verdict(false, 0, EMPTY_VENDOR), Some(true));
+        assert_eq!(
+            consistency_verdict(false, 0x4000_0001, KVM_VENDOR),
+            Some(false)
+        );
+        assert_eq!(
+            consistency_verdict(false, 0x4000_0001, UNKNOWN_VENDOR),
+            Some(true)
+        );
+        assert_eq!(
+            consistency_verdict(false, 0x4000_0001, [0xFF; VENDOR_LEN]),
+            Some(true)
+        );
+        assert_eq!(consistency_verdict(false, 0, KVM_VENDOR), Some(true));
+        assert_eq!(
+            consistency_verdict(false, 0x4001_0000, KVM_VENDOR),
+            Some(true)
+        );
         assert_eq!(
             consistency_verdict(true, 0x4000_0001, KVM_VENDOR),
             Some(true)
@@ -292,5 +844,20 @@ mod tests {
         if let Some(token) = hypervisor_leaf_consistent() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }
+        if let Some(token) = cpuid_virtual_brand() {
+            assert!(lib_unknown_opaque::verify(token).is_ok());
+        }
+        if let Some(token) = cpuid_identity_consistent() {
+            assert!(lib_unknown_opaque::verify(token).is_ok());
+        }
+    }
+
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[test]
+    fn public_probes_return_none_off_x86() {
+        assert!(hypervisor_signature().is_none());
+        assert!(hypervisor_leaf_consistent().is_none());
+        assert!(cpuid_virtual_brand().is_none());
+        assert!(cpuid_identity_consistent().is_none());
     }
 }
