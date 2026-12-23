@@ -55,10 +55,25 @@ fn equals(field: &[u8], expected: &[u8]) -> bool {
     !field.is_empty() && field == expected
 }
 
+/// 忽略 ASCII 大小写精确匹配字段值；空字段不匹配。
+#[poly]
+fn equals_ignore_ascii_case(field: &[u8], expected: &[u8]) -> bool {
+    !field.is_empty() && field.eq_ignore_ascii_case(expected)
+}
+
 /// 判断字段是否以指定前缀开头；空字段或空前缀不匹配。
 #[poly]
 fn starts_with(field: &[u8], prefix: &[u8]) -> bool {
     !field.is_empty() && !prefix.is_empty() && field.starts_with(prefix)
+}
+
+/// 忽略 ASCII 大小写判断字段是否以指定前缀开头；空字段或空前缀不匹配。
+#[poly]
+fn starts_with_ignore_ascii_case(field: &[u8], prefix: &[u8]) -> bool {
+    !field.is_empty()
+        && !prefix.is_empty()
+        && field.len() >= prefix.len()
+        && field[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 /// 判断字段是否包含指定字节串；空字段或空模式不匹配。
@@ -67,6 +82,16 @@ fn contains(field: &[u8], needle: &[u8]) -> bool {
     !field.is_empty()
         && !needle.is_empty()
         && field.windows(needle.len()).any(|window| window == needle)
+}
+
+/// 忽略 ASCII 大小写判断字段是否包含指定字节串；空字段或空模式不匹配。
+#[poly]
+fn contains_ignore_ascii_case(field: &[u8], needle: &[u8]) -> bool {
+    !field.is_empty()
+        && !needle.is_empty()
+        && field
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 判定 SMBIOS 字段是否命中已知虚拟平台的高置信标识组合。
@@ -114,7 +139,44 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let bochs = equals(sys_manufacturer, &hide_bytes!(b"Bochs"))
         || equals(sys_product, &hide_bytes!(b"Bochs"));
 
-    virtualbox || qemu || vmware || hyperv || xen || parallels || bochs
+    let kvm =
+        equals(sys_manufacturer, &hide_bytes!(b"KVM")) || equals(sys_product, &hide_bytes!(b"KVM"));
+
+    let openstack = starts_with_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"OpenStack"))
+        || starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"OpenStack"));
+
+    let ovirt = starts_with_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"oVirt"))
+        || starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"oVirt"));
+
+    let gce = starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"Google Compute Engine"))
+        || (equals_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"Google"))
+            && starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"Compute Engine")));
+
+    let alibaba = starts_with_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"Alibaba Cloud"))
+        || starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"Alibaba Cloud"));
+
+    let digitalocean =
+        starts_with_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"DigitalOcean"))
+            || starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"DigitalOcean"));
+
+    let amazon_ec2 = equals_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"Amazon EC2"))
+        && !sys_product.is_empty()
+        && !contains_ignore_ascii_case(sys_product, &hide_bytes!(b".metal"));
+
+    virtualbox
+        || qemu
+        || vmware
+        || hyperv
+        || xen
+        || parallels
+        || bochs
+        || kvm
+        || openstack
+        || ovirt
+        || gce
+        || alibaba
+        || digitalocean
+        || amazon_ec2
 }
 
 /// 是否解析到至少一个关键字段（System manufacturer/product、BIOS vendor/version）。
@@ -590,6 +652,67 @@ mod tests {
         trailing.push(0);
         let raw = raw_from_table(&trailing);
         assert!(parse_raw_smbios(&raw).is_none());
+    }
+
+    /// 云平台高置信 DMI 标识命中。
+    #[test]
+    fn classify_cloud_platform_fixtures() {
+        assert!(matches(b"KVM", b"", b"", b"", b""));
+        assert!(matches(b"", b"KVM", b"", b"", b""));
+        assert!(matches(b"OpenStack", b"", b"", b"", b""));
+        assert!(matches(b"", b"OpenStack Nova", b"", b"", b""));
+        assert!(matches(b"oVirt", b"", b"", b"", b""));
+        assert!(matches(b"", b"oVirt Engine", b"", b"", b""));
+        assert!(matches(b"Alibaba Cloud", b"", b"", b"", b""));
+        assert!(matches(b"", b"Alibaba Cloud ECS", b"", b"", b""));
+        assert!(matches(b"DigitalOcean", b"", b"", b"", b""));
+        assert!(matches(b"", b"DigitalOcean Droplet", b"", b"", b""));
+        assert!(matches(b"Google", b"Compute Engine", b"", b"", b""));
+        assert!(matches(b"", b"Google Compute Engine", b"", b"", b""));
+        assert!(matches(b"Amazon EC2", b"c5.large", b"", b"", b""));
+    }
+
+    /// 云平台前缀忽略 ASCII 大小写但必须锚定字段开头。
+    #[test]
+    fn classify_cloud_prefixes_require_anchored_values() {
+        assert!(matches(b"openstack", b"", b"", b"", b""));
+        assert!(matches(b"", b"OVIRT Engine", b"", b"", b""));
+        assert!(matches(b"alibaba cloud", b"", b"", b"", b""));
+        assert!(matches(b"", b"DIGITALOCEAN Droplet", b"", b"", b""));
+        assert!(!matches(b"kvm", b"", b"", b"", b""));
+        assert!(!matches(
+            b"LENOVO",
+            b"KVM Laptop",
+            b"LENOVO",
+            b"N3HET00W",
+            b"LENOVO"
+        ));
+        assert!(!matches(b"KVM Technologies", b"Desktop", b"", b"", b""));
+        assert!(!matches(b"", b"Pro OpenStack", b"", b"", b""));
+        assert!(!matches(b"", b"Not oVirt", b"", b"", b""));
+        assert!(!matches(b"", b"Pro Alibaba Cloud", b"", b"", b""));
+        assert!(!matches(b"", b"Pro DigitalOcean", b"", b"", b""));
+        assert!(!matches(b"", b"Pro Google Compute Engine", b"", b"", b""));
+    }
+
+    /// Google Chromebook/Pixel 与 EC2 .metal/空产品名不应误判。
+    #[test]
+    fn classify_google_chromebook_and_ec2_rules() {
+        assert!(!matches(b"Google", b"Chromebook", b"", b"", b""));
+        assert!(!matches(b"Google", b"Pixel", b"", b"", b""));
+        assert!(!matches(b"Google", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Compute Engine", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"i3.metal", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"i3.METAL", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Amazon EC2", b"", b"", b""));
+        assert!(matches(
+            b"Amazon EC2",
+            b"Other Vendor",
+            b"Chipset Vendor",
+            b"1.0",
+            b""
+        ));
     }
 
     /// 探针返回的令牌可被统一校验。

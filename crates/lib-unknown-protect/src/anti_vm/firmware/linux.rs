@@ -50,10 +50,25 @@ fn equals(field: &[u8], expected: &[u8]) -> bool {
     !field.is_empty() && field == expected
 }
 
+/// 忽略 ASCII 大小写精确匹配字段值；空字段不匹配。
+#[poly]
+fn equals_ignore_ascii_case(field: &[u8], expected: &[u8]) -> bool {
+    !field.is_empty() && field.eq_ignore_ascii_case(expected)
+}
+
 /// 判断字段是否以指定前缀开头；空字段或空前缀不匹配。
 #[poly]
 fn starts_with(field: &[u8], prefix: &[u8]) -> bool {
     !field.is_empty() && !prefix.is_empty() && field.starts_with(prefix)
+}
+
+/// 忽略 ASCII 大小写判断字段是否以指定前缀开头；空字段或空前缀不匹配。
+#[poly]
+fn starts_with_ignore_ascii_case(field: &[u8], prefix: &[u8]) -> bool {
+    !field.is_empty()
+        && !prefix.is_empty()
+        && field.len() >= prefix.len()
+        && field[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 /// 判断字段是否包含指定字节串；空字段或空模式不匹配。
@@ -62,6 +77,16 @@ fn contains(field: &[u8], needle: &[u8]) -> bool {
     !field.is_empty()
         && !needle.is_empty()
         && field.windows(needle.len()).any(|window| window == needle)
+}
+
+/// 忽略 ASCII 大小写判断字段是否包含指定字节串；空字段或空模式不匹配。
+#[poly]
+fn contains_ignore_ascii_case(field: &[u8], needle: &[u8]) -> bool {
+    !field.is_empty()
+        && !needle.is_empty()
+        && field
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 判定 DMI 字段是否命中已知虚拟平台的高置信标识组合。
@@ -107,7 +132,43 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let bochs =
         equals(sys_vendor, &hide_bytes!(b"Bochs")) || equals(product_name, &hide_bytes!(b"Bochs"));
 
-    virtualbox || qemu || vmware || hyperv || xen || parallels || bochs
+    let kvm =
+        equals(sys_vendor, &hide_bytes!(b"KVM")) || equals(product_name, &hide_bytes!(b"KVM"));
+
+    let openstack = starts_with_ignore_ascii_case(sys_vendor, &hide_bytes!(b"OpenStack"))
+        || starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"OpenStack"));
+
+    let ovirt = starts_with_ignore_ascii_case(sys_vendor, &hide_bytes!(b"oVirt"))
+        || starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"oVirt"));
+
+    let gce = starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"Google Compute Engine"))
+        || (equals_ignore_ascii_case(sys_vendor, &hide_bytes!(b"Google"))
+            && starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"Compute Engine")));
+
+    let alibaba = starts_with_ignore_ascii_case(sys_vendor, &hide_bytes!(b"Alibaba Cloud"))
+        || starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"Alibaba Cloud"));
+
+    let digitalocean = starts_with_ignore_ascii_case(sys_vendor, &hide_bytes!(b"DigitalOcean"))
+        || starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"DigitalOcean"));
+
+    let amazon_ec2 = equals_ignore_ascii_case(sys_vendor, &hide_bytes!(b"Amazon EC2"))
+        && !product_name.is_empty()
+        && !contains_ignore_ascii_case(product_name, &hide_bytes!(b".metal"));
+
+    virtualbox
+        || qemu
+        || vmware
+        || hyperv
+        || xen
+        || parallels
+        || bochs
+        || kvm
+        || openstack
+        || ovirt
+        || gce
+        || alibaba
+        || digitalocean
+        || amazon_ec2
 }
 
 /// 从只读 sysfs 路径读取并裁剪单个 DMI 字段。
@@ -298,6 +359,64 @@ mod tests {
             b""
         ));
         assert!(!matches(b"innotek\n", b"VirtualBox\n", b"", b"", b""));
+    }
+
+    #[test]
+    fn cloud_platform_fixtures_match() {
+        assert!(matches(b"KVM\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"KVM\n", b"", b"", b""));
+        assert!(matches(b"OpenStack\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"OpenStack Nova\n", b"", b"", b""));
+        assert!(matches(b"oVirt\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"oVirt Engine\n", b"", b"", b""));
+        assert!(matches(b"Alibaba Cloud\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"Alibaba Cloud ECS\n", b"", b"", b""));
+        assert!(matches(b"DigitalOcean\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"DigitalOcean Droplet\n", b"", b"", b""));
+        assert!(matches(b"Google\n", b"Compute Engine\n", b"", b"", b""));
+        assert!(matches(b"", b"Google Compute Engine\n", b"", b"", b""));
+        assert!(matches(b"Amazon EC2\n", b"c5.large\n", b"", b"", b""));
+    }
+
+    #[test]
+    fn cloud_prefixes_require_anchored_values() {
+        assert!(matches(b"openstack\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"OVIRT Engine\n", b"", b"", b""));
+        assert!(matches(b"alibaba cloud\n", b"", b"", b"", b""));
+        assert!(matches(b"", b"DIGITALOCEAN Droplet\n", b"", b"", b""));
+        assert!(!matches(b"kvm\n", b"", b"", b"", b""));
+        assert!(!matches(
+            b"LENOVO\n",
+            b"KVM Laptop\n",
+            b"LENOVO\n",
+            b"N3HET00W\n",
+            b"LENOVO\n"
+        ));
+        assert!(!matches(b"KVM Technologies\n", b"Desktop\n", b"", b"", b""));
+        assert!(!matches(b"", b"Pro OpenStack\n", b"", b"", b""));
+        assert!(!matches(b"", b"Not oVirt\n", b"", b"", b""));
+        assert!(!matches(b"", b"Pro Alibaba Cloud\n", b"", b"", b""));
+        assert!(!matches(b"", b"Pro DigitalOcean\n", b"", b"", b""));
+        assert!(!matches(b"", b"Pro Google Compute Engine\n", b"", b"", b""));
+    }
+
+    #[test]
+    fn google_chromebook_and_ec2_rules_are_precise() {
+        assert!(!matches(b"Google\n", b"Chromebook\n", b"", b"", b""));
+        assert!(!matches(b"Google\n", b"Pixel\n", b"", b"", b""));
+        assert!(!matches(b"Google\n", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Compute Engine\n", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2\n", b"i3.metal\n", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2\n", b"i3.METAL\n", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2\n", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Amazon EC2\n", b"", b"", b""));
+        assert!(matches(
+            b"Amazon EC2\n",
+            b"Other Vendor\n",
+            b"Chipset Vendor\n",
+            b"1.0\n",
+            b""
+        ));
     }
 
     #[test]
