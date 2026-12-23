@@ -27,13 +27,6 @@ lib-unknown-seed = { path = "../lib-unknown-seed" }
 default = ["rand"]
 std = ["alloc"]
 alloc = []
-reproducible = [
-    "lib-unknown-polymorphism?/reproducible",
-    "lib-unknown-hide?/reproducible",
-    "lib-unknown-lock?/reproducible",
-    "lib-unknown-crypto?/reproducible",
-    "lib-unknown-seed?/reproducible",
-]
 
 rand-seed = ["dep:lib-unknown-seed"]
 rand-core = [

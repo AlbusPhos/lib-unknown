@@ -15,6 +15,7 @@ members = [
     "crates/lib-unknown-encoding",
     "crates/lib-unknown-compiletest",
     "crates/lib-unknown-opaque",
+    "crates/lib-unknown-protect",
 ]
 
 [workspace.package]
@@ -40,6 +41,7 @@ lib-unknown-hash = { path = "crates/lib-unknown-hash", version = "0.9.1", defaul
 lib-unknown-encoding = { path = "crates/lib-unknown-encoding", version = "0.9.1", default-features = false }
 lib-unknown-compiletest = { path = "crates/lib-unknown-compiletest", version = "0.9.1", default-features = false }
 lib-unknown-opaque = { path = "crates/lib-unknown-opaque", version = "0.9.1", default-features = false }
+lib-unknown-protect = { path = "crates/lib-unknown-protect", version = "0.9.1", default-features = false }
 
 wasm-bindgen = { version = "0.2", default-features = false }
 wasi = { version = "0.14", default-features = false }

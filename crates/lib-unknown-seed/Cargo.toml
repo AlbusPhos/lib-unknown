@@ -23,7 +23,6 @@ wasi = { workspace = true }
 
 [features]
 default = []
-reproducible = []
 
 [package.metadata.docs.rs]
 all-features = true

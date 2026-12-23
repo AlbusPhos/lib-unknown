@@ -26,6 +26,7 @@ lib-unknown-hash = { workspace = true, optional = true }
 lib-unknown-encoding = { workspace = true, optional = true }
 lib-unknown-compiletest = { workspace = true, optional = true }
 lib-unknown-opaque = { workspace = true, optional = true }
+lib-unknown-protect = { workspace = true, optional = true }
 
 [features]
 default = [
@@ -36,17 +37,6 @@ default = [
     "hash",
     "lock",
     "encoding",
-]
-reproducible = [
-    "lib-unknown-hide/reproducible",
-    "lib-unknown-lock?/reproducible",
-    "lib-unknown-crypto?/reproducible",
-    "lib-unknown-rand?/reproducible",
-    "lib-unknown-types?/reproducible",
-    "lib-unknown-sys?/reproducible",
-    "lib-unknown-hash?/reproducible",
-    "lib-unknown-encoding?/reproducible",
-    "lib-unknown-opaque?/reproducible"
 ]
 std = [
     "alloc",
@@ -65,6 +55,7 @@ alloc = [
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 opaque-runtime-lock = ["opaque", "lib-unknown-opaque/runtime-lock"]
+protect = ["dep:lib-unknown-protect"]
 
 rand-seed = [
     "dep:lib-unknown-rand",

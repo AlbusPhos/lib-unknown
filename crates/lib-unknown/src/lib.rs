@@ -25,6 +25,10 @@ pub use lib_unknown_opaque as opaque;
 #[cfg(feature = "opaque")]
 pub use lib_unknown_opaque::{cfg_if, cfg_match};
 
+#[cfg(feature = "protect")]
+/// 运行时保护探针（反调试 / 沙箱检测 / 风险响应）。详见 [`protect`]。
+pub use lib_unknown_protect as protect;
+
 #[cfg(any(
     feature = "rand",
     feature = "rand-seed",

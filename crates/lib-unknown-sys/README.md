@@ -160,7 +160,6 @@ fn main() {}
 | `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
 | `sys-cache-96`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `96`（多特性共存时取最大值）                                     |
 | `sys-cache-128`            |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `128`（多特性共存时取最大值）                                    |
-| `reproducible`             |    ❌    | 固定内部 `#[poly]` 编译期多态决策                                                                   |
 | `sys-win-evasion-fsgsbase` |    ❌    | 仅 Windows x86_64：用 `RDGSBASE` 取 TEB 基址后取 PEB，移除 `gs:[0x60]` 机器码特征；需 FSGSBASE 可用 |
 
 

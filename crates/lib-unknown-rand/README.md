@@ -64,7 +64,6 @@ fn main() {}
 | `rand-core` | ✅ | 启用核心 trait 与全局便捷接口 |
 | `rand-splitmix64` / `rand-cwg` | ✅ | 启用 SplitMix64 和 CWG 生成器 |
 | `rand-chacha` / `rand-xoshiro` | ✅ | ChaCha 和 Xoshiro 生成器（由 `rand` 聚合启用） |
-| `reproducible` | ❌ | 固定内部 `#[poly]` 编译期多态决策 |
 
 ## 平台与环境支持
 

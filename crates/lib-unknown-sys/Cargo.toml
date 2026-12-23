@@ -25,8 +25,6 @@ lib-unknown-compiletest = { path = "../lib-unknown-compiletest" }
 
 [features]
 default = ["sys", "sys-auto-open", "io", "fs"]
-reproducible = ["lib-unknown-polymorphism/reproducible", "lib-unknown-lock/reproducible"]
-
 sys-win = []
 sys-unix = []
 # 稳定、std 风格的高层 `io` 模块：`Read` / `Write` / `Seek`、`Error` / `ErrorKind`

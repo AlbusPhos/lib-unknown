@@ -1,0 +1,72 @@
+[package]
+name = "lib-unknown-protect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "no_std runtime protection probes: anti-debugging and anti-sandbox for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-protect"
+readme = "README.md"
+keywords = ["no-std", "anti-debug", "anti-sandbox", "obfuscation", "security"]
+categories = ["no-std", "os"]
+
+[dependencies]
+lib-unknown-errors = { workspace = true, optional = true }
+lib-unknown-hide = { workspace = true, optional = true }
+lib-unknown-lock = { workspace = true, optional = true }
+lib-unknown-opaque = { workspace = true, optional = true }
+lib-unknown-polymorphism = { workspace = true }
+lib-unknown-rand = { workspace = true, optional = true }
+lib-unknown-sys = { workspace = true, optional = true }
+
+[features]
+default = ["anti-dbg"]
+
+# 堆分配能力；各探针特性会自行启用。
+alloc = [
+    "lib-unknown-errors/alloc",
+    "lib-unknown-rand?/alloc",
+    "lib-unknown-sys?/alloc",
+]
+
+# 反调试探针：Linux / macOS / Windows 实现按目标自动选择。
+anti-dbg = [
+    "alloc",
+    "dep:lib-unknown-errors",
+    "dep:lib-unknown-hide",
+    "dep:lib-unknown-lock",
+    "dep:lib-unknown-opaque",
+    "dep:lib-unknown-rand",
+    "dep:lib-unknown-sys",
+    "lib-unknown-rand/rand-core",
+    "lib-unknown-sys/sys-unix",
+    "lib-unknown-sys/sys-win",
+    "lib-unknown-sys/env",
+]
+
+# 沙箱探针：时钟漂移（全平台）+ Windows Media Foundation（仅 Windows 编译）。
+anti-sandbox = [
+    "alloc",
+    "dep:lib-unknown-errors",
+    "dep:lib-unknown-hide",
+    "dep:lib-unknown-opaque",
+    "dep:lib-unknown-rand",
+    "dep:lib-unknown-sys",
+    "lib-unknown-rand/rand-core",
+    "lib-unknown-rand/rand-seed",
+    "lib-unknown-sys/time",
+    "lib-unknown-sys/thread",
+    "lib-unknown-sys/fs",
+    "lib-unknown-sys/sys-win",
+    "lib-unknown-sys/sys-auto-open",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

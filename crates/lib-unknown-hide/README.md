@@ -42,6 +42,7 @@ fn main() {
 |:-------|:-------------|:---------|
 | `const_random!` | 无 | 转发自 `lib-unknown-polymorphism`，在编译期生成随机整数或 `bool` |
 | `hide_array!(T, [...])` | 无 | 将整数数组以编译期 XOR 掩码存入 `.rodata`，运行时经 `black_box` 还原为 `[T; N]` |
+| `hide_bytes!(b"...")` | 无 | 将字节串字面量以编译期 XOR 掩码存入 `.rodata`，运行时经 `black_box` 还原为 `[u8; N]` |
 | `hide_array_lazy!` | `"hide-lazy"` | 声明或构造 `LazyLock<[T; N]>`，延迟到首次解引用时才在运行时解密还原 |
 | `hide-lazy` | `"hide-lazy"` | 重导出 `lib-unknown-lock`，供 `hide_array_lazy!` 展开路径使用 |
 
@@ -50,7 +51,6 @@ fn main() {
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
 | `hide-lazy` | ❌ | 启用 `lib-unknown-lock` 并暴露 `hide_array_lazy!` 宏 |
-| `reproducible` | ❌ | 固定 `const_random!` 与衍生掩码的编译期随机种子，确保不同构建间产物一致 |
 
 ## 平台与环境支持
 

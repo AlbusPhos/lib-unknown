@@ -59,7 +59,6 @@ fn main() {}
 | `encoding-hex` | ✅ | 启用 `hex` 模块 |
 | `encoding-base64` | ✅ | 启用 `base64` 模块 |
 | `encoding-e2612181` | ✅ | 启用 `e2612181` 模块（依赖 `lib-unknown-crypto/crypto-core`） |
-| `reproducible` | ❌ | 固定内部 `#[poly]` 编译期多态决策 |
 
 ## 平台与环境支持
 

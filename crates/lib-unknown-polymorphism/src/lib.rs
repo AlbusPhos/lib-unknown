@@ -17,8 +17,8 @@ use syn::{
     punctuated::Punctuated,
 };
 
-/// `reproducible` feature 固定种子。
-const FIXED_SEED: u64 = 0x1234_5678_9ABC_DEF0;
+/// 上下文哈希与 `POLY_SEED` 派生基础常量。
+const CTX_SEED: u64 = 0x1234_5678_9ABC_DEF0;
 
 /// 按 `(kind, crate_name, normalized_context)` 的 64 位哈希分片的局部调用计数器。
 ///
@@ -140,12 +140,9 @@ fn fnv1a_normalized(mut h: u64, s: &str) -> u64 {
 fn base_seed() -> u64 {
     if let Some(value) = std::env::var_os("POLY_SEED") {
         return fnv1a(
-            FIXED_SEED ^ 0xA5A5_5A5A_1234_5678,
+            CTX_SEED ^ 0xA5A5_5A5A_1234_5678,
             value.to_string_lossy().as_bytes(),
         );
-    }
-    if cfg!(feature = "reproducible") {
-        return FIXED_SEED;
     }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::time::SystemTime::now().hash(&mut hasher);
@@ -159,7 +156,7 @@ fn rng_for(kind: &str, context: &str) -> Xoshiro256PlusPlus {
     let crate_name = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
 
     // 先计算与调用顺序无关的上下文指纹。
-    let mut ctx_hash = FIXED_SEED;
+    let mut ctx_hash = CTX_SEED;
     ctx_hash = fnv1a(ctx_hash, kind.as_bytes());
     ctx_hash = fnv1a(ctx_hash, crate_name.as_bytes());
     ctx_hash = fnv1a_normalized(ctx_hash, context);

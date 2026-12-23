@@ -127,7 +127,6 @@ assert!(!lock.fast_check());
 | `runtime-lock` | ❌ | 启用 `runtime_lock` 模块（依赖 `lib-unknown-lock` 与 `lib-unknown-crypto/crypto-core`） |
 | `std` | ❌ | 为已启用的 `lib-unknown-lock` 依赖转发 `std`（阻塞 Mutex 后端），不单独激活 `runtime-lock` |
 | `runtime-lock-std` | ❌ | `runtime-lock` + `std`（在启用运行时锁时使用阻塞 Mutex） |
-| `reproducible` | ❌ | 固定过程宏随机种子，使谓词选择与掩码生成在不同构建间保持一致；也可通过环境变量 `POLY_SEED` 固定 |
 
 ## 平台与环境支持
 

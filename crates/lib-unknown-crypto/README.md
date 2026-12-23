@@ -59,7 +59,6 @@ fn main() {}
 | `crypto-chacha20` | ✅ | 启用 ChaCha20 模块 |
 | `crypto-aac2612181` | ✅ | 启用 AAC2612181 字节级混淆模块 |
 | `crypto-aac2612182` | ✅ | 启用 AAC2612182 分组混淆模块 |
-| `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
 
 ## 平台与环境支持
 

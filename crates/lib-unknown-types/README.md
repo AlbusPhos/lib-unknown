@@ -58,7 +58,6 @@ fn main() {}
 | `types-buffer` |    ✅    | 启用 `buffer` 模块                                                    |
 | `types-str`    |    ✅    | 启用 `str` 模块（蕴含 `types-buffer`）                                |
 | `types-cstr`   |    ✅    | 启用 `cstr` 模块（蕴含 `types-buffer`）                               |
-| `reproducible` |    ❌    | 固定内部 `#[poly]` / `poly_branch!` 编译期随机决策                    |
 
 ## 平台与环境支持
 

@@ -151,7 +151,7 @@ assert_eq!(&decoded[..m], b"hi");
 ## 设计哲学 (Design Philosophy)
 
 1. **常规目标零第三方依赖，体积最小化。** 非 WASM 目标上的 `no_std` 构建不引入任何 `crates.io` 依赖且不链接 libc；仅在启用运行时熵源（`rand-seed` / `hash` 的 `hash-seed`）时，`wasm32-unknown-unknown` 才在 `lib-unknown-seed` 中按需引入 `wasm-bindgen`，`wasm32-wasip1` / `wasm32-wasip2` 通过 `wasi`（WASI 0.2）绑定读取单调时钟。
-2. **编译期多态，逐次构建差异化。** 过程宏在编译期使用内部 Xoshiro256++ 为每个调用点独立选择内联策略、冷热路径、代码分支与常量，不再依赖 `build.rs` 生成 `coin*` / `dice*`。默认逐构建差异化；设置 `POLY_SEED=<任意字符串>` 或启用 `reproducible` 特性即可固定全部编译期决策，`POLY_SEED` 变化会自动触发受影响 crate 重编译。
+2. **编译期多态，逐次构建差异化。** 过程宏在编译期使用内部 Xoshiro256++ 为每个调用点独立选择内联策略、冷热路径、代码分支与常量，不再依赖 `build.rs` 生成 `coin*` / `dice*`。默认逐构建差异化；设置 `POLY_SEED=<任意字符串>` 即可固定全部编译期决策（`POLY_SEED` 变化会自动触发受影响 crate 重编译），可复现构建仅通过该环境变量控制。
 3. **抗符号与特征分析的数据处理。** 常量通过 XOR 掩码在编译期加密、运行时经 `black_box` 还原；部分位运算提供基于 IEEE-754 浮点代数的等价实现，避免 `rol` / `xor` 等典型指令模式直出。
 4. **内存生命周期零残留。** 敏感容器在释放与原地变更时主动擦除底层存储，杜绝明文在栈、堆或跨类型转换路径中残留（具体擦除机制见[安全性](#安全性-security)）。
 
@@ -165,7 +165,7 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---|:---:|:---|
 | [`errors`] | [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors) | 始终 | **统一错误**：`Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏 |
 | [`polymorphism`] | [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | 始终 | **编译期多态**：`#[poly]` / `#[poly_attr]` 内联与冷热属性及 `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!` 过程宏 |
-| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` 及惰性变体 `hide_array_lazy!` |
+| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!` 及惰性变体 `hide_array_lazy!` |
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 下默认每线程 CWG128 取数） |
@@ -175,6 +175,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181` 与无 `std` 定容开放寻址 `SHashMap` |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
+| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：反调试探针（Linux / macOS / Windows）与沙箱检测（时钟漂移、Windows Media Foundation 硬件编码器）；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险）；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
@@ -189,6 +190,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`hash`]: https://docs.rs/lib-unknown/latest/lib_unknown/hash/index.html
 [`encoding`]: https://docs.rs/lib-unknown/latest/lib_unknown/encoding/index.html
 [`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
+[`protect`]: https://docs.rs/lib-unknown/latest/lib_unknown/protect/index.html
 [`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
 
 > **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，而 `sys` 默认不启用平台功能。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
@@ -219,7 +221,6 @@ assert_eq!(&decoded[..m], b"hi");
 | `default` | ✅ | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding` | 默认启用的标准特性集合 |
 | `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-opaque?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，同步原语及已启用的运行时锁切换为 `std::sync` 阻塞实现 |
 | `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
-| `reproducible` | ❌ | `lib-unknown-hide/reproducible` 及已启用子 crate 的 `reproducible` | 固定编译期随机决策，不单独激活可选组件 |
 | `compiletest` | ❌ | `dep:lib-unknown-compiletest`, `std` | 动态编译运行代码片段（仅开发期） |
 
 ### 核心功能模块与子特性
@@ -265,6 +266,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-e2612181` | ✅ | `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
 | `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
+| `protect` | ❌ | `dep:lib-unknown-protect` | 运行时保护探针；门面仅映射子 crate 的默认特性 `anti-dbg`，`anti-sandbox` 需直接依赖子 crate 启用 |
 | `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双副本运行时锁与单向熔断状态机（`status()` / `LockState` 区分瞬态竞争与终态、`fast_check()` 严格 fail-closed、`is_primed()`、仅纯锁与熔断） |
 
 ### 高级与平台专属特性

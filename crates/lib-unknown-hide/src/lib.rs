@@ -61,6 +61,48 @@ macro_rules! hide_array {
     (@unit $val:expr) => { () };
 }
 
+/// 在编译期隐藏一个字节串字面量。
+///
+/// 参数必须是字节串（如 `b"/proc/self/status\0"`），返回运行时还原的
+/// `[u8; N]`。掩码由 [`const_random!`] 在编译期生成并与索引绑定，明文
+/// 不会直接出现在只读数据段中；运行时经 `core::hint::black_box` 逐字节还原。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_hide::hide_bytes;
+///
+/// let hidden = hide_bytes!(b"hello");
+/// assert_eq!(&hidden, b"hello");
+/// ```
+#[macro_export]
+macro_rules! hide_bytes {
+    ($lit:literal) => {{
+        const __SRC: &[u8] = $lit;
+        const __LEN: usize = __SRC.len();
+        const __MASK: u8 = $crate::const_random!(u8) | 1;
+        const __ENC: [u8; __LEN] = {
+            let mut __out = [0u8; __LEN];
+            let mut __i = 0usize;
+            while __i < __LEN {
+                __out[__i] = __SRC[__i] ^ __MASK.wrapping_add(__i as u8);
+                __i += 1;
+            }
+            __out
+        };
+        ::core::hint::black_box({
+            let mut __out = ::core::hint::black_box(__ENC);
+            let __mask = ::core::hint::black_box(__MASK);
+            let mut __i = ::core::hint::black_box(0usize);
+            while __i < ::core::hint::black_box(__LEN) {
+                __out[__i] ^= __mask.wrapping_add(__i as u8);
+                __i += 1;
+            }
+            __out
+        })
+    }};
+}
+
 /// 声明一个以 [`hide_array!`] 初始化、首次访问才还原的 `static LazyLock<[T; N]>`。
 ///
 /// 需要启用 `"hide-lazy"` 特性。

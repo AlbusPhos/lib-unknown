@@ -19,7 +19,6 @@ lib-unknown-polymorphism = { workspace = true }
 [features]
 default = []
 std = []
-reproducible = ["lib-unknown-polymorphism/reproducible"]
 
 [package.metadata.docs.rs]
 all-features = true

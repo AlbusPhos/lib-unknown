@@ -11,7 +11,7 @@
 
 `lib-unknown-polymorphism` 是 [`lib-unknown`](https://crates.io/crates/lib-unknown) 的编译期多态过程宏引擎（在门面经 `lib_unknown::polymorphism` 导出）。
 
-宏内部自研实现 `Xoshiro256++` + `SplitMix64` PRNG，无需外部随机数库或 `build.rs`：每次构建默认为每个调用点独立选择内联策略、冷热路径、等价分支与随机常量；当设置环境变量 `POLY_SEED` 或启用 `reproducible` feature 时，所有编译期决策完全固定。
+宏内部自研实现 `Xoshiro256++` + `SplitMix64` PRNG，无需外部随机数库或 `build.rs`：每次构建默认为每个调用点独立选择内联策略、冷热路径、等价分支与随机常量；设置环境变量 `POLY_SEED` 时所有编译期决策完全固定，本 crate 不提供 `reproducible` Cargo feature。
 
 ## 快速开始
 
@@ -53,15 +53,11 @@ fn main() {
 | `const_random!`   | 函数宏 | 在编译期生成随机整数或 `bool`（支持 `const_random!()`、`const_random!(Type)`、`const_random!(Type, "salt")`）                |
 | `poly_track_env!` | 函数宏 | 在目标 crate 根植入对 `POLY_SEED` 的 `option_env!` 追踪，确保环境变量变化时触发 Cargo 重编译                                 |
 
-## 特性标志 (Feature Flags)
-
-| Feature        | 默认启用 | 说明                                                                                     |
-|:---------------|:--------:|:-----------------------------------------------------------------------------------------|
-| `reproducible` |    ❌    | 使用固定内部种子（`0x1234_5678_9ABC_DEF0`），使过程宏在无 `POLY_SEED` 时也产出可复现结果 |
-
 ## 可复现与调用点隔离机制
 
-- **环境变量优先**：设置 `POLY_SEED=<任意字符串>` 会覆盖默认随机种子与 `reproducible` 固定种子；
+本 crate 无 Cargo feature；可复现构建仅由环境变量控制：
+
+- **环境变量控制**：设置 `POLY_SEED=<任意字符串>` 即固定全部编译期决策，`POLY_SEED` 变化经 `poly_track_env!()` 触发受影响 crate 重编译；未设置时每次构建按编译环境派生随机种子。
 - **局部指纹分片**：每个调用点按 `(kind, crate_name, 归一化 token, 调用序号)` 独立派生随机流（忽略空白与 CRLF 转义差异），局部代码或 `#[cfg]` 增删不会扰动无关函数。
 
 ## 平台与环境支持

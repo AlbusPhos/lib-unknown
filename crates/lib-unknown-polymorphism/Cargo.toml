@@ -23,7 +23,6 @@ syn = { version = "3", features = ["full"] }
 
 [features]
 default = []
-reproducible = []
 
 [package.metadata.docs.rs]
 all-features = true

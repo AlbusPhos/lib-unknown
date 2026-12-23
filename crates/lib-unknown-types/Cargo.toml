@@ -20,7 +20,6 @@ lib-unknown-errors = { workspace = true, optional = true }
 [features]
 default = ["types"]
 alloc = ["lib-unknown-errors?/alloc"]
-reproducible = ["lib-unknown-polymorphism/reproducible"]
 
 types-buffer = ["dep:lib-unknown-errors" ]
 types-str = ["types-buffer"]

@@ -27,6 +27,7 @@ dependencies = [
  "lib-unknown-lock",
  "lib-unknown-opaque",
  "lib-unknown-polymorphism",
+ "lib-unknown-protect",
  "lib-unknown-rand",
  "lib-unknown-sys",
  "lib-unknown-types",
@@ -104,6 +105,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "lib-unknown-protect"
+version = "0.9.1"
+dependencies = [
+ "lib-unknown-errors",
+ "lib-unknown-hide",
+ "lib-unknown-lock",
+ "lib-unknown-opaque",
+ "lib-unknown-polymorphism",
+ "lib-unknown-rand",
+ "lib-unknown-sys",
 ]
 
 [[package]]

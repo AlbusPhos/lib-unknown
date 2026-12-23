@@ -74,7 +74,6 @@ fn main() {
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
 | `std` | ❌ | 关闭 `no_std`，改用 `std::sync` 的阻塞原语实现 `OnceLock` / `LazyLock` / `Mutex` / `RwLock` |
-| `reproducible` | ❌ | 固定内部 `#[poly]` 过程宏的编译期多态决策，实现可复现构建 |
 
 ## 平台与环境支持
 

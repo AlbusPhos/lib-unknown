@@ -23,7 +23,6 @@ lib-unknown-rand = { path = "../lib-unknown-rand", default-features = false, fea
 
 [features]
 default = ["crypto"]
-reproducible = ["lib-unknown-polymorphism?/reproducible", "lib-unknown-hide?/reproducible"]
 
 crypto-core = [
     "dep:lib-unknown-polymorphism",

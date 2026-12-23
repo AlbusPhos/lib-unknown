@@ -29,12 +29,6 @@ runtime-lock = [
 ]
 std = ["lib-unknown-lock?/std"]
 runtime-lock-std = ["runtime-lock", "std"]
-reproducible = [
-    "lib-unknown-polymorphism/reproducible",
-    "lib-unknown-hide/reproducible",
-    "lib-unknown-lock?/reproducible",
-    "lib-unknown-crypto?/reproducible",
-]
 
 [dev-dependencies]
 lib-unknown-rand = { path = "../lib-unknown-rand",default-features = false, features = ["rand-default"] }

@@ -57,7 +57,6 @@ fn main() {}
 | `hash-core` | ✅ | 启用 `Hasher2612181` 与 `BuildHasher2612181` |
 | `hash-hashmap` | ✅ | 启用 `SHashMap` 定容哈希表（蕴含 `hash-core`） |
 | `hash-seed` | ✅ | 使 `SHashMap::new()` 使用 `lib-unknown-seed` 动态播种（蕴含 `hash-hashmap`） |
-| `reproducible` | ❌ | 固定内部 `#[poly]` 与 `hide_array_lazy!` 编译期随机决策 |
 
 ## 平台与环境支持
 

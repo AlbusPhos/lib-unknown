@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 打印一次编译期随机结果，便于验证 `POLY_SEED` 与 `reproducible`。
+//! 打印一次编译期随机结果，便于验证 `POLY_SEED` 可复现构建。
 
 use lib_unknown_polymorphism::{const_random, poly_select};
 

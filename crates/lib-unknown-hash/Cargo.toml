@@ -20,11 +20,6 @@ lib-unknown-seed = { workspace = true, optional = true }
 
 [features]
 default = ["hash"]
-reproducible = [
-    "lib-unknown-polymorphism?/reproducible",
-    "lib-unknown-hide?/reproducible",
-    "lib-unknown-seed?/reproducible",
-]
 
 hash-core = [
     "dep:lib-unknown-hide",

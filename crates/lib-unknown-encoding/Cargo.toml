@@ -20,7 +20,6 @@ lib-unknown-crypto = { workspace = true, optional = true }
 [features]
 default = ["encoding"]
 alloc = []
-reproducible = ["lib-unknown-polymorphism?/reproducible", "lib-unknown-crypto?/reproducible"]
 
 encoding-hex = ["dep:lib-unknown-polymorphism"]
 encoding-e2612181 = [

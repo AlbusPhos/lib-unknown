@@ -14,7 +14,7 @@
    - 新增或变更公开 feature 时，需同时核对子 crate、`lib-unknown` 门面、根 `README.md` 与对应子 crate `README.md`。
 3. **编译期多态与可复现约束**：
    - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个函数添加上#[poly]，并且在crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
-   - 所有受影响 crate 必须提供 `reproducible` feature 并正确转发到底层依赖。对可选依赖使用 `dep?/reproducible`，避免仅启用修饰性 feature 时引入该依赖；组合测试必须确认依赖启用时转发仍然生效。
+   - 仓库不提供 `reproducible` Cargo feature；可复现构建仅通过设置 `POLY_SEED` 环境变量实现，新增 crate 也不得为可复现性添加 Cargo feature。
 4. **开发依赖与发布顺序**：
    - 测试、示例或基准测试需要使用工作区内的随机数或编译测试工具时，在该 crate 的 `[dev-dependencies]` 中使用相对路径，按需选择特性；不要使用 `workspace = true` 继承带版本号的依赖，也不要为仅本地使用的开发依赖填写 `version`。
      ```toml
@@ -37,10 +37,7 @@
 1. **`default`（必需）**：
    - 所有子 crate 必须显式声明 `default = [...]`（即使为空数组 `default = []`，也不得省略）。
    - 子 crate 的 `default` 应包含其核心聚合特性（见 2.2 节）。
-2. **`reproducible`（除 [lib-unknown-compiletest](crates/lib-unknown-compiletest) 和 [lib-unknown-errors](crates/lib-unknown-errors) 外必需，并应用[lib-unknown-polymorphism](crates/lib-unknown-polymorphism) (见1.3)）**：
-   - 固定编译期多态与常量隐藏的随机决策，不得单独激活任何可选功能模块。
-   - 转发规则：对始终存在的依赖使用 `"dep/reproducible"`；对可选依赖使用 `"dep?/reproducible"`，严禁使用 `"dep/reproducible"` 导致可选依赖被隐式拉入。
-3. **`alloc` 与 `std`（按需提供）**：
+2. **`alloc` 与 `std`（按需提供）**：
    - 涉及堆分配接口的 crate 必须提供 `alloc = ["dep?/alloc", ...]`，将堆支持传递给已启用的依赖，不得单独激活可选子功能。
    - 涉及标准库能力的 crate 必须提供 `std = ["alloc", "dep?/std", ...]`（若该 crate 支持 `alloc`，`std` 必须显式包含 `"alloc"`）。
 
@@ -61,7 +58,6 @@
    encoding-base64 = []
    encoding-e2612181 = ["lib-unknown-crypto/crypto-core"]
    alloc = []
-   reproducible = ["lib-unknown-hide/reproducible", "lib-unknown-crypto?/reproducible"]
    ```
 ### 2.3 独立 Flag 与特殊行为特性
 
