@@ -98,11 +98,49 @@ fn mask_mxcsr() {
     }
 }
 
+/// 只读读取当前线程的 x87 控制字。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn read_x87_control_word() -> u16 {
+    let mut cw: u16 = 0;
+    // SAFETY: `cw` 是本栈帧内 2 字节对齐的可写栈槽，`fnstcw` 只向该栈槽写入
+    // 当前线程的 x87 控制字，不修改 x87 状态、不访问其它内存。
+    unsafe {
+        core::arch::asm!(
+            "fnstcw word ptr [{cw}]",
+            cw = in(reg) &mut cw,
+            options(nostack, preserves_flags),
+        );
+    }
+    cw
+}
+
+/// 判断 x87 控制字是否命中明确的异常初值（全零控制字 `0x0000`）。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn control_word_is_anomalous(cw: u16) -> bool {
+    cw == 0
+}
+
 /// 判断 80 位结果是否为 x87 real indefinite（`0xc000000000000000:0xffff`）。
 #[cfg(target_arch = "x86_64")]
 #[poly]
 fn is_real_indefinite(value: &Fp80) -> bool {
     value.mantissa == REAL_INDEFINITE_MANTISSA && value.exponent == REAL_INDEFINITE_EXPONENT
+}
+
+/// 判断一次 x87 无效操作是否返回 real indefinite、置位 `IE` 且清除 `C2`。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn is_invalid_indefinite_result(value: &Fp80, status: u16) -> bool {
+    is_real_indefinite(value) && (status & SW_IE) != 0 && (status & SW_C2) == 0
+}
+
+/// 判断 x87 栈异常状态字是否同时置位 `IE` 与 `SF`。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn has_stack_fault_flags(status: u16) -> bool {
+    (status & SW_IE) != 0 && (status & SW_SF) != 0
 }
 
 /// 比较两个 80 位扩展精度位模式是否逐位相同。
@@ -135,6 +173,76 @@ fn fsin_once(exponent: u16) -> (Fp80, u16) {
             "fldcw word ptr [{cw}]",
             "fld tbyte ptr [{input}]",
             "fsin",
+            "fstp tbyte ptr [{output}]",
+            "fnstsw word ptr [{sw}]",
+            cw = in(reg) &cw,
+            input = in(reg) &input,
+            output = in(reg) &mut output,
+            sw = in(reg) &mut status,
+            options(nostack, preserves_flags),
+        );
+    }
+    (output, status)
+}
+
+/// 在屏蔽异常并复位的 x87 环境中执行一次 `FCOS`，返回结果与状态字。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn fcos_once(exponent: u16) -> (Fp80, u16) {
+    let input = Fp80 {
+        mantissa: 0x8000_0000_0000_0000,
+        exponent,
+    };
+    let mut output = Fp80 {
+        mantissa: 0,
+        exponent: 0,
+    };
+    let mut status: u16 = 0;
+    let cw: u16 = 0x037f;
+    // SAFETY: 所有操作数均指向本栈帧内有效且对齐的内存；先 `fninit` 并以
+    // 异常全屏蔽的控制字 `0x037f` 运行，单元素压栈后 `fstp` 弹栈保持栈平衡；
+    // 调用方已保存原 x87/MXCSR 状态并在之后统一恢复。
+    unsafe {
+        core::arch::asm!(
+            "fninit",
+            "fldcw word ptr [{cw}]",
+            "fld tbyte ptr [{input}]",
+            "fcos",
+            "fstp tbyte ptr [{output}]",
+            "fnstsw word ptr [{sw}]",
+            cw = in(reg) &cw,
+            input = in(reg) &input,
+            output = in(reg) &mut output,
+            sw = in(reg) &mut status,
+            options(nostack, preserves_flags),
+        );
+    }
+    (output, status)
+}
+
+/// 在屏蔽异常并复位的 x87 环境中执行一次 `FSQRT(-1.0)`，返回结果与状态字。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn fsqrt_neg_one_once() -> (Fp80, u16) {
+    let input = Fp80 {
+        mantissa: 0x8000_0000_0000_0000,
+        exponent: 0xbfff,
+    };
+    let mut output = Fp80 {
+        mantissa: 0,
+        exponent: 0,
+    };
+    let mut status: u16 = 0;
+    let cw: u16 = 0x037f;
+    // SAFETY: 所有操作数均指向本栈帧内有效且对齐的内存；先 `fninit` 并以
+    // 异常全屏蔽的控制字 `0x037f` 运行，单元素压栈后 `fstp` 弹栈保持栈平衡；
+    // 调用方已保存原 x87/MXCSR 状态并在之后统一恢复。
+    unsafe {
+        core::arch::asm!(
+            "fninit",
+            "fldcw word ptr [{cw}]",
+            "fld tbyte ptr [{input}]",
+            "fsqrt",
             "fstp tbyte ptr [{output}]",
             "fnstsw word ptr [{sw}]",
             cw = in(reg) &cw,
@@ -199,7 +307,8 @@ fn stack_overflow_once() -> (Fp80, u16) {
     let cw: u16 = 0x037f;
     // SAFETY: 所有操作数均指向本栈帧内有效且对齐的内存；`fninit` 与异常全屏蔽
     // 控制字确保上溢被掩蔽处理；8 次 `fld1` 填满 8 级栈后第 9 次触发上溢，
-    // 读取状态字并弹出 ST(0) 后栈平衡；调用方将统一恢复原 x87/MXCSR 状态。
+    // 读取状态字并弹出 ST(0) 后 `fninit` 复位 x87 栈；调用方将统一恢复原
+    // x87/MXCSR 状态。
     unsafe {
         core::arch::asm!(
             "fninit",
@@ -215,6 +324,7 @@ fn stack_overflow_once() -> (Fp80, u16) {
             "fld1",
             "fnstsw word ptr [{sw}]",
             "fstp tbyte ptr [{output}]",
+            "fninit",
             cw = in(reg) &cw,
             sw = in(reg) &mut status,
             output = in(reg) &mut output,
@@ -224,24 +334,58 @@ fn stack_overflow_once() -> (Fp80, u16) {
     (output, status)
 }
 
-/// 保存现场后判定 `FSIN(±∞)` 的 x87 语义。
+/// 在屏蔽异常并复位的 x87 环境中从空栈弹出一次，返回弹出值与状态字。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn stack_underflow_once() -> (Fp80, u16) {
+    let mut output = Fp80 {
+        mantissa: 0,
+        exponent: 0,
+    };
+    let mut status: u16 = 0;
+    let cw: u16 = 0x037f;
+    // SAFETY: 所有操作数均指向本栈帧内有效且对齐的内存；`fninit` 与异常全屏蔽
+    // 控制字后 `fld1` 压入单值并经一次 `fstp st(0)` 弹出，第二次 `fstp st(0)`
+    // 在空栈上触发下溢；`fnstsw` 读取状态字，按复现顺序再 `fstp` 到栈槽并由
+    // `fninit` 复位 x87 栈；调用方将统一恢复原 x87/MXCSR 状态。
+    unsafe {
+        core::arch::asm!(
+            "fninit",
+            "fldcw word ptr [{cw}]",
+            "fld1",
+            "fstp st(0)",
+            "fstp st(0)",
+            "fnstsw word ptr [{sw}]",
+            "fstp tbyte ptr [{output}]",
+            "fninit",
+            cw = in(reg) &cw,
+            sw = in(reg) &mut status,
+            output = in(reg) &mut output,
+            options(nostack, preserves_flags),
+        );
+    }
+    (output, status)
+}
+
+/// 保存现场后判定 `FSIN(±∞)`、`FCOS(±∞)` 与 `FSQRT(-1)` 的 x87 无效语义。
 #[cfg(target_arch = "x86_64")]
 #[poly]
 fn fsin_inf_x86_64() -> bool {
     let mut saved = FxArea([0u8; 512]);
     save_fx_state(&mut saved);
     mask_mxcsr();
-    let (positive, positive_status) = fsin_once(0x7fff);
-    let (negative, negative_status) = fsin_once(0xffff);
+    let (positive_sin, positive_sin_status) = fsin_once(0x7fff);
+    let (negative_sin, negative_sin_status) = fsin_once(0xffff);
+    let (positive_cos, positive_cos_status) = fcos_once(0x7fff);
+    let (negative_cos, negative_cos_status) = fcos_once(0xffff);
+    let (sqrt_neg_one, sqrt_neg_one_status) = fsqrt_neg_one_once();
     restore_fx_state(&saved);
 
-    let positive_ok = is_real_indefinite(&positive)
-        && (positive_status & SW_IE) != 0
-        && (positive_status & SW_C2) == 0;
-    let negative_ok = is_real_indefinite(&negative)
-        && (negative_status & SW_IE) != 0
-        && (negative_status & SW_C2) == 0;
-    positive_ok && negative_ok
+    is_invalid_indefinite_result(&positive_sin, positive_sin_status)
+        && is_invalid_indefinite_result(&negative_sin, negative_sin_status)
+        && is_invalid_indefinite_result(&positive_cos, positive_cos_status)
+        && is_invalid_indefinite_result(&negative_cos, negative_cos_status)
+        && is_invalid_indefinite_result(&sqrt_neg_one, sqrt_neg_one_status)
 }
 
 /// 保存现场后判定 `FPREM` 在 24/53/64 位精度控制下是否保持精确余数。
@@ -272,26 +416,30 @@ fn fprem_pc_x86_64() -> bool {
     same_remainder && no_precision && complete
 }
 
-/// 保存现场后判定 x87 栈上溢时的状态字与 ST(0) 写入值。
+/// 保存现场后判定 x87 栈上溢与空栈弹出下溢时的状态字与写入值。
 #[cfg(target_arch = "x86_64")]
 #[poly]
 fn stack_overflow_x86_64() -> bool {
     let mut saved = FxArea([0u8; 512]);
     save_fx_state(&mut saved);
     mask_mxcsr();
-    let (value, status) = stack_overflow_once();
+    let (overflow_value, overflow_status) = stack_overflow_once();
+    let (_underflow_value, underflow_status) = stack_underflow_once();
     restore_fx_state(&saved);
 
-    let flags_ok = (status & SW_IE) != 0 && (status & SW_SF) != 0 && (status & SW_C1) != 0;
-    flags_ok && is_real_indefinite(&value)
+    let overflow_ok = is_real_indefinite(&overflow_value)
+        && has_stack_fault_flags(overflow_status)
+        && (overflow_status & SW_C1) != 0;
+    overflow_ok && has_stack_fault_flags(underflow_status)
 }
 
-/// 检查 x87 `FSIN(±∞)` 是否按规范返回 real indefinite 并设置 invalid 异常位。
+/// 检查 x87 无效操作 `FSIN(±∞)`、`FCOS(±∞)` 与 `FSQRT(-1)` 的规范化语义。
 ///
-/// 规范要求 `FSIN(+∞)` / `FSIN(-∞)` 产生 real indefinite
-/// （`0xc000000000000000:0xffff`），状态字 `IE=1` 且 `C2=0`。探针在异常屏蔽的
-/// 环境中执行，返回前恢复调用方的 x87/MXCSR 状态。仅 x86_64 目标提供实现，
-/// 其它目标（含 32 位 x86）返回 `None`。
+/// 规范要求上述无效操作在异常屏蔽下返回 real indefinite
+/// （`0xc000000000000000:0xffff`），状态字 `IE=1` 且 `C2=0`。仅当全部子检查
+/// 均满足时才判定通过；若实现原样返回 ±∞、未置 `IE` 或多置 `C2`，令牌为
+/// `false`。探针在异常屏蔽的环境中执行，返回前恢复调用方的 x87/MXCSR 状态。
+/// 仅 x86_64 目标提供实现，其它目标（含 32 位 x86）返回 `None`。
 ///
 /// # Panics
 ///
@@ -331,11 +479,13 @@ pub fn fprem_pc() -> Option<u64> {
     }
 }
 
-/// 检查 x87 栈上溢时是否正确设置异常状态并写入 indefinite。
+/// 检查 x87 栈上溢与空栈弹出下溢时是否正确设置异常状态。
 ///
-/// 连续 8 次 `fld1` 填满 x87 栈后第 9 次 `fld1` 在异常屏蔽下应置状态字
+/// 上溢：连续 8 次 `fld1` 填满 x87 栈后第 9 次 `fld1` 在异常屏蔽下应置状态字
 /// `IE=1`、`SF=1`、`C1=1`，并将 ST(0) 写为 real indefinite
-/// （`0xc000000000000000:0xffff`）。探针在异常屏蔽的环境中执行，返回前恢复
+/// （`0xc000000000000000:0xffff`）。下溢：压入并弹出一个 `1.0` 后从空栈再弹出
+/// 一次，应置状态字 `IE=1` 与 `SF=1`（不要求 `C1`，原生该位为 0）。仅当上溢与
+/// 下溢两个子检查都通过时才判定通过。探针在异常屏蔽的环境中执行，返回前恢复
 /// 调用方的 x87/MXCSR 状态。仅 x86_64 目标提供实现，其它目标（含 32 位 x86）
 /// 返回 `None`。
 ///
@@ -354,12 +504,33 @@ pub fn stack_overflow() -> Option<u64> {
     }
 }
 
-/// 检查当前线程 x87 控制字是否为异常初值。
+/// 检查当前线程 x87 控制字是否处于明确异常初值。
 ///
-/// 仅 x86_64 提供实现，其它架构返回 `None`。
+/// 通过 `FNSTCW` 只读读取当前线程的 x87 控制字。仅将全零控制字 `0x0000`
+/// 视为异常：部分模拟器（如 Unicorn 2.1.4）默认控制字为 `0x0000`，而原生
+/// x86_64 与 QEMU 11.1.3 默认为 `0x037f`。合法的 24/53/64 位精度及异常掩码
+/// 配置（例如 `0x007f`、`0x027f`、`0x037f`）不会被判为风险，以降低应用主动
+/// 调整控制字时的误报。校验令牌为 `true` 表示控制字非零，`false` 表示控制字
+/// 为 `0x0000`（命中本探针定义的异常初值）。
+///
+/// 本探针是初始/异常控制字探针；若应用主动将控制字配置为 `0x0000`，结果会
+/// 反映该配置而非运行环境异常。探针只读取控制字，不修改 x87/MXCSR 状态。
+/// 仅 x86_64 目标提供实现，其它目标（含 32 位 x86）返回 `None`。
+///
+/// # Panics
+///
+/// 本函数不 panic。
 #[poly]
 pub fn x87_control_word_anomaly() -> Option<u64> {
-    None
+    #[cfg(target_arch = "x86_64")]
+    {
+        let cw = read_x87_control_word();
+        Some(crate::step_token(!control_word_is_anomalous(cw)))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -398,8 +569,46 @@ mod tests {
     }
 
     #[test]
+    fn control_word_classifier_flags_only_zero() {
+        assert!(control_word_is_anomalous(0x0000));
+        assert!(!control_word_is_anomalous(0x037f));
+        assert!(!control_word_is_anomalous(0x007f));
+        assert!(!control_word_is_anomalous(0x027f));
+    }
+
+    #[test]
+    fn invalid_indefinite_classifier_requires_ie_and_cleared_c2() {
+        let indefinite = Fp80 {
+            mantissa: REAL_INDEFINITE_MANTISSA,
+            exponent: REAL_INDEFINITE_EXPONENT,
+        };
+        assert!(is_invalid_indefinite_result(&indefinite, SW_IE));
+        assert!(!is_invalid_indefinite_result(&indefinite, 0));
+        assert!(!is_invalid_indefinite_result(&indefinite, SW_IE | SW_C2));
+        let infinity = Fp80 {
+            mantissa: 0x8000_0000_0000_0000,
+            exponent: 0x7fff,
+        };
+        assert!(!is_invalid_indefinite_result(&infinity, SW_IE));
+    }
+
+    #[test]
+    fn stack_fault_classifier_requires_ie_and_sf() {
+        assert!(has_stack_fault_flags(0x0841));
+        assert!(has_stack_fault_flags(0x0041));
+        assert!(!has_stack_fault_flags(0x0800));
+        assert!(!has_stack_fault_flags(0x0001));
+        assert!(!has_stack_fault_flags(0x0040));
+    }
+
+    #[test]
     fn probes_return_verifiable_tokens() {
-        for token in [fsin_inf(), fprem_pc(), stack_overflow()] {
+        for token in [
+            fsin_inf(),
+            fprem_pc(),
+            stack_overflow(),
+            x87_control_word_anomaly(),
+        ] {
             let token = token.expect("x86_64 x87 probe must be decidable");
             assert!(verify(token).is_ok());
         }
@@ -426,9 +635,13 @@ mod tests {
         let mut after_stack = FxArea([0u8; 512]);
         save_fx_state(&mut after_stack);
 
+        let token_cw = x87_control_word_anomaly();
+        let mut after_cw = FxArea([0u8; 512]);
+        save_fx_state(&mut after_cw);
+
         restore_fx_state(&original);
 
-        for token in [token_fsin, token_fprem, token_stack] {
+        for token in [token_fsin, token_fprem, token_stack, token_cw] {
             let token = token.expect("x86_64 x87 probe must be decidable");
             assert!(verify(token).is_ok());
         }
@@ -443,6 +656,10 @@ mod tests {
         assert!(
             x87_mxcsr_equal(&after_stack, &expected),
             "stack_overflow did not restore x87/MXCSR state"
+        );
+        assert!(
+            x87_mxcsr_equal(&after_cw, &expected),
+            "x87_control_word_anomaly modified x87/MXCSR state"
         );
     }
 }
