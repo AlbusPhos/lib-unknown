@@ -50,12 +50,13 @@ alloc = [
     "lib-unknown-types?/alloc",
     "lib-unknown-encoding?/alloc",
     "lib-unknown-sys?/alloc",
+    "lib-unknown-protect?/alloc",
 ]
 
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 opaque-runtime-lock = ["opaque", "lib-unknown-opaque/runtime-lock"]
-protect = ["dep:lib-unknown-protect"]
+protect = ["dep:lib-unknown-protect", "lib-unknown-protect/protect"]
 
 rand-seed = [
     "dep:lib-unknown-rand",

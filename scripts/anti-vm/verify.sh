@@ -74,6 +74,97 @@ validate_output() {
   return "$ok"
 }
 
+check_expected() {
+  local label="$1" file="$2" probe="$3" expected="$4"
+  local actual allowed
+  actual="$(status_of "$file" "$probe")"
+  for allowed in $expected; do
+    if [[ "$actual" == "$allowed" ]]; then
+      return 0
+    fi
+  done
+  printf '[%s] unexpected status for %s: got %s (expected: %s)\n' \
+    "$label" "$probe" "${actual:-missing}" "$expected" >&2
+  return 1
+}
+
+validate_native_expectations() {
+  local label="$1" file="$2"
+  local arch="${3:-$(uname -m)}"
+  local ok=0
+  local probe
+
+  if [[ "$arch" != "x86_64" ]]; then
+    printf '[info] %s: skipping x86_64-specific expectations on %s\n' "$label" "$arch" >&2
+    return 0
+  fi
+
+  # x86_64 原生可判定的探针不得为 none / error。
+  for probe in \
+    cpuid_hypervisor_signature \
+    cpuid_hypervisor_leaf_consistent \
+    bt_flags \
+    fprem_pc \
+    fsin_inf \
+    stack_overflow \
+    x87_control_word_anomaly \
+    cpuid_virtual_brand \
+    cpuid_identity_consistent; do
+    check_expected "$label" "$file" "$probe" "pass risk" || ok=1
+  done
+
+  # AVX 探针受 CPU / OS 特性门控。
+  for probe in vex_three_operand vminss_daz; do
+    check_expected "$label" "$file" "$probe" "pass risk none" || ok=1
+  done
+
+  # 非对应平台 / 架构的探针在原生 x86_64 Linux 必须为 none。
+  for probe in \
+    lse_signed_minmax \
+    arm64_dt_hypervisor \
+    macos_hypervisor_present \
+    windows_acpi_hypervisor_vendor; do
+    check_expected "$label" "$file" "$probe" "none" || ok=1
+  done
+
+  # 环境相关探针允许三态。
+  for probe in sysfs_hypervisor_type dmi_fingerprint pci_virtual_device; do
+    check_expected "$label" "$file" "$probe" "pass risk none" || ok=1
+  done
+
+  return "$ok"
+}
+
+validate_qemu_expectations() {
+  local label="$1" file="$2"
+  local ok=0
+  local probe actual item expected
+
+  for probe in "${PROBES[@]}"; do
+    actual="$(status_of "$file" "$probe")"
+    if [[ "$actual" == "error" ]]; then
+      printf '[%s] token verification failed for %s\n' "$label" "$probe" >&2
+      ok=1
+    fi
+  done
+
+  # 确定性 QEMU TCG 预期；QEMU 版本差异仅告警，error 已在上方判为失败。
+  for item in \
+    cpuid_hypervisor_signature:risk \
+    cpuid_hypervisor_leaf_consistent:pass \
+    cpuid_virtual_brand:risk; do
+    probe="${item%%:*}"
+    expected="${item#*:}"
+    actual="$(status_of "$file" "$probe")"
+    if [[ "$actual" != "$expected" ]]; then
+      printf '[warn] [%s] expected %s=%s, got %s\n' \
+        "$label" "$probe" "$expected" "${actual:-missing}" >&2
+    fi
+  done
+
+  return "$ok"
+}
+
 echo "== build probe-runner =="
 echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
 cargo build --locked --quiet --manifest-path "$MANIFEST"
@@ -88,6 +179,8 @@ if ! "$BIN" >"$TMP_DIR/native.out" 2>"$TMP_DIR/native.err"; then
 fi
 cat "$TMP_DIR/native.out"
 validate_output native "$TMP_DIR/native.out" || die "native probe output is invalid"
+validate_native_expectations native "$TMP_DIR/native.out" \
+  || die "native probe applicability/semantics expectations failed"
 
 qemu_default_ok=0
 qemu_max_ok=0
@@ -98,6 +191,8 @@ if QEMU_BIN="$(command -v qemu-x86_64 2>/dev/null)"; then
   echo "== qemu-x86_64 (default CPU) =="
   if "$QEMU_BIN" "$BIN" >"$TMP_DIR/qemu.out" 2>"$TMP_DIR/qemu.err"; then
     cat "$TMP_DIR/qemu.out"
+    validate_qemu_expectations qemu "$TMP_DIR/qemu.out" \
+      || die "qemu-x86_64 probe token verification failed"
     if validate_output qemu "$TMP_DIR/qemu.out"; then
       qemu_default_ok=1
     else
@@ -113,6 +208,8 @@ if QEMU_BIN="$(command -v qemu-x86_64 2>/dev/null)"; then
   echo "== qemu-x86_64 -cpu max =="
   if "$QEMU_BIN" -cpu max "$BIN" >"$TMP_DIR/qemu-max.out" 2>"$TMP_DIR/qemu-max.err"; then
     cat "$TMP_DIR/qemu-max.out"
+    validate_qemu_expectations qemu-max "$TMP_DIR/qemu-max.out" \
+      || die "qemu-x86_64 -cpu max probe token verification failed"
     if validate_output "qemu-max" "$TMP_DIR/qemu-max.out"; then
       qemu_max_ok=1
     else

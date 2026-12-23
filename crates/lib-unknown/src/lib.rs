@@ -11,7 +11,7 @@ extern crate alloc;
 pub use lib_unknown_errors as errors;
 pub use lib_unknown_errors::{bail, ensure, err};
 pub use lib_unknown_hide as hide;
-pub use lib_unknown_hide::{const_random, hide_array};
+pub use lib_unknown_hide::{const_random, hide_array, hide_bytes};
 pub use lib_unknown_polymorphism as polymorphism;
 
 #[cfg(feature = "lock")]
@@ -99,3 +99,11 @@ pub use lib_unknown_encoding as encoding;
 #[cfg(feature = "compiletest")]
 /// 动态编译并运行代码片段（仅开发期，需同时启用 `"std"`）。
 pub use lib_unknown_compiletest as compiletest;
+
+#[cfg(all(test, feature = "protect"))]
+mod tests {
+    #[test]
+    fn protect_anti_dbg_check_is_callable() {
+        let _ = crate::protect::anti_dbg::check(0);
+    }
+}

@@ -23,17 +23,20 @@ lib-unknown-rand = { workspace = true, optional = true }
 lib-unknown-sys = { workspace = true, optional = true }
 
 [features]
-default = ["anti-dbg"]
+default = ["protect"]
 
 # 堆分配能力；各探针特性会自行启用。
 alloc = [
-    "lib-unknown-errors/alloc",
+    "lib-unknown-errors?/alloc",
     "lib-unknown-rand?/alloc",
     "lib-unknown-sys?/alloc",
 ]
 
+# 运行时保护聚合特性：仅包含默认启用的反调试探针；沙箱 / 虚拟化探针按需 opt-in。
+protect = ["protect-anti-dbg"]
+
 # 反调试探针：Linux / macOS / Windows 实现按目标自动选择。
-anti-dbg = [
+protect-anti-dbg = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -45,10 +48,11 @@ anti-dbg = [
     "lib-unknown-sys/sys-unix",
     "lib-unknown-sys/sys-win",
     "lib-unknown-sys/env",
+    "lib-unknown-sys/veh",
 ]
 
 # 沙箱探针：时钟漂移（全平台）+ Windows Media Foundation（仅 Windows 编译）。
-anti-sandbox = [
+protect-anti-sandbox = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -61,11 +65,10 @@ anti-sandbox = [
     "lib-unknown-sys/thread",
     "lib-unknown-sys/fs",
     "lib-unknown-sys/sys-win",
-    "lib-unknown-sys/sys-auto-open",
 ]
 
 # 虚拟化 / 模拟执行纯探针；默认关闭。
-anti-vm = [
+protect-anti-vm = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",

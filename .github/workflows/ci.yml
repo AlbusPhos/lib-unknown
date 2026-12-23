@@ -77,7 +77,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - name: Install cargo-hack
         uses: taiki-e/install-action@cargo-hack
@@ -107,6 +107,12 @@ jobs:
               --exclude-features default,sys,sys-syscall,sys-win,sys-unix,compiletest
             echo "::endgroup::"
           done
+      - name: Check probe-runner (fmt, clippy, build)
+        run: |
+          set -euo pipefail
+          rustfmt --edition 2024 --check scripts/anti-vm/probe-runner/src/main.rs
+          cargo clippy --manifest-path scripts/anti-vm/probe-runner/Cargo.toml --locked -- -D warnings
+          cargo build --manifest-path scripts/anti-vm/probe-runner/Cargo.toml --locked
 
   platform:
     name: ${{ matrix.name }}
@@ -199,6 +205,10 @@ jobs:
             echo "::group::Checking $target"
             cargo check -p lib-unknown --locked --target "$target"
             cargo check -p lib-unknown --locked --target "$target" --all-features
+            cargo check -p lib-unknown-protect --locked --target "$target" \
+              --no-default-features
+            cargo check -p lib-unknown-protect --locked --target "$target" \
+              --all-features
             echo "::endgroup::"
           done
       - name: Check bare-metal targets (no_std + alloc only)
@@ -208,6 +218,8 @@ jobs:
             echo "::group::Checking bare-metal $target"
             cargo check -p lib-unknown --locked --target "$target" \
               --no-default-features --features alloc,rand,types,crypto,hash,lock,opaque,encoding
+            cargo check -p lib-unknown-protect --locked --target "$target" \
+              --no-default-features --features protect-anti-vm
             echo "::endgroup::"
           done
       - name: Clippy platform-specific modules (Windows / macOS targets)
