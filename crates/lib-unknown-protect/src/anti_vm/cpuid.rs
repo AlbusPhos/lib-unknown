@@ -2,11 +2,17 @@
 
 use lib_unknown_polymorphism::poly;
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const HYPERVISOR_PRESENT_BIT: u32 = 1 << 31;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MIN_HYPERVISOR_LEAF: u32 = 0x4000_0000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MAX_HYPERVISOR_LEAF: u32 = 0x4000_FFFF;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const MIN_VENDOR_LEN: usize = 4;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const VENDOR_LEN: usize = 12;
 
 /// 检查 CPUID 是否暴露 hypervisor 签名。
