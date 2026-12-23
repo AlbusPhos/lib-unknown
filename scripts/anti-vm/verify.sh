@@ -19,6 +19,12 @@ PROBES=(
   pci_virtual_device
   lse_signed_minmax
   macos_hypervisor_present
+  cpuid_virtual_brand
+  cpuid_identity_consistent
+  x87_control_word_anomaly
+  arm64_dt_hypervisor
+  sysfs_hypervisor_type
+  windows_acpi_hypervisor_vendor
 )
 
 die() {

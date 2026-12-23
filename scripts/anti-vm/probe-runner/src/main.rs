@@ -32,4 +32,19 @@ fn main() {
     report("pci_virtual_device", anti_vm::pci_virtual_device());
     report("lse_signed_minmax", anti_vm::lse_signed_minmax());
     report("macos_hypervisor_present", anti_vm::hypervisor_present());
+    report("cpuid_virtual_brand", anti_vm::cpuid_virtual_brand());
+    report(
+        "cpuid_identity_consistent",
+        anti_vm::cpuid_identity_consistent(),
+    );
+    report(
+        "x87_control_word_anomaly",
+        anti_vm::x87_control_word_anomaly(),
+    );
+    report("arm64_dt_hypervisor", anti_vm::arm64_dt_hypervisor());
+    report("sysfs_hypervisor_type", anti_vm::sysfs_hypervisor_type());
+    report(
+        "windows_acpi_hypervisor_vendor",
+        anti_vm::windows_acpi_hypervisor_vendor(),
+    );
 }
