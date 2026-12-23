@@ -1,9 +1,602 @@
 //! Windows SMBIOS 探针。
+//!
+//! 以只读、低权限方式调用 `kernel32` 的 `GetSystemFirmwareTable('RSMB', 0, ...)`
+//! 读取原始 SMBIOS 表，解析 BIOS / System / Baseboard 字段并与已知虚拟平台标识
+//! 做精确或限定组合匹配。API 不可用、返回数据损坏或没有任何关键字段时返回 `None`。
 
+use alloc::vec::Vec;
+use core::ffi::{CStr, c_void};
+use core::ptr;
+
+use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
+use lib_unknown_sys::resolve::resolve_now;
+
+/// `GetSystemFirmwareTable` 的函数指针类型。
+type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> u32;
+
+/// `FirmwareTableProviderSignature`：`'RSMB'`（原始 SMBIOS）。
+const PROVIDER_RSMB: u32 = 0x5253_4D42;
+
+/// 解析后的 SMBIOS 关键字段；空切片表示缺失或空字符串。
+struct DmiFields<'a> {
+    /// Type 0：BIOS vendor 字符串。
+    bios_vendor: &'a [u8],
+    /// Type 0：BIOS version 字符串。
+    bios_version: &'a [u8],
+    /// Type 1：System manufacturer 字符串。
+    system_manufacturer: &'a [u8],
+    /// Type 1：System product 字符串。
+    system_product: &'a [u8],
+    /// Type 2：Baseboard manufacturer 字符串。
+    board_manufacturer: &'a [u8],
+    /// Type 2：Baseboard product 字符串。
+    board_product: &'a [u8],
+}
+
+/// 去除尾部 NUL、ASCII 空白与换行。
+#[poly]
+fn trim_trailing(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 {
+        let last = bytes[end - 1];
+        if last == 0 || last.is_ascii_whitespace() {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    &bytes[..end]
+}
+
+/// 精确匹配字段值；空字段不匹配。
+#[poly]
+fn equals(field: &[u8], expected: &[u8]) -> bool {
+    !field.is_empty() && field == expected
+}
+
+/// 判断字段是否以指定前缀开头；空字段或空前缀不匹配。
+#[poly]
+fn starts_with(field: &[u8], prefix: &[u8]) -> bool {
+    !field.is_empty() && !prefix.is_empty() && field.starts_with(prefix)
+}
+
+/// 判断字段是否包含指定字节串；空字段或空模式不匹配。
+#[poly]
+fn contains(field: &[u8], needle: &[u8]) -> bool {
+    !field.is_empty()
+        && !needle.is_empty()
+        && field.windows(needle.len()).any(|window| window == needle)
+}
+
+/// 判定 SMBIOS 字段是否命中已知虚拟平台的高置信标识组合。
+///
+/// 返回 `true` 表示发现虚拟平台固件/厂商特征，`false` 表示未命中。
+/// 所有规则均为精确匹配或限定前缀/组合匹配，不使用通用子串。
+#[poly]
+fn classify(fields: &DmiFields<'_>) -> bool {
+    let sys_manufacturer = fields.system_manufacturer;
+    let sys_product = fields.system_product;
+    let bios_vendor = fields.bios_vendor;
+    let bios_version = fields.bios_version;
+    let board_manufacturer = fields.board_manufacturer;
+    let board_product = fields.board_product;
+
+    let virtualbox = (equals(sys_manufacturer, &hide_bytes!(b"innotek GmbH"))
+        && equals(sys_product, &hide_bytes!(b"VirtualBox")))
+        || (equals(bios_vendor, &hide_bytes!(b"innotek GmbH"))
+            && equals(bios_version, &hide_bytes!(b"VirtualBox")));
+
+    // 单独的 SeaBIOS 在真机上也常见，不作为虚拟化证据。
+    let qemu = equals(bios_vendor, &hide_bytes!(b"QEMU"))
+        || (equals(sys_manufacturer, &hide_bytes!(b"QEMU"))
+            && starts_with(sys_product, &hide_bytes!(b"Standard PC")));
+
+    let vmware = equals(sys_manufacturer, &hide_bytes!(b"VMware, Inc."))
+        || starts_with(sys_product, &hide_bytes!(b"VMware"))
+        || equals(board_manufacturer, &hide_bytes!(b"VMware, Inc."));
+
+    let hyperv = equals(sys_manufacturer, &hide_bytes!(b"Microsoft Corporation"))
+        && equals(sys_product, &hide_bytes!(b"Virtual Machine"));
+
+    let xen_vendor = equals(sys_manufacturer, &hide_bytes!(b"Xen"));
+    let xen_bios = equals(bios_vendor, &hide_bytes!(b"Xen"));
+    let xen_product = equals(sys_product, &hide_bytes!(b"HVM domU"));
+    let xen = (xen_vendor && xen_product) || (xen_bios && xen_product) || (xen_vendor && xen_bios);
+
+    let parallels_sys = contains(sys_manufacturer, &hide_bytes!(b"Parallels"));
+    let parallels_product = contains(sys_product, &hide_bytes!(b"Parallels"));
+    let parallels_board = contains(board_manufacturer, &hide_bytes!(b"Parallels"))
+        || contains(board_product, &hide_bytes!(b"Parallels"));
+    let parallels = (parallels_sys && parallels_product)
+        || (parallels_board && (parallels_sys || parallels_product));
+
+    let bochs = equals(sys_manufacturer, &hide_bytes!(b"Bochs"))
+        || equals(sys_product, &hide_bytes!(b"Bochs"));
+
+    virtualbox || qemu || vmware || hyperv || xen || parallels || bochs
+}
+
+/// 是否解析到至少一个关键字段（System manufacturer/product、BIOS vendor/version）。
+#[poly]
+fn has_key_fields(fields: &DmiFields<'_>) -> bool {
+    !fields.system_manufacturer.is_empty()
+        || !fields.system_product.is_empty()
+        || !fields.bios_vendor.is_empty()
+        || !fields.bios_version.is_empty()
+}
+
+/// 在 `[start, limit)` 中定位字符串表的双 NUL 终止符，返回终止符之后的偏移。
+///
+/// 未找到完整双 NUL、区间越界或不足 2 字节时返回 `None`。
+#[poly]
+fn string_table_end(data: &[u8], start: usize, limit: usize) -> Option<usize> {
+    if start > limit || limit > data.len() {
+        return None;
+    }
+    if start.checked_add(2)? > limit {
+        return None;
+    }
+    let mut pos = start;
+    while pos < limit - 1 {
+        if data[pos] == 0 && data[pos + 1] == 0 {
+            return Some(pos + 2);
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// 按 1-based 索引从 SMBIOS 字符串表中取出原始字符串。
+///
+/// `string_end` 为 `string_table_end` 返回的终止符后偏移；索引 0、越界、
+/// 空字符串或非法区间均返回 `None`。
+#[poly]
+fn table_string(data: &[u8], string_start: usize, string_end: usize, index: u8) -> Option<&[u8]> {
+    if index == 0 || string_start > string_end || string_end > data.len() {
+        return None;
+    }
+    if string_end - string_start < 2 {
+        return None;
+    }
+    let term_start = string_end - 2;
+    let target = usize::from(index);
+    let mut pos = string_start;
+    let mut current = 1usize;
+    loop {
+        let mut end = pos;
+        while end < term_start && data[end] != 0 {
+            end += 1;
+        }
+        if current == target {
+            if end > pos {
+                return Some(&data[pos..end]);
+            }
+            return None;
+        }
+        if end >= term_start {
+            return None;
+        }
+        pos = end + 1;
+        current += 1;
+    }
+}
+
+/// 取出并裁剪指定索引的 SMBIOS 字符串字段；空字符串视为缺失。
+#[poly]
+fn string_field(data: &[u8], string_start: usize, string_end: usize, index: u8) -> Option<&[u8]> {
+    let raw = table_string(data, string_start, string_end, index)?;
+    let trimmed = trim_trailing(raw);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// 解析 `RawSMBIOSData` 并提取 BIOS / System / Baseboard 字段。
+///
+/// 校验 8 字节头中的 `DmiLength`、逐结构头长度与双 NUL 字符串表终止符；
+/// 任何边界/截断/格式错误均返回 `None`，不 panic。
+#[poly]
+fn parse_raw_smbios(data: &[u8]) -> Option<DmiFields<'_>> {
+    if data.len() < 8 {
+        return None;
+    }
+    let dmi_length =
+        usize::try_from(u32::from_le_bytes([data[4], data[5], data[6], data[7]])).ok()?;
+    if dmi_length < 4 {
+        return None;
+    }
+    let table_start = 8usize;
+    let table_end = table_start.checked_add(dmi_length)?;
+    if table_end > data.len() {
+        return None;
+    }
+
+    let mut fields = DmiFields {
+        bios_vendor: &[],
+        bios_version: &[],
+        system_manufacturer: &[],
+        system_product: &[],
+        board_manufacturer: &[],
+        board_product: &[],
+    };
+    let mut pos = table_start;
+    while pos < table_end {
+        if pos.checked_add(4)? > table_end {
+            return None;
+        }
+        let structure_type = data[pos];
+        let length = usize::from(data[pos + 1]);
+        if length < 4 {
+            return None;
+        }
+        let formatted_end = pos.checked_add(length)?;
+        if formatted_end > table_end {
+            return None;
+        }
+        let string_end = string_table_end(data, formatted_end, table_end)?;
+
+        match structure_type {
+            0 => {
+                if length >= 5 && fields.bios_vendor.is_empty() {
+                    fields.bios_vendor =
+                        string_field(data, formatted_end, string_end, data[pos + 4]).unwrap_or(&[]);
+                }
+                if length >= 6 && fields.bios_version.is_empty() {
+                    fields.bios_version =
+                        string_field(data, formatted_end, string_end, data[pos + 5]).unwrap_or(&[]);
+                }
+            }
+            1 => {
+                if length >= 5 && fields.system_manufacturer.is_empty() {
+                    fields.system_manufacturer =
+                        string_field(data, formatted_end, string_end, data[pos + 4]).unwrap_or(&[]);
+                }
+                if length >= 6 && fields.system_product.is_empty() {
+                    fields.system_product =
+                        string_field(data, formatted_end, string_end, data[pos + 5]).unwrap_or(&[]);
+                }
+            }
+            2 => {
+                if length >= 5 && fields.board_manufacturer.is_empty() {
+                    fields.board_manufacturer =
+                        string_field(data, formatted_end, string_end, data[pos + 4]).unwrap_or(&[]);
+                }
+                if length >= 6 && fields.board_product.is_empty() {
+                    fields.board_product =
+                        string_field(data, formatted_end, string_end, data[pos + 5]).unwrap_or(&[]);
+                }
+            }
+            _ => {}
+        }
+
+        pos = string_end;
+    }
+    Some(fields)
+}
+
+/// 解析 SMBIOS 数据并给出通过判定：`Some(true)` 为未命中，`Some(false)` 为命中。
+///
+/// 结构损坏、关键字段缺失或全部为空时返回 `None`。
+#[poly]
+fn evaluate_table(data: &[u8]) -> Option<bool> {
+    let fields = parse_raw_smbios(data)?;
+    if !has_key_fields(&fields) {
+        return None;
+    }
+    Some(!classify(&fields))
+}
+
+/// 通过 `kernel32!GetSystemFirmwareTable` 读取一次原始 SMBIOS 表。
+///
+/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、分配失败或第二次
+/// 调用返回 0 / 超出缓冲长度时返回 `None`。
+#[poly]
+fn read_smbios_table() -> Option<Vec<u8>> {
+    let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
+    let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
+    // SAFETY: 函数指针类型与 kernel32!GetSystemFirmwareTable 的
+    // `(DWORD, DWORD, PVOID, DWORD) -> DWORD` ABI 签名一致。
+    let get_table: GetSystemFirmwareTableFn = unsafe { resolve_now(name) }?;
+
+    // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法，不写入内存。
+    let required = unsafe { get_table(PROVIDER_RSMB, 0, ptr::null_mut(), 0) };
+    if required == 0 {
+        return None;
+    }
+    let required_len = usize::try_from(required).ok()?;
+    let mut buffer: Vec<u8> = Vec::new();
+    buffer.try_reserve_exact(required_len).ok()?;
+    buffer.resize(required_len, 0);
+
+    // SAFETY: `buffer` 已分配 `required_len` 字节可写内存且指针有效；
+    // 传入的大小不超过缓冲区实际长度。
+    let written = unsafe {
+        get_table(
+            PROVIDER_RSMB,
+            0,
+            buffer.as_mut_ptr().cast::<c_void>(),
+            required,
+        )
+    };
+    let written_len = usize::try_from(written).ok()?;
+    if written_len == 0 || written_len > buffer.len() {
+        return None;
+    }
+    buffer.truncate(written_len);
+    Some(buffer)
+}
 
 /// 读取 Windows SMBIOS 并匹配已知虚拟平台标识。
+///
+/// 返回 `Some(token)`：校验为 `true` 表示未命中虚拟平台标识（通过），
+/// `false` 表示命中风险。API 解析失败、SMBIOS 数据损坏或没有任何关键字段
+/// 时返回 `None`。
 #[poly]
 pub(super) fn dmi_fingerprint() -> Option<u64> {
-    None
+    let buffer = read_smbios_table()?;
+    evaluate_table(&buffer).map(crate::step_token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use lib_unknown_opaque::verify;
+
+    /// 构造经过尾部裁剪的 SMBIOS 字段并返回分类命中结果。
+    #[poly]
+    fn matches(
+        system_manufacturer: &[u8],
+        system_product: &[u8],
+        bios_vendor: &[u8],
+        bios_version: &[u8],
+        board_manufacturer: &[u8],
+    ) -> bool {
+        let fields = DmiFields {
+            bios_vendor: trim_trailing(bios_vendor),
+            bios_version: trim_trailing(bios_version),
+            system_manufacturer: trim_trailing(system_manufacturer),
+            system_product: trim_trailing(system_product),
+            board_manufacturer: trim_trailing(board_manufacturer),
+            board_product: &[],
+        };
+        classify(&fields)
+    }
+
+    /// 向 DMI 表追加一个结构：4 字节头、格式化区与以双 NUL 结尾的字符串表。
+    #[poly]
+    fn append_structure(
+        table: &mut Vec<u8>,
+        structure_type: u8,
+        formatted: &[u8],
+        strings: &[&[u8]],
+    ) {
+        table.push(structure_type);
+        table.push((4 + formatted.len()) as u8);
+        table.extend_from_slice(&[0, 0]);
+        table.extend_from_slice(formatted);
+        if strings.is_empty() {
+            table.extend_from_slice(&[0, 0]);
+        } else {
+            for string in strings {
+                table.extend_from_slice(string);
+                table.push(0);
+            }
+            table.push(0);
+        }
+    }
+
+    /// 用 8 字节 `RawSMBIOSData` 头包装 DMI 表。
+    #[poly]
+    fn raw_from_table(table: &[u8]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&[0, 0, 0, 0]);
+        raw.extend_from_slice(&(table.len() as u32).to_le_bytes());
+        raw.extend_from_slice(table);
+        raw
+    }
+
+    /// 构造只包含单个结构的 `RawSMBIOSData`。
+    #[poly]
+    fn smbios_one(structure_type: u8, formatted: &[u8], strings: &[&[u8]]) -> Vec<u8> {
+        let mut table = Vec::new();
+        append_structure(&mut table, structure_type, formatted, strings);
+        raw_from_table(&table)
+    }
+
+    /// VirtualBox、QEMU 与 VMware 标识精确匹配。
+    #[test]
+    fn classify_virtualbox_qemu_vmware() {
+        assert!(matches(b"innotek GmbH", b"VirtualBox", b"", b"", b""));
+        assert!(matches(b"", b"", b"innotek GmbH", b"VirtualBox", b""));
+        assert!(matches(
+            b"QEMU",
+            b"Standard PC (i440FX + PIIX, 1996)",
+            b"SeaBIOS",
+            b"",
+            b""
+        ));
+        assert!(matches(b"", b"", b"QEMU", b"", b""));
+        assert!(matches(b"VMware, Inc.", b"", b"", b"", b""));
+        assert!(matches(b"", b"VMware Virtual Platform", b"", b"", b""));
+        assert!(matches(b"", b"", b"", b"", b"VMware, Inc."));
+    }
+
+    /// Hyper-V、Xen、Parallels 与 Bochs 组合规则命中。
+    #[test]
+    fn classify_hyperv_xen_parallels_bochs() {
+        assert!(matches(
+            b"Microsoft Corporation",
+            b"Virtual Machine",
+            b"",
+            b"",
+            b""
+        ));
+        assert!(matches(b"Xen", b"HVM domU", b"", b"", b""));
+        assert!(matches(b"", b"HVM domU", b"Xen", b"", b""));
+        assert!(matches(b"Xen", b"", b"Xen", b"", b""));
+        assert!(matches(
+            b"Parallels Software International Inc.",
+            b"Parallels Virtual Platform",
+            b"",
+            b"",
+            b""
+        ));
+        assert!(matches(b"Bochs", b"", b"", b"", b""));
+    }
+
+    /// 真机、空字段与不完整组合不应误判。
+    #[test]
+    fn classify_rejects_physical_and_partial() {
+        assert!(!matches(
+            b"LENOVO",
+            b"ThinkPad X1 Carbon",
+            b"LENOVO",
+            b"N3HET00W",
+            b"LENOVO"
+        ));
+        assert!(!matches(b"", b"", b"SeaBIOS", b"", b""));
+        assert!(!matches(b"QEMU", b"Other Product", b"", b"", b""));
+        assert!(!matches(b"Microsoft Corporation", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Virtual Machine", b"", b"", b""));
+        assert!(!matches(b"Xen", b"other", b"", b"", b""));
+        assert!(!matches(b"Xen", b"", b"", b"", b"Xen"));
+        assert!(!matches(b"Parallels", b"Physical Machine", b"", b"", b""));
+        assert!(!matches(b"innotek", b"VirtualBox", b"", b"", b""));
+    }
+
+    /// 合法 VirtualBox System 表解析字段并命中。
+    #[test]
+    fn parse_virtualbox_system_table() {
+        let raw = smbios_one(1, &[1, 2], &[&b"innotek GmbH"[..], &b"VirtualBox"[..]]);
+        let fields = parse_raw_smbios(&raw).expect("valid VirtualBox fixture");
+        assert_eq!(fields.system_manufacturer, &b"innotek GmbH"[..]);
+        assert_eq!(fields.system_product, &b"VirtualBox"[..]);
+        assert_eq!(evaluate_table(&raw), Some(false));
+    }
+
+    /// BIOS 与 System 多个结构按顺序解析并保留各自字段。
+    #[test]
+    fn parse_multiple_structures() {
+        let mut table = Vec::new();
+        append_structure(
+            &mut table,
+            0,
+            &[1, 2],
+            &[&b"innotek GmbH"[..], &b"VirtualBox"[..]],
+        );
+        append_structure(
+            &mut table,
+            1,
+            &[1, 2],
+            &[&b"innotek GmbH"[..], &b"VirtualBox"[..]],
+        );
+        let raw = raw_from_table(&table);
+        let fields = parse_raw_smbios(&raw).expect("valid multi-structure fixture");
+        assert_eq!(fields.bios_vendor, &b"innotek GmbH"[..]);
+        assert_eq!(fields.bios_version, &b"VirtualBox"[..]);
+        assert_eq!(fields.system_manufacturer, &b"innotek GmbH"[..]);
+        assert_eq!(fields.system_product, &b"VirtualBox"[..]);
+        assert_eq!(evaluate_table(&raw), Some(false));
+    }
+
+    /// Type 2 Baseboard 字段可解析；仅 Baseboard 命中而无关键字段时返回 `None`。
+    #[test]
+    fn parse_baseboard_only_is_not_enough() {
+        let raw = smbios_one(2, &[1, 0], &[&b"VMware, Inc."[..]]);
+        let fields = parse_raw_smbios(&raw).expect("valid baseboard fixture");
+        assert_eq!(fields.board_manufacturer, &b"VMware, Inc."[..]);
+        assert_eq!(fields.board_product, &[][..]);
+        assert_eq!(evaluate_table(&raw), None);
+    }
+
+    /// Hyper-V 与 VMware 夹具命中，真机夹具未命中。
+    #[test]
+    fn parse_hyperv_vmware_and_physical_tables() {
+        let hyperv = smbios_one(
+            1,
+            &[1, 2],
+            &[&b"Microsoft Corporation"[..], &b"Virtual Machine"[..]],
+        );
+        assert_eq!(evaluate_table(&hyperv), Some(false));
+        let vmware = smbios_one(1, &[1, 2], &[&b"VMware, Inc."[..], &b"VMware7,1"[..]]);
+        assert_eq!(evaluate_table(&vmware), Some(false));
+        let physical = smbios_one(1, &[1, 2], &[&b"LENOVO"[..], &b"ThinkPad X1 Carbon"[..]]);
+        assert_eq!(evaluate_table(&physical), Some(true));
+    }
+
+    /// 尾部空白被裁剪后再参与匹配。
+    #[test]
+    fn parse_trims_trailing_whitespace() {
+        let raw = smbios_one(1, &[1, 2], &[&b"innotek GmbH  "[..], &b"VirtualBox \t"[..]]);
+        let fields = parse_raw_smbios(&raw).expect("valid padded fixture");
+        assert_eq!(fields.system_manufacturer, &b"innotek GmbH"[..]);
+        assert_eq!(fields.system_product, &b"VirtualBox"[..]);
+        assert_eq!(evaluate_table(&raw), Some(false));
+    }
+
+    /// 空字符串表、索引 0 与越界索引安全返回 `None`，不 panic。
+    #[test]
+    fn parse_empty_and_out_of_range_strings() {
+        let empty = smbios_one(1, &[1, 2], &[]);
+        assert_eq!(evaluate_table(&empty), None);
+        let zero = smbios_one(1, &[0, 0], &[&b"ignored"[..]]);
+        assert_eq!(evaluate_table(&zero), None);
+        let out_of_range = smbios_one(1, &[5, 9], &[&b"only one"[..]]);
+        assert_eq!(evaluate_table(&out_of_range), None);
+    }
+
+    /// 头部/结构长度异常、缺失双 NUL 与截断输入均返回 `None`，不 panic。
+    #[test]
+    fn parse_malformed_tables_return_none() {
+        assert!(parse_raw_smbios(&[]).is_none());
+        assert!(parse_raw_smbios(&[0; 7]).is_none());
+
+        let mut short_dmi = vec![0u8; 8];
+        short_dmi[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(parse_raw_smbios(&short_dmi).is_none());
+
+        let mut dmi_oob = vec![0u8; 8];
+        dmi_oob[4..8].copy_from_slice(&0xFFFFu32.to_le_bytes());
+        dmi_oob.extend_from_slice(&[1, 6, 0, 0, 1, 2, 0, 0]);
+        assert!(parse_raw_smbios(&dmi_oob).is_none());
+
+        let mut truncated = vec![0u8; 8];
+        truncated[4..8].copy_from_slice(&6u32.to_le_bytes());
+        truncated.extend_from_slice(&[1, 8, 0, 0, 1, 2]);
+        assert!(parse_raw_smbios(&truncated).is_none());
+
+        let mut no_terminator = Vec::new();
+        no_terminator.extend_from_slice(&[1, 6, 0, 0, 1, 2]);
+        no_terminator.extend_from_slice(b"innotek GmbH\0");
+        let raw = raw_from_table(&no_terminator);
+        assert!(parse_raw_smbios(&raw).is_none());
+
+        let mut short_structure = Vec::new();
+        short_structure.extend_from_slice(&[1, 3, 0, 0, 0, 0]);
+        let raw = raw_from_table(&short_structure);
+        assert!(parse_raw_smbios(&raw).is_none());
+
+        let mut trailing = Vec::new();
+        append_structure(
+            &mut trailing,
+            1,
+            &[1, 2],
+            &[&b"innotek GmbH"[..], &b"VirtualBox"[..]],
+        );
+        trailing.push(0);
+        let raw = raw_from_table(&trailing);
+        assert!(parse_raw_smbios(&raw).is_none());
+    }
+
+    /// 探针返回的令牌可被统一校验。
+    #[test]
+    fn probe_returns_verifiable_token() {
+        if let Some(token) = dmi_fingerprint() {
+            assert!(verify(token).is_ok());
+        }
+    }
 }
