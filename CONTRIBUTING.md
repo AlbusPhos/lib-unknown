@@ -13,7 +13,7 @@
    - 新功能先放入对应职责的独立子 crate，再由门面 crate [`lib-unknown`](crates/lib-unknown) 按细粒度 feature 重导出；
    - 新增或变更公开 feature 时，需同时核对子 crate、`lib-unknown` 门面、根 `README.md` 与对应子 crate `README.md`。
 3. **编译期多态与可复现约束**：
-   - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个函数添加上#[poly]，并且在crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
+   - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个非测试生产函数（trait 声明除外）添加 `#[poly]`；`#[test]` 函数按仓库既有约定不标注 `#[poly]`。在 crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
    - 仓库不提供 `reproducible` Cargo feature；可复现构建仅通过设置 `POLY_SEED` 环境变量实现，新增 crate 也不得为可复现性添加 Cargo feature。
 4. **开发依赖与发布顺序**：
    - 测试、示例或基准测试需要使用工作区内的随机数或编译测试工具时，在该 crate 的 `[dev-dependencies]` 中使用相对路径，按需选择特性；不要使用 `workspace = true` 继承带版本号的依赖，也不要为仅本地使用的开发依赖填写 `version`。
@@ -49,6 +49,7 @@
    - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-e2612181`）。
    - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
    - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
+   - **例外（`lib-unknown-protect`）**：`default = ["protect"]`，聚合 `protect = ["protect-anti-dbg"]`，仅默认启用反调试子特性 `protect-anti-dbg`；`protect-anti-sandbox` 与 `protect-anti-vm` 属于 2.3 节的高危对抗特性，必须保持默认关闭，不进入 `protect` 聚合或 `default`。门面 `lib-unknown` 的 `protect` 特性映射到 `lib-unknown-protect/protect`（即默认 `protect-anti-dbg`），`protect-anti-sandbox` / `protect-anti-vm` 仍需直接依赖子 crate 启用。
    ```toml
    # 示例：crates/lib-unknown-encoding/Cargo.toml
    [features]
@@ -66,7 +67,7 @@
 > 统一格式： `<name>-<subfeature(可选)>-<flag(可含-)>`
 
 1. **硬件/架构扩展与高危对抗特性**：
-   - **适用场景**：依赖特定 CPU 指令集扩展、特定 OS 内核版本行为、或具有明显对抗性/侵入性副作用（如禁用运行时回退、直接读取架构特权寄存器）的特性。
+   - **适用场景**：依赖特定 CPU 指令集扩展、特定 OS 内核版本行为、或具有明显对抗性/侵入性副作用（如禁用运行时回退、直接读取架构特权寄存器）的特性；也包括默认关闭、显式 opt-in 才启用的高危对抗探针（如 `lib-unknown-protect` 的 `protect-anti-sandbox` 与 `protect-anti-vm`，不进入 `protect` 聚合与 `default`）。
    - **隔离原则**：
       - 必须保持 **Opt-in（默认关闭）**，绝不能被 `<name>` 聚合特性或 `default` 包含；
       - 在 `Cargo.toml` 中必须显式声明其前置功能依赖（如 `sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]`），确保单独开启该 Flag 时也能正常编译；
