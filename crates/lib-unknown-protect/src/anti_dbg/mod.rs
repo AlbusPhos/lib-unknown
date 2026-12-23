@@ -2,14 +2,14 @@
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为 `lib-unknown-opaque` 的不透明谓词令牌，
 //! 经校验后布尔值为 `true` 表示检查通过、无风险，`false` 表示命中风险；
-//! `None` 表示当前环境无法判定。聚合函数 [`check`](crate::anti_dbg::check) 在没有任何探针可判定时
+//! `None` 表示当前环境无法判定。聚合函数 [`check`] 在没有任何探针可判定时
 //! 同样返回 `None`，调用方不应把 `None` 当作「检查通过」。平台实现按目标自动选择：
 //!
 //! - Linux / Android：`TracerPid`、`wchan`、可疑映射库、注入环境变量；`ptrace`
-//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与 [`check`](crate::anti_dbg::check) 聚合；
+//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与 [`check`] 聚合；
 //! - Windows：`IsDebuggerPresent`、远程调试器、调试端口 / 对象 / 标志、
 //!   PEB `BeingDebugged` / `NtGlobalFlag`、硬件断点；
-//! - 其它 Unix：注入环境变量探针。
+//! - 其它 Unix：注入环境变量探针（macOS 额外检查 `DYLD_INSERT_LIBRARIES`）。
 
 #[cfg(unix)]
 use lib_unknown_hide::hide_bytes;
@@ -34,8 +34,11 @@ pub use windows::{
 /// 检查环境变量是否含注入痕迹。
 ///
 /// 在 Unix 上通过原生 `environ` 读取，不依赖标准库。变量值不是合法 UTF-8 时
-/// 按「已设置」保守处理；读取失败（无法判定）的变量不参与聚合。全部变量都
-/// 无法判定时返回 `None`。
+/// 按「已设置」保守处理；空值按未启用（未注入）处理；读取失败（无法判定）的
+/// 变量不参与聚合。全部变量都无法判定时返回 `None`。
+///
+/// 检查的变量包括 `LD_PRELOAD`、`LD_AUDIT`、`LD_DEBUG`、`FRIDA_SERVER`、
+/// `_JAVA_OPTIONS`、`QEMU_SET_ENV`；macOS 上额外检查 `DYLD_INSERT_LIBRARIES`。
 ///
 /// # 并发注意
 ///
@@ -45,19 +48,24 @@ pub use windows::{
 #[cfg(unix)]
 #[poly]
 pub fn env() -> Option<u64> {
-    use lib_unknown_sys::io::ErrorKind;
-
-    // 可判定时返回 `Some(is_set)`：非 UTF-8 值按「已设置」保守处理，
-    // 其余错误（如 `environ` 不可读）视为无法判定。
+    // 可判定时返回 `Some(is_enabled)`：非空值为已启用，缺失或空值为未启用，
+    // 非 UTF-8 值按「已启用」保守处理，其余错误（如 `environ` 不可读）视为
+    // 无法判定。
     let is_set = |name: &[u8]| -> Option<bool> {
         let name = core::str::from_utf8(name).ok()?;
-        match lib_unknown_sys::env::var(name) {
-            Ok(Some(_)) => Some(true),
-            Ok(None) => Some(false),
-            Err(error) if error.kind() == ErrorKind::InvalidData => Some(true),
-            Err(_) => None,
-        }
+        env_injection_enabled(lib_unknown_sys::env::var(name))
     };
+    #[cfg(target_os = "macos")]
+    let names: [&[u8]; 7] = [
+        &hide_bytes!(b"LD_PRELOAD")[..],
+        &hide_bytes!(b"LD_AUDIT")[..],
+        &hide_bytes!(b"LD_DEBUG")[..],
+        &hide_bytes!(b"FRIDA_SERVER")[..],
+        &hide_bytes!(b"_JAVA_OPTIONS")[..],
+        &hide_bytes!(b"QEMU_SET_ENV")[..],
+        &hide_bytes!(b"DYLD_INSERT_LIBRARIES")[..],
+    ];
+    #[cfg(not(target_os = "macos"))]
     let names: [&[u8]; 6] = [
         &hide_bytes!(b"LD_PRELOAD")[..],
         &hide_bytes!(b"LD_AUDIT")[..],
@@ -75,6 +83,28 @@ pub fn env() -> Option<u64> {
         }
     }
     if decided { Some(ret) } else { None }
+}
+
+/// 把环境变量读取结果映射为「是否检测到注入启用」。
+///
+/// - `Ok(Some(value))`：值非空视为已启用（`Some(true)`），空字符串按未启用
+///   （`Some(false)`）处理；
+/// - `Ok(None)`：变量未设置（`Some(false)`）；
+/// - `Err(InvalidData)`：值不是合法 UTF-8，保守视为已启用（`Some(true)`）；
+/// - 其它错误：无法判定（`None`）。
+#[cfg(unix)]
+#[poly]
+fn env_injection_enabled(
+    result: Result<Option<alloc::string::String>, lib_unknown_sys::io::Error>,
+) -> Option<bool> {
+    use lib_unknown_sys::io::ErrorKind;
+
+    match result {
+        Ok(Some(value)) => Some(!value.is_empty()),
+        Ok(None) => Some(false),
+        Err(error) if error.kind() == ErrorKind::InvalidData => Some(true),
+        Err(_) => None,
+    }
 }
 
 /// 执行一轮反调试检查并返回聚合令牌。
@@ -174,10 +204,38 @@ mod tests {
     #[test]
     fn check_returns_verifiable_token() {
         // 运行环境可能有探针不可判定，只要求「有令牌时必须可校验」。
-        for n in [1, u8::MAX] {
+        for n in [0, 1, 2, 3, u8::MAX] {
             if let Some(token) = check(n) {
                 assert!(verify(token).is_ok());
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_injection_mapping_handles_values_and_errors() {
+        use lib_unknown_sys::io::{Error, ErrorKind};
+
+        assert_eq!(env_injection_enabled(Ok(None)), Some(false));
+        assert_eq!(
+            env_injection_enabled(Ok(Some(alloc::string::String::new()))),
+            Some(false)
+        );
+        assert_eq!(
+            env_injection_enabled(Ok(Some(alloc::string::String::from("lib.so")))),
+            Some(true)
+        );
+        assert_eq!(
+            env_injection_enabled(Err(Error::new(ErrorKind::InvalidData))),
+            Some(true)
+        );
+        assert_eq!(
+            env_injection_enabled(Err(Error::new(ErrorKind::NotFound))),
+            None
+        );
+        assert_eq!(
+            env_injection_enabled(Err(Error::new(ErrorKind::PermissionDenied))),
+            None
+        );
     }
 }

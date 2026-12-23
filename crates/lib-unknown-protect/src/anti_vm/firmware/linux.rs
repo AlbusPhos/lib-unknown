@@ -2,13 +2,19 @@
 //!
 //! 以只读、低权限方式读取 `/sys/class/dmi/id/` 下的 sysfs 文本字段，
 //! 去除尾部 NUL / ASCII 空白 / 换行后与已知虚拟平台标识做精确匹配。
-//! 读取失败或无法判定时返回 `None`，不把空字符串或读取失败当作命中。
+//!
+//! 关键字段（`sys_vendor`、`product_name`、`bios_vendor`、`bios_version`）
+//! 缺失、为空或仅含空白时按空值参与匹配；任一关键字段出现非 `NotFound`
+//! 读取错误或可能被截断时无法判定，返回 `None`。辅助字段 `board_vendor`
+//! 读取失败时忽略并按空值处理。至少一个关键字段成功读取且非空时才给出
+//! 判定，否则返回 `None`；不把空字符串或读取失败当作命中或通过。
 
 use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::fs;
+use lib_unknown_sys::io::ErrorKind;
 
 /// 单个 DMI 字段的固定读取缓冲上限（字节）。
 ///
@@ -121,7 +127,7 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let xen_vendor = equals(sys_vendor, &hide_bytes!(b"Xen"));
     let xen_bios = equals(bios_vendor, &hide_bytes!(b"Xen"));
     let xen_product = equals(product_name, &hide_bytes!(b"HVM domU"));
-    let xen = (xen_vendor && xen_product) || (xen_bios && xen_product) || (xen_vendor && xen_bios);
+    let xen = ((xen_bios || xen_vendor) && xen_product) || (xen_vendor && xen_bios);
 
     let parallels_sys = contains(sys_vendor, &hide_bytes!(b"Parallels"));
     let parallels_product = contains(product_name, &hide_bytes!(b"Parallels"));
@@ -171,31 +177,55 @@ fn classify(fields: &DmiFields<'_>) -> bool {
         || amazon_ec2
 }
 
+/// 单个 DMI 字段的读取结果。
+#[derive(Debug, PartialEq, Eq)]
+enum FieldRead<'a> {
+    /// 成功读取并裁剪尾部 NUL / ASCII 空白后得到的非空内容。
+    Value(&'a [u8]),
+    /// 文件不存在、内容为空或仅含空白 / NUL：按空字段参与匹配。
+    Empty,
+    /// 路径非法、非 `NotFound` 读取错误，或填充固定缓冲可能被截断：无法判定。
+    Error,
+}
+
 /// 从只读 sysfs 路径读取并裁剪单个 DMI 字段。
 ///
-/// 返回 `None` 表示路径非法、文件不可读、内容为空或读取结果填满固定缓冲
-/// （可能被截断）。
+/// - 文件不存在（`NotFound`）、内容为空或裁剪后为空：返回 [`FieldRead::Empty`]；
+/// - 成功读取且为非空内容：返回 [`FieldRead::Value`]；
+/// - 路径非法、权限不足或其他非 `NotFound` 读取错误、读取长度填满缓冲
+///   （可能被截断）：返回 [`FieldRead::Error`]，调用方按无法判定处理。
 #[poly]
-fn read_field<'a>(path: &[u8], buf: &'a mut [u8]) -> Option<&'a [u8]> {
-    let path = CStr::from_bytes_with_nul(path).ok()?;
-    let len = fs::read_into(path, buf).ok()?;
-    if len == 0 || len == buf.len() {
-        return None;
+fn read_field<'a>(path: &[u8], buf: &'a mut [u8]) -> FieldRead<'a> {
+    let Ok(path) = CStr::from_bytes_with_nul(path) else {
+        return FieldRead::Error;
+    };
+    let len = match fs::read_into(path, buf) {
+        Ok(len) => len,
+        Err(error) if error.kind() == ErrorKind::NotFound => return FieldRead::Empty,
+        Err(_) => return FieldRead::Error,
+    };
+    if len == buf.len() {
+        return FieldRead::Error;
     }
     let trimmed = trim_trailing(&buf[..len]);
     if trimmed.is_empty() {
-        None
+        FieldRead::Empty
     } else {
-        Some(trimmed)
+        FieldRead::Value(trimmed)
     }
 }
 
 /// 读取 sysfs DMI 并匹配已知虚拟平台标识。
 ///
 /// 返回 `Some(token)`：校验为 `true` 表示未命中虚拟平台标识（通过），
-/// `false` 表示命中风险。至少一个关键字段（`sys_vendor`、`product_name`、
-/// `bios_vendor`、`bios_version`）成功读取且非空时才会给出判定；全部关键
-/// 字段读取失败或为空时返回 `None`（无法判定）。
+/// `false` 表示命中风险。
+///
+/// - 关键字段（`sys_vendor`、`product_name`、`bios_vendor`、`bios_version`）
+///   出现非 `NotFound` 读取错误或可能被截断时返回 `None`（无法判定）；
+/// - 缺失或空的关键字段按空值参与匹配；
+/// - 辅助字段 `board_vendor` 读取失败时忽略并按空值处理；
+/// - 至少一个关键字段成功读取且非空时才给出判定，仅 `board_vendor` 可读或
+///   全部关键字段缺失 / 为空时返回 `None`。
 #[poly]
 pub(super) fn dmi_fingerprint() -> Option<u64> {
     let mut sys_vendor_buf = [0u8; FIELD_LIMIT];
@@ -204,42 +234,72 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
     let mut bios_version_buf = [0u8; FIELD_LIMIT];
     let mut board_vendor_buf = [0u8; FIELD_LIMIT];
 
-    let sys_vendor = read_field(
+    let mut saw_key_value = false;
+
+    let sys_vendor = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/sys_vendor\0"),
         &mut sys_vendor_buf,
-    );
-    let product_name = read_field(
+    ) {
+        FieldRead::Value(value) => {
+            saw_key_value = true;
+            value
+        }
+        FieldRead::Empty => &[],
+        FieldRead::Error => return None,
+    };
+    let product_name = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/product_name\0"),
         &mut product_name_buf,
-    );
-    let bios_vendor = read_field(
+    ) {
+        FieldRead::Value(value) => {
+            saw_key_value = true;
+            value
+        }
+        FieldRead::Empty => &[],
+        FieldRead::Error => return None,
+    };
+    let bios_vendor = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/bios_vendor\0"),
         &mut bios_vendor_buf,
-    );
-    let bios_version = read_field(
+    ) {
+        FieldRead::Value(value) => {
+            saw_key_value = true;
+            value
+        }
+        FieldRead::Empty => &[],
+        FieldRead::Error => return None,
+    };
+    let bios_version = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/bios_version\0"),
         &mut bios_version_buf,
-    );
-    let board_vendor = read_field(
+    ) {
+        FieldRead::Value(value) => {
+            saw_key_value = true;
+            value
+        }
+        FieldRead::Empty => &[],
+        FieldRead::Error => return None,
+    };
+    // `board_vendor` 为辅助字段：读取失败时忽略并按空值处理，不单独决定结论。
+    let board_vendor = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/board_vendor\0"),
         &mut board_vendor_buf,
-    );
+    ) {
+        FieldRead::Value(value) => value,
+        FieldRead::Empty | FieldRead::Error => &[],
+    };
 
     // 关键字段全部不可读/为空时无法判定；仅读到非关键字段也不足以下结论。
-    if sys_vendor.is_none()
-        && product_name.is_none()
-        && bios_vendor.is_none()
-        && bios_version.is_none()
-    {
+    if !saw_key_value {
         return None;
     }
 
     let fields = DmiFields {
-        sys_vendor: sys_vendor.unwrap_or(&[]),
-        product_name: product_name.unwrap_or(&[]),
-        bios_vendor: bios_vendor.unwrap_or(&[]),
-        bios_version: bios_version.unwrap_or(&[]),
-        board_vendor: board_vendor.unwrap_or(&[]),
+        sys_vendor,
+        product_name,
+        bios_vendor,
+        bios_version,
+        board_vendor,
     };
 
     Some(crate::step_token(!classify(&fields)))
@@ -417,6 +477,118 @@ mod tests {
             b"1.0\n",
             b""
         ));
+    }
+
+    /// 临时文件/目录辅助，析构时清理。
+    struct TempEntry {
+        path: std::path::PathBuf,
+        is_dir: bool,
+    }
+
+    impl TempEntry {
+        fn file(tag: &str, contents: &[u8]) -> Self {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(std::format!(
+                "lib_unknown_dmi_{}_{}_{}",
+                tag,
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, contents).expect("write temp DMI file");
+            Self {
+                path,
+                is_dir: false,
+            }
+        }
+
+        fn dir(tag: &str) -> Self {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(std::format!(
+                "lib_unknown_dmi_dir_{}_{}_{}",
+                tag,
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("create temp DMI dir");
+            Self { path, is_dir: true }
+        }
+
+        fn nul_terminated(&self) -> std::vec::Vec<u8> {
+            let mut bytes = self.path.to_string_lossy().as_bytes().to_vec();
+            bytes.push(0);
+            bytes
+        }
+    }
+
+    impl Drop for TempEntry {
+        fn drop(&mut self) {
+            if self.is_dir {
+                let _ = std::fs::remove_dir_all(&self.path);
+            } else {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    #[test]
+    fn read_field_classifies_missing_and_empty_as_empty() {
+        let mut buf = [0u8; FIELD_LIMIT];
+        assert_eq!(
+            read_field(b"/nonexistent/lib-unknown-dmi-field\0", &mut buf),
+            FieldRead::Empty
+        );
+
+        let empty = TempEntry::file("empty", b"");
+        assert_eq!(
+            read_field(&empty.nul_terminated(), &mut buf),
+            FieldRead::Empty
+        );
+
+        let blank = TempEntry::file("blank", b" \t\r\n\0\0");
+        assert_eq!(
+            read_field(&blank.nul_terminated(), &mut buf),
+            FieldRead::Empty
+        );
+    }
+
+    #[test]
+    fn read_field_trims_value_and_rejects_truncation_and_errors() {
+        let mut buf = [0u8; FIELD_LIMIT];
+        let normal = TempEntry::file("normal", b"LENOVO\n\0");
+        assert_eq!(
+            read_field(&normal.nul_terminated(), &mut buf),
+            FieldRead::Value(&b"LENOVO"[..])
+        );
+
+        let near_limit = TempEntry::file("near_limit", &[b'A'; FIELD_LIMIT - 1]);
+        assert_eq!(
+            read_field(&near_limit.nul_terminated(), &mut buf),
+            FieldRead::Value(&[b'A'; FIELD_LIMIT - 1][..])
+        );
+
+        let full = TempEntry::file("full", &[b'A'; FIELD_LIMIT]);
+        assert_eq!(
+            read_field(&full.nul_terminated(), &mut buf),
+            FieldRead::Error
+        );
+
+        let dir = TempEntry::dir("read_error");
+        assert_eq!(
+            read_field(&dir.nul_terminated(), &mut buf),
+            FieldRead::Error
+        );
+
+        // 路径缺少结尾 NUL 或含内部 NUL 均按错误处理。
+        assert_eq!(
+            read_field(b"/sys/class/dmi/id/sys_vendor", &mut buf),
+            FieldRead::Error
+        );
+        assert_eq!(
+            read_field(b"/sys/class/dmi/id/\0sys_vendor\0", &mut buf),
+            FieldRead::Error
+        );
     }
 
     #[test]

@@ -87,7 +87,7 @@ fn parse_hex_u16(bytes: &[u8]) -> Option<u16> {
 
 /// 从指定 sysfs 属性文件读取并解析十六进制 `u16` 标识。
 ///
-/// 文件不可读、内容超长或格式非法时返回 `None`。
+/// 文件不可读、内容超长（填满缓冲）或格式非法时返回 `None`。
 #[poly]
 fn read_u16_hex(path: &fs::Path) -> Option<u16> {
     let mut buffer = [0u8; ID_BUFFER_LEN];
@@ -98,16 +98,16 @@ fn read_u16_hex(path: &fs::Path) -> Option<u16> {
     parse_hex_u16(&buffer[..read])
 }
 
-/// 枚举 sysfs PCI 设备并匹配精确虚拟设备 ID。
+/// 从指定 sysfs 根目录枚举 PCI 设备并匹配精确虚拟设备 ID。
 ///
-/// 返回 `Some(token)` 时，令牌校验为 `true` 表示未发现已知虚拟设备，
-/// `false` 表示命中；目录不可读或没有任何设备成功解析出 `vendor` 与
-/// `device` 时返回 `None`。
+/// 目录不可读、目录项读取错误、任一设备目录的 `vendor` / `device` 缺失、
+/// 读取失败或格式非法时返回 `None`（无法判定，避免把不完整枚举当作通过）；
+/// 没有解析出任何设备时同样返回 `None`。命中已知虚拟设备立即返回风险令牌
+/// （校验为 `false`）；所有设备均成功解析且未命中时返回通过令牌（校验为
+/// `true`）。
 #[poly]
-pub(super) fn pci_virtual_device() -> Option<u64> {
-    let devices_bytes = hide_bytes!(b"/sys/bus/pci/devices\0");
-    let devices_path = CStr::from_bytes_with_nul(&devices_bytes).ok()?;
-    let mut entries = fs::read_dir(devices_path).ok()?;
+fn pci_virtual_device_in(root: &CStr) -> Option<u64> {
+    let mut entries = fs::read_dir(root).ok()?;
 
     let vendor_bytes = hide_bytes!(b"vendor\0");
     let vendor_name = CStr::from_bytes_with_nul(&vendor_bytes).ok()?;
@@ -117,7 +117,7 @@ pub(super) fn pci_virtual_device() -> Option<u64> {
     let mut saw_any_device = false;
     while let Some(entry) = entries.next() {
         let Ok(entry) = entry else {
-            continue;
+            return None;
         };
         let name = entry.file_name().to_bytes();
         if name.is_empty() || name == &b"."[..] || name == &b".."[..] {
@@ -126,13 +126,9 @@ pub(super) fn pci_virtual_device() -> Option<u64> {
 
         let dir = entry.path();
         let vendor_path = dir.join(vendor_name);
-        let Some(vendor) = read_u16_hex(vendor_path.as_path()) else {
-            continue;
-        };
+        let vendor = read_u16_hex(vendor_path.as_path())?;
         let device_path = dir.join(device_name);
-        let Some(device) = read_u16_hex(device_path.as_path()) else {
-            continue;
-        };
+        let device = read_u16_hex(device_path.as_path())?;
 
         saw_any_device = true;
         if is_virtual_pci_device(vendor, device) {
@@ -147,10 +143,70 @@ pub(super) fn pci_virtual_device() -> Option<u64> {
     }
 }
 
+/// 枚举 sysfs PCI 设备并匹配精确虚拟设备 ID。
+///
+/// 返回 `Some(token)` 时，令牌校验为 `true` 表示未发现已知虚拟设备，
+/// `false` 表示命中；目录不可读、任一设备属性读取/解析失败或没有任何设备
+/// 成功解析出 `vendor` 与 `device` 时返回 `None`。
+#[poly]
+pub(super) fn pci_virtual_device() -> Option<u64> {
+    let devices_bytes = hide_bytes!(b"/sys/bus/pci/devices\0");
+    let root = CStr::from_bytes_with_nul(&devices_bytes).ok()?;
+    pci_virtual_device_in(root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use lib_unknown_opaque::verify;
+    use std::ffi::CString;
+    use std::path::{Path, PathBuf};
+
+    fn path_to_cstring(path: &Path) -> CString {
+        CString::new(path.to_string_lossy().as_bytes()).expect("temp path contains no NUL")
+    }
+
+    /// 进程内唯一的临时 sysfs 根目录，析构时递归删除。
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(std::format!(
+                "lib_unknown_pci_{}_{}_{}",
+                tag,
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("create temp PCI root");
+            Self { path }
+        }
+
+        fn c_root(&self) -> CString {
+            path_to_cstring(&self.path)
+        }
+
+        fn add_device(&self, name: &str, vendor: Option<&[u8]>, device: Option<&[u8]>) -> PathBuf {
+            let dir = self.path.join(name);
+            std::fs::create_dir_all(&dir).expect("create PCI device dir");
+            if let Some(contents) = vendor {
+                std::fs::write(dir.join("vendor"), contents).expect("write vendor file");
+            }
+            if let Some(contents) = device {
+                std::fs::write(dir.join("device"), contents).expect("write device file");
+            }
+            dir
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
 
     /// 各虚拟化专属 vendor 及 QEMU/Bochs 精确设备对均命中。
     #[test]
@@ -210,16 +266,76 @@ mod tests {
             None
         );
 
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(std::format!(
-            "lib_unknown_pci_vendor_{}.tmp",
-            std::process::id()
+            "lib_unknown_pci_vendor_{}_{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::write(&path, b"0x15ad\n").expect("write temporary PCI id file");
-        let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes())
-            .expect("temporary path contains no NUL");
+        let c_path = path_to_cstring(&path);
         let parsed = read_u16_hex(c_path.as_c_str());
         let _ = std::fs::remove_file(&path);
         assert_eq!(parsed, Some(0x15ad));
+    }
+
+    /// 命中虚拟设备返回可校验的风险令牌（校验为 `false`）。
+    #[test]
+    fn pci_probe_reports_risk_for_virtual_device() {
+        let root = TempRoot::new("hit");
+        root.add_device("0000:00:01.0", Some(b"0x15ad\n"), Some(b"0x0740\n"));
+        let token =
+            pci_virtual_device_in(&root.c_root()).expect("virtual device should be decided");
+        assert!(!verify(token).expect("token verifies").0);
+    }
+
+    /// 普通设备均解析成功且未命中时返回通过令牌（校验为 `true`）。
+    #[test]
+    fn pci_probe_passes_for_physical_devices() {
+        let root = TempRoot::new("pass");
+        root.add_device("0000:00:00.0", Some(b"0x8086\n"), Some(b"0x1234\n"));
+        root.add_device("0000:00:02.0", Some(b"0x8086\n"), Some(b"0x9999\n"));
+        let token = pci_virtual_device_in(&root.c_root()).expect("devices should be decided");
+        assert!(verify(token).expect("token verifies").0);
+    }
+
+    /// 空目录、缺失属性、畸形内容与读取错误均返回 `None`。
+    #[test]
+    fn pci_probe_returns_none_when_undecidable() {
+        let empty = TempRoot::new("empty");
+        assert!(pci_virtual_device_in(&empty.c_root()).is_none());
+
+        let missing = TempRoot::new("missing");
+        missing.add_device("0000:00:00.0", None, Some(b"0x1234\n"));
+        assert!(pci_virtual_device_in(&missing.c_root()).is_none());
+
+        let missing_device = TempRoot::new("missing_device");
+        missing_device.add_device("0000:00:00.0", Some(b"0x8086\n"), None);
+        assert!(pci_virtual_device_in(&missing_device.c_root()).is_none());
+
+        let malformed = TempRoot::new("malformed");
+        malformed.add_device("0000:00:00.0", Some(b"0xzzzz\n"), Some(b"0x1234\n"));
+        assert!(pci_virtual_device_in(&malformed.c_root()).is_none());
+
+        let oversized = TempRoot::new("oversized");
+        oversized.add_device(
+            "0000:00:00.0",
+            Some(&[b'0'; ID_BUFFER_LEN]),
+            Some(b"0x1234\n"),
+        );
+        assert!(pci_virtual_device_in(&oversized.c_root()).is_none());
+
+        let mixed = TempRoot::new("mixed");
+        mixed.add_device("0000:00:00.0", Some(b"0x8086\n"), Some(b"0x1234\n"));
+        mixed.add_device("0000:00:01.0", None, Some(b"0x1234\n"));
+        assert!(pci_virtual_device_in(&mixed.c_root()).is_none());
+
+        let read_error = TempRoot::new("read_error");
+        let dir = read_error.add_device("0000:00:00.0", None, Some(b"0x1234\n"));
+        std::fs::create_dir(dir.join("vendor")).expect("create vendor directory");
+        assert!(pci_virtual_device_in(&read_error.c_root()).is_none());
+
+        assert!(pci_virtual_device_in(c"/nonexistent/lib-unknown-pci-root").is_none());
     }
 
     /// 当前环境可判定时，返回的令牌必须能通过校验。
