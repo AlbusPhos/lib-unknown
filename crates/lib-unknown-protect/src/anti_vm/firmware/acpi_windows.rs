@@ -2,8 +2,8 @@
 //!
 //! 以只读、低权限方式调用 `kernel32` 的 `GetSystemFirmwareTable('ACPI', 'FACP', ...)`
 //! 读取原始 ACPI FADT 表，检查 ACPI 6.0+ 定义的 8 字节 Hypervisor Vendor Identity
-//! （表内偏移 268）是否填写了非零内容。API 不可用、表头/长度损坏或表长度不足以
-//! 包含该字段时返回 `None`。
+//! （表内偏移 268）是否包含任何非零字节（全 NUL 视为未填写）。API 不可用、表头/
+//! 长度损坏、表大小超限或表长度不足以包含该字段时返回 `None`。
 
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_void};
@@ -19,8 +19,13 @@ type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void,
 /// `FirmwareTableProviderSignature`：`'ACPI'`。
 const PROVIDER_ACPI: u32 = u32::from_be_bytes(*b"ACPI");
 
-/// ACPI 表标识：FADT 的 `'FACP'` 签名。
-const TABLE_FACP: u32 = u32::from_be_bytes(*b"FACP");
+/// ACPI 表标识：FADT 的 `'FACP'` 签名（小端字节 `b"FACP"`，数值 `0x5043_4146`）。
+const TABLE_FACP: u32 = u32::from_le_bytes(*b"FACP");
+
+/// 单个 ACPI 固件表的保守长度上限（64 KiB）。
+///
+/// FADT 等单表远小于该值；超限视为异常返回值，不进行分配。
+const MAX_ACPI_TABLE_LEN: usize = 64 * 1024;
 
 /// 读取表签名与表长度所需的最小 ACPI 表头长度。
 const ACPI_HEADER_LEN: usize = 8;
@@ -37,21 +42,19 @@ const FADT_MIN_LEN: usize = FADT_HYPERVISOR_VENDOR_OFFSET + FADT_HYPERVISOR_VEND
 /// FADT 的 ACPI 表签名。
 const FADT_SIGNATURE: &[u8; 4] = b"FACP";
 
-/// 判断 8 字节 Hypervisor Vendor Identity 是否包含非零、非空白的有效内容。
+/// 判断 8 字节 Hypervisor Vendor Identity 是否包含任何非零字节。
 ///
-/// 全 NUL 或仅 ASCII 空白的字段视为未填写。
+/// 全 NUL 视为未填写；全 ASCII 空白但非零同样视为字段已填写（风险）。
 #[poly]
 fn has_hypervisor_vendor_identity(field: &[u8]) -> bool {
-    field
-        .iter()
-        .any(|&byte| byte != 0 && !byte.is_ascii_whitespace())
+    field.iter().any(|&byte| byte != 0)
 }
 
 /// 解析 ACPI FADT（`FACP`）缓冲区并判定是否填写了 Hypervisor Vendor Identity。
 ///
-/// 返回 `Some(true)` 表示字段全零或空白（通过），`Some(false)` 表示存在非零、
-/// 非空白内容（风险）；缓冲区不足 8 字节、签名不是 `FACP`、表长度小于 276 或
-/// 超过缓冲区实际长度时返回 `None`。
+/// 返回 `Some(true)` 表示字段全 NUL（通过），`Some(false)` 表示存在非零字节
+/// （风险，包括仅含 ASCII 空白的非零字段）；缓冲区不足 8 字节、签名不是
+/// `FACP`、表长度小于 276 或超过缓冲区实际长度时返回 `None`。
 #[poly]
 fn evaluate_acpi_fadt_table(buffer: &[u8]) -> Option<bool> {
     if buffer.len() < ACPI_HEADER_LEN {
@@ -71,10 +74,17 @@ fn evaluate_acpi_fadt_table(buffer: &[u8]) -> Option<bool> {
     Some(!has_hypervisor_vendor_identity(field))
 }
 
+/// 判断 `GetSystemFirmwareTable` 返回的表长度是否在保守上限内。
+#[poly]
+fn acpi_table_len_within_limit(len: usize) -> bool {
+    len > 0 && len <= MAX_ACPI_TABLE_LEN
+}
+
 /// 通过 `kernel32!GetSystemFirmwareTable` 读取一次原始 ACPI FADT（`'FACP'`）表。
 ///
-/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、分配失败或第二次
-/// 调用返回 0 / 超出缓冲长度时返回 `None`。
+/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、超过
+/// [`MAX_ACPI_TABLE_LEN`]、分配失败或第二次调用返回 0 / 超出缓冲长度时返回
+/// `None`。
 #[poly]
 fn read_acpi_fadt_table() -> Option<Vec<u8>> {
     let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
@@ -85,10 +95,10 @@ fn read_acpi_fadt_table() -> Option<Vec<u8>> {
 
     // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法，不写入内存。
     let required = unsafe { get_table(PROVIDER_ACPI, TABLE_FACP, ptr::null_mut(), 0) };
-    if required == 0 {
+    let required_len = usize::try_from(required).ok()?;
+    if !acpi_table_len_within_limit(required_len) {
         return None;
     }
-    let required_len = usize::try_from(required).ok()?;
     let mut buffer: Vec<u8> = Vec::new();
     buffer.try_reserve_exact(required_len).ok()?;
     buffer.resize(required_len, 0);
@@ -113,9 +123,9 @@ fn read_acpi_fadt_table() -> Option<Vec<u8>> {
 
 /// 读取 Windows ACPI FADT 并检查 Hypervisor Vendor Identity 是否非零。
 ///
-/// 返回 `Some(token)`：校验为 `true` 表示字段为空（通过），`false` 表示字段
-/// 填有非零内容（命中风险）。API 解析失败、表数据损坏或 FADT 不包含该字段时
-/// 返回 `None`。
+/// 返回 `Some(token)`：校验为 `true` 表示字段全 NUL（通过），`false` 表示字段
+/// 含非零字节（命中风险）。API 解析失败、表数据损坏、超限或 FADT 不包含该字段
+/// 时返回 `None`。
 #[poly]
 pub(super) fn windows_acpi_hypervisor_vendor() -> Option<u64> {
     let buffer = read_acpi_fadt_table()?;
@@ -146,9 +156,11 @@ mod tests {
     #[test]
     fn constants_match_acpi_layout() {
         assert_eq!(PROVIDER_ACPI, 0x4143_5049);
-        assert_eq!(TABLE_FACP, 0x4641_4350);
+        assert_eq!(TABLE_FACP.to_le_bytes(), *b"FACP");
+        assert_eq!(TABLE_FACP, 0x5043_4146);
         assert_eq!(FADT_HYPERVISOR_VENDOR_OFFSET, 268);
         assert_eq!(FADT_MIN_LEN, 276);
+        assert_eq!(MAX_ACPI_TABLE_LEN, 64 * 1024);
     }
 
     /// 合法的全零 FADT 判定为通过。
@@ -177,17 +189,32 @@ mod tests {
         );
     }
 
-    /// 仅 ASCII 空白与 NUL 的字段视为未填写，判定为通过。
+    /// 仅全 NUL 字段视为未填写；全 ASCII 空白但非零仍属于已填写（风险）。
     #[test]
-    fn blank_vendor_identity_passes() {
+    fn blank_non_zero_vendor_identity_is_risk() {
+        assert_eq!(
+            evaluate_acpi_fadt_table(&facp_fixture(276, b"\0\0\0\0\0\0\0\0")),
+            Some(true)
+        );
         assert_eq!(
             evaluate_acpi_fadt_table(&facp_fixture(276, b"   \t\n\0\0")),
-            Some(true)
+            Some(false)
         );
         assert_eq!(
             evaluate_acpi_fadt_table(&facp_fixture(276, b"        ")),
-            Some(true)
+            Some(false)
         );
+    }
+
+    /// 表长度上限检查：0 与超过 64 KiB 的值被拒绝。
+    #[test]
+    fn table_len_limit_rejects_zero_and_oversized() {
+        assert!(!acpi_table_len_within_limit(0));
+        assert!(acpi_table_len_within_limit(1));
+        assert!(acpi_table_len_within_limit(FADT_MIN_LEN));
+        assert!(acpi_table_len_within_limit(MAX_ACPI_TABLE_LEN));
+        assert!(!acpi_table_len_within_limit(MAX_ACPI_TABLE_LEN + 1));
+        assert!(!acpi_table_len_within_limit(usize::MAX));
     }
 
     /// 声明长度小于 276 时无法判定，返回 `None`。

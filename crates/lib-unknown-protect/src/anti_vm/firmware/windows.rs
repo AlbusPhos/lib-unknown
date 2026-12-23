@@ -18,6 +18,11 @@ type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void,
 /// `FirmwareTableProviderSignature`：`'RSMB'`（原始 SMBIOS）。
 const PROVIDER_RSMB: u32 = 0x5253_4D42;
 
+/// 单个原始 SMBIOS 表的保守长度上限（16 MiB）。
+///
+/// 真实 SMBIOS 表通常仅数十 KiB；超限视为异常返回值，不进行分配。
+const MAX_SMBIOS_TABLE_LEN: usize = 16 * 1024 * 1024;
+
 /// 解析后的 SMBIOS 关键字段；空切片表示缺失或空字符串。
 struct DmiFields<'a> {
     /// Type 0：BIOS vendor 字符串。
@@ -127,7 +132,7 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let xen_vendor = equals(sys_manufacturer, &hide_bytes!(b"Xen"));
     let xen_bios = equals(bios_vendor, &hide_bytes!(b"Xen"));
     let xen_product = equals(sys_product, &hide_bytes!(b"HVM domU"));
-    let xen = (xen_vendor && xen_product) || (xen_bios && xen_product) || (xen_vendor && xen_bios);
+    let xen = ((xen_bios || xen_vendor) && xen_product) || (xen_vendor && xen_bios);
 
     let parallels_sys = contains(sys_manufacturer, &hide_bytes!(b"Parallels"));
     let parallels_product = contains(sys_product, &hide_bytes!(b"Parallels"));
@@ -351,10 +356,17 @@ fn evaluate_table(data: &[u8]) -> Option<bool> {
     Some(!classify(&fields))
 }
 
+/// 判断 `GetSystemFirmwareTable` 返回的表长度是否在保守上限内。
+#[poly]
+fn smbios_table_len_within_limit(len: usize) -> bool {
+    len > 0 && len <= MAX_SMBIOS_TABLE_LEN
+}
+
 /// 通过 `kernel32!GetSystemFirmwareTable` 读取一次原始 SMBIOS 表。
 ///
-/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、分配失败或第二次
-/// 调用返回 0 / 超出缓冲长度时返回 `None`。
+/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、超过
+/// [`MAX_SMBIOS_TABLE_LEN`]、分配失败或第二次调用返回 0 / 超出缓冲长度时返回
+/// `None`。
 #[poly]
 fn read_smbios_table() -> Option<Vec<u8>> {
     let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
@@ -365,10 +377,10 @@ fn read_smbios_table() -> Option<Vec<u8>> {
 
     // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法，不写入内存。
     let required = unsafe { get_table(PROVIDER_RSMB, 0, ptr::null_mut(), 0) };
-    if required == 0 {
+    let required_len = usize::try_from(required).ok()?;
+    if !smbios_table_len_within_limit(required_len) {
         return None;
     }
-    let required_len = usize::try_from(required).ok()?;
     let mut buffer: Vec<u8> = Vec::new();
     buffer.try_reserve_exact(required_len).ok()?;
     buffer.resize(required_len, 0);
@@ -416,6 +428,7 @@ mod tests {
         bios_vendor: &[u8],
         bios_version: &[u8],
         board_manufacturer: &[u8],
+        board_product: &[u8],
     ) -> bool {
         let fields = DmiFields {
             bios_vendor: trim_trailing(bios_vendor),
@@ -423,7 +436,7 @@ mod tests {
             system_manufacturer: trim_trailing(system_manufacturer),
             system_product: trim_trailing(system_product),
             board_manufacturer: trim_trailing(board_manufacturer),
-            board_product: &[],
+            board_product: trim_trailing(board_product),
         };
         classify(&fields)
     }
@@ -472,19 +485,20 @@ mod tests {
     /// VirtualBox、QEMU 与 VMware 标识精确匹配。
     #[test]
     fn classify_virtualbox_qemu_vmware() {
-        assert!(matches(b"innotek GmbH", b"VirtualBox", b"", b"", b""));
-        assert!(matches(b"", b"", b"innotek GmbH", b"VirtualBox", b""));
+        assert!(matches(b"innotek GmbH", b"VirtualBox", b"", b"", b"", b""));
+        assert!(matches(b"", b"", b"innotek GmbH", b"VirtualBox", b"", b""));
         assert!(matches(
             b"QEMU",
             b"Standard PC (i440FX + PIIX, 1996)",
             b"SeaBIOS",
             b"",
+            b"",
             b""
         ));
-        assert!(matches(b"", b"", b"QEMU", b"", b""));
-        assert!(matches(b"VMware, Inc.", b"", b"", b"", b""));
-        assert!(matches(b"", b"VMware Virtual Platform", b"", b"", b""));
-        assert!(matches(b"", b"", b"", b"", b"VMware, Inc."));
+        assert!(matches(b"", b"", b"QEMU", b"", b"", b""));
+        assert!(matches(b"VMware, Inc.", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"VMware Virtual Platform", b"", b"", b"", b""));
+        assert!(matches(b"", b"", b"", b"", b"VMware, Inc.", b""));
     }
 
     /// Hyper-V、Xen、Parallels 与 Bochs 组合规则命中。
@@ -495,19 +509,30 @@ mod tests {
             b"Virtual Machine",
             b"",
             b"",
+            b"",
             b""
         ));
-        assert!(matches(b"Xen", b"HVM domU", b"", b"", b""));
-        assert!(matches(b"", b"HVM domU", b"Xen", b"", b""));
-        assert!(matches(b"Xen", b"", b"Xen", b"", b""));
+        assert!(matches(b"Xen", b"HVM domU", b"", b"", b"", b""));
+        assert!(matches(b"", b"HVM domU", b"Xen", b"", b"", b""));
+        assert!(matches(b"Xen", b"", b"Xen", b"", b"", b""));
         assert!(matches(
             b"Parallels Software International Inc.",
             b"Parallels Virtual Platform",
             b"",
             b"",
+            b"",
             b""
         ));
-        assert!(matches(b"Bochs", b"", b"", b"", b""));
+        assert!(matches(
+            b"Parallels Software International Inc.",
+            b"",
+            b"",
+            b"",
+            b"",
+            b"Parallels Virtual Machine"
+        ));
+        assert!(!matches(b"", b"", b"", b"", b"", b"Parallels"));
+        assert!(matches(b"Bochs", b"", b"", b"", b"", b""));
     }
 
     /// 真机、空字段与不完整组合不应误判。
@@ -518,16 +543,24 @@ mod tests {
             b"ThinkPad X1 Carbon",
             b"LENOVO",
             b"N3HET00W",
-            b"LENOVO"
+            b"LENOVO",
+            b""
         ));
-        assert!(!matches(b"", b"", b"SeaBIOS", b"", b""));
-        assert!(!matches(b"QEMU", b"Other Product", b"", b"", b""));
-        assert!(!matches(b"Microsoft Corporation", b"", b"", b"", b""));
-        assert!(!matches(b"", b"Virtual Machine", b"", b"", b""));
-        assert!(!matches(b"Xen", b"other", b"", b"", b""));
-        assert!(!matches(b"Xen", b"", b"", b"", b"Xen"));
-        assert!(!matches(b"Parallels", b"Physical Machine", b"", b"", b""));
-        assert!(!matches(b"innotek", b"VirtualBox", b"", b"", b""));
+        assert!(!matches(b"", b"", b"SeaBIOS", b"", b"", b""));
+        assert!(!matches(b"QEMU", b"Other Product", b"", b"", b"", b""));
+        assert!(!matches(b"Microsoft Corporation", b"", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Virtual Machine", b"", b"", b"", b""));
+        assert!(!matches(b"Xen", b"other", b"", b"", b"", b""));
+        assert!(!matches(b"Xen", b"", b"", b"", b"Xen", b""));
+        assert!(!matches(
+            b"Parallels",
+            b"Physical Machine",
+            b"",
+            b"",
+            b"",
+            b""
+        ));
+        assert!(!matches(b"innotek", b"VirtualBox", b"", b"", b"", b""));
     }
 
     /// 合法 VirtualBox System 表解析字段并命中。
@@ -657,62 +690,88 @@ mod tests {
     /// 云平台高置信 DMI 标识命中。
     #[test]
     fn classify_cloud_platform_fixtures() {
-        assert!(matches(b"KVM", b"", b"", b"", b""));
-        assert!(matches(b"", b"KVM", b"", b"", b""));
-        assert!(matches(b"OpenStack", b"", b"", b"", b""));
-        assert!(matches(b"", b"OpenStack Nova", b"", b"", b""));
-        assert!(matches(b"oVirt", b"", b"", b"", b""));
-        assert!(matches(b"", b"oVirt Engine", b"", b"", b""));
-        assert!(matches(b"Alibaba Cloud", b"", b"", b"", b""));
-        assert!(matches(b"", b"Alibaba Cloud ECS", b"", b"", b""));
-        assert!(matches(b"DigitalOcean", b"", b"", b"", b""));
-        assert!(matches(b"", b"DigitalOcean Droplet", b"", b"", b""));
-        assert!(matches(b"Google", b"Compute Engine", b"", b"", b""));
-        assert!(matches(b"", b"Google Compute Engine", b"", b"", b""));
-        assert!(matches(b"Amazon EC2", b"c5.large", b"", b"", b""));
+        assert!(matches(b"KVM", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"KVM", b"", b"", b"", b""));
+        assert!(matches(b"OpenStack", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"OpenStack Nova", b"", b"", b"", b""));
+        assert!(matches(b"oVirt", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"oVirt Engine", b"", b"", b"", b""));
+        assert!(matches(b"Alibaba Cloud", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"Alibaba Cloud ECS", b"", b"", b"", b""));
+        assert!(matches(b"DigitalOcean", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"DigitalOcean Droplet", b"", b"", b"", b""));
+        assert!(matches(b"Google", b"Compute Engine", b"", b"", b"", b""));
+        assert!(matches(b"", b"Google Compute Engine", b"", b"", b"", b""));
+        assert!(matches(b"Amazon EC2", b"c5.large", b"", b"", b"", b""));
     }
 
     /// 云平台前缀忽略 ASCII 大小写但必须锚定字段开头。
     #[test]
     fn classify_cloud_prefixes_require_anchored_values() {
-        assert!(matches(b"openstack", b"", b"", b"", b""));
-        assert!(matches(b"", b"OVIRT Engine", b"", b"", b""));
-        assert!(matches(b"alibaba cloud", b"", b"", b"", b""));
-        assert!(matches(b"", b"DIGITALOCEAN Droplet", b"", b"", b""));
-        assert!(!matches(b"kvm", b"", b"", b"", b""));
+        assert!(matches(b"openstack", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"OVIRT Engine", b"", b"", b"", b""));
+        assert!(matches(b"alibaba cloud", b"", b"", b"", b"", b""));
+        assert!(matches(b"", b"DIGITALOCEAN Droplet", b"", b"", b"", b""));
+        assert!(!matches(b"kvm", b"", b"", b"", b"", b""));
         assert!(!matches(
             b"LENOVO",
             b"KVM Laptop",
             b"LENOVO",
             b"N3HET00W",
-            b"LENOVO"
+            b"LENOVO",
+            b""
         ));
-        assert!(!matches(b"KVM Technologies", b"Desktop", b"", b"", b""));
-        assert!(!matches(b"", b"Pro OpenStack", b"", b"", b""));
-        assert!(!matches(b"", b"Not oVirt", b"", b"", b""));
-        assert!(!matches(b"", b"Pro Alibaba Cloud", b"", b"", b""));
-        assert!(!matches(b"", b"Pro DigitalOcean", b"", b"", b""));
-        assert!(!matches(b"", b"Pro Google Compute Engine", b"", b"", b""));
+        assert!(!matches(
+            b"KVM Technologies",
+            b"Desktop",
+            b"",
+            b"",
+            b"",
+            b""
+        ));
+        assert!(!matches(b"", b"Pro OpenStack", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Not oVirt", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Pro Alibaba Cloud", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Pro DigitalOcean", b"", b"", b"", b""));
+        assert!(!matches(
+            b"",
+            b"Pro Google Compute Engine",
+            b"",
+            b"",
+            b"",
+            b""
+        ));
     }
 
     /// Google Chromebook/Pixel 与 EC2 .metal/空产品名不应误判。
     #[test]
     fn classify_google_chromebook_and_ec2_rules() {
-        assert!(!matches(b"Google", b"Chromebook", b"", b"", b""));
-        assert!(!matches(b"Google", b"Pixel", b"", b"", b""));
-        assert!(!matches(b"Google", b"", b"", b"", b""));
-        assert!(!matches(b"", b"Compute Engine", b"", b"", b""));
-        assert!(!matches(b"Amazon EC2", b"i3.metal", b"", b"", b""));
-        assert!(!matches(b"Amazon EC2", b"i3.METAL", b"", b"", b""));
-        assert!(!matches(b"Amazon EC2", b"", b"", b"", b""));
-        assert!(!matches(b"", b"Amazon EC2", b"", b"", b""));
+        assert!(!matches(b"Google", b"Chromebook", b"", b"", b"", b""));
+        assert!(!matches(b"Google", b"Pixel", b"", b"", b"", b""));
+        assert!(!matches(b"Google", b"", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Compute Engine", b"", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"i3.metal", b"", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"i3.METAL", b"", b"", b"", b""));
+        assert!(!matches(b"Amazon EC2", b"", b"", b"", b"", b""));
+        assert!(!matches(b"", b"Amazon EC2", b"", b"", b"", b""));
         assert!(matches(
             b"Amazon EC2",
             b"Other Vendor",
             b"Chipset Vendor",
             b"1.0",
+            b"",
             b""
         ));
+    }
+
+    /// 表长度上限检查：0 与超过 16 MiB 的值被拒绝。
+    #[test]
+    fn table_len_limit_rejects_zero_and_oversized() {
+        assert!(!smbios_table_len_within_limit(0));
+        assert!(smbios_table_len_within_limit(1));
+        assert!(smbios_table_len_within_limit(MAX_SMBIOS_TABLE_LEN));
+        assert!(!smbios_table_len_within_limit(MAX_SMBIOS_TABLE_LEN + 1));
+        assert!(!smbios_table_len_within_limit(usize::MAX));
     }
 
     /// 探针返回的令牌可被统一校验。
