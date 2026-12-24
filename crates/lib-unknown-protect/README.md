@@ -105,7 +105,7 @@ cargo run -p lib-unknown-protect --example report --all-features
 cargo run -p lib-unknown-protect --example report --features protect-anti-vm
 ```
 
-输出按 `== anti_dbg ==` / `== anti_sandbox ==` / `== anti_vm ==` 分批，每行 `<探针名>=<状态>`：`pass`（检查通过、无风险）、`risk`（命中风险）、`none`（无法判定，不得当作通过）、`error`（令牌校验失败）。部分探针依赖运行环境与平台（详见下方接口表与平台支持说明）；Linux/Android 上 `ptrace_traceme` 应在单线程启动阶段调用，本示例为单线程顺序执行。
+输出按 `== anti_dbg ==` / `== anti_sandbox ==` / `== anti_vm ==` 分批，每批以对齐表格打印 `probe` 与 `status` 两列：`pass`（检查通过、无风险）、`risk`（命中风险）、`none`（无法判定，不得当作通过）、`error`（令牌校验失败）。部分探针依赖运行环境与平台（详见下方接口表与平台支持说明）；Linux/Android 上 `ptrace_traceme` 应在单线程启动阶段调用，本示例为单线程顺序执行。
 
 ## 核心接口
 
