@@ -13,7 +13,7 @@ extern crate std;
 
 lib_unknown_polymorphism::poly_track_env!();
 
-#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
+#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-vm")))]
 use lib_unknown_opaque::token_and;
 #[cfg(any(
     feature = "protect-dbg",
@@ -47,7 +47,7 @@ fn step_token(pass: bool) -> u64 {
 ///
 /// 任意一步为 `false`（发现风险）时合并结果保持 `false`；令牌校验失败
 /// （例如被篡改）时强制回退为 `false` 语义令牌（fail-closed）。
-#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
+#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-vm")))]
 #[poly]
 fn merge_token(ret: &mut u64, token: u64) {
     *ret = match token_and(&[*ret, token]) {
@@ -75,7 +75,7 @@ mod tests {
         assert!(!verify(step_token(false)).unwrap().0);
     }
 
-    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
+    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-vm")))]
     #[test]
     fn merge_token_accumulates_risk() {
         let mut ret = opaque_true!();
@@ -86,7 +86,7 @@ mod tests {
         assert!(!verify(ret).unwrap().0);
     }
 
-    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
+    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-vm")))]
     #[test]
     fn merge_token_fails_closed_on_tamper() {
         let tampered = opaque_true!() ^ 1;

@@ -1,6 +1,7 @@
-//! 虚拟化与模拟执行纯探针。
+//! 虚拟化、模拟执行与 Windows 硬件编码器探针。
 //!
-//! 每个公开函数都是独立纯探针，统一返回 `Option<u64>`：`Some(token)` 经
+//! 除 Windows 独有的 `wmf::check`（会初始化 COM / Media Foundation 并在临时
+//! 目录创建临时文件）外，其余公开函数均为独立纯探针，统一返回 `Option<u64>`：`Some(token)` 经
 //! [`lib_unknown_opaque::verify`] 校验后，`true` 表示未发现目标特征，
 //! `false` 表示命中目标特征；`None` 表示平台不支持、CPU 特性不满足或
 //! 环境无法安全判定，调用方不得将 `None` 当作检查通过。
@@ -16,6 +17,8 @@ mod insn_bt;
 mod insn_simd;
 mod insn_x87;
 mod macos;
+#[cfg(windows)]
+pub mod wmf;
 
 pub use cpuid::{
     cpuid_identity_consistent, cpuid_virtual_brand, hypervisor_leaf_consistent,

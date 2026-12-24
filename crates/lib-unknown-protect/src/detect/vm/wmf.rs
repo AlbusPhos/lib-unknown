@@ -1,4 +1,4 @@
-//! Windows Media Foundation 硬件编码器真实性探针（沙箱信号）。
+//! Windows Media Foundation 硬件编码器真实性探针（虚拟化 / 沙箱信号）。
 //!
 //! 通过 COM 接口枚举系统是否存在可用的硬件 H.264 编码器（MFT），并通过
 //! `IMFSinkWriter` 配置输入媒体类型与开始写入，确认硬件编码管线可以建立。

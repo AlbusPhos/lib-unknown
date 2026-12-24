@@ -171,9 +171,6 @@ fn report_sandbox() {
         sandbox::clock_drift(),
     );
 
-    #[cfg(windows)]
-    report(&mut rows, "detect.sandbox.wmf.check", sandbox::wmf::check());
-
     print_table("detect::sandbox", &rows);
     flush_stdout();
 }
@@ -253,6 +250,9 @@ fn report_vm() {
         "detect.vm.hypervisor_present",
         vm::hypervisor_present(),
     );
+
+    #[cfg(windows)]
+    report(&mut rows, "detect.vm.wmf.check", vm::wmf::check());
 
     print_table("detect::vm", &rows);
     flush_stdout();

@@ -1,8 +1,6 @@
 //! 沙箱探针。
 //!
-//! - [`clock_drift()`](crate::detect::sandbox::clock_drift)：对单调时钟、墙钟与硬件计时器做交叉校验，识别被加速、
-//!   停滞或虚拟化的时间源；
-//! - `wmf`（仅 Windows）：通过 Windows Media Foundation 探测真实硬件编码器。
+//! 提供时钟漂移检测探针 [`clock_drift()`](crate::detect::sandbox::clock_drift)：对单调时钟、墙钟与硬件计时器做交叉校验，识别被加速、停滞或虚拟化的时间源。
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
@@ -15,9 +13,6 @@
 //! `lib-unknown-sys` 支持的 Linux / Android / macOS / Windows 目标上有真实实现；
 //! 其它目标（如 `wasm32-unknown-unknown`、`x86_64-unknown-none` 等裸机目标）
 //! 上 [`clock_drift()`](crate::detect::sandbox::clock_drift) 仍可正常编译，但返回 `None`（无法判定）。
-
-#[cfg(windows)]
-pub mod wmf;
 
 /// 时钟探针的真实实现。
 ///
