@@ -103,7 +103,7 @@ pub use lib_unknown_compiletest as compiletest;
 #[cfg(all(test, feature = "protect"))]
 mod tests {
     #[test]
-    fn protect_anti_dbg_check_is_callable() {
-        let _ = crate::protect::anti_dbg::check(0);
+    fn protect_detect_dbg_check_is_callable() {
+        let _ = crate::protect::detect::dbg::check(0);
     }
 }

@@ -33,10 +33,10 @@ alloc = [
 ]
 
 # 运行时保护聚合特性：仅包含默认启用的反调试探针；沙箱 / 虚拟化探针按需 opt-in。
-protect = ["protect-anti-dbg"]
+protect = ["protect-dbg"]
 
 # 反调试探针：Linux / macOS / Windows 实现按目标自动选择。
-protect-anti-dbg = [
+protect-dbg = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -52,7 +52,7 @@ protect-anti-dbg = [
 ]
 
 # 沙箱探针：时钟漂移（全平台）+ Windows Media Foundation（仅 Windows 编译）。
-protect-anti-sandbox = [
+protect-sandbox = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -68,7 +68,7 @@ protect-anti-sandbox = [
 ]
 
 # 虚拟化 / 模拟执行纯探针；默认关闭。
-protect-anti-vm = [
+protect-vm = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",

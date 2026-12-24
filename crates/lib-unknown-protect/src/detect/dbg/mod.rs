@@ -2,11 +2,11 @@
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为 `lib-unknown-opaque` 的不透明谓词令牌，
 //! 经校验后布尔值为 `true` 表示检查通过、无风险，`false` 表示命中风险；
-//! `None` 表示当前环境无法判定。聚合函数 [`check()`](crate::anti_dbg::check) 在没有任何探针可判定时
+//! `None` 表示当前环境无法判定。聚合函数 [`check()`](crate::detect::dbg::check) 在没有任何探针可判定时
 //! 同样返回 `None`，调用方不应把 `None` 当作「检查通过」。平台实现按目标自动选择：
 //!
 //! - Linux / Android：`TracerPid`、`wchan`、可疑映射库、注入环境变量；`ptrace`
-//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与 [`check()`](crate::anti_dbg::check) 聚合；
+//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与 [`check()`](crate::detect::dbg::check) 聚合；
 //! - Windows：`IsDebuggerPresent`、远程调试器、调试端口 / 对象 / 标志、
 //!   PEB `BeingDebugged` / `NtGlobalFlag`、硬件断点；
 //! - 其它 Unix：注入环境变量探针（macOS 额外检查 `DYLD_INSERT_LIBRARIES`）。

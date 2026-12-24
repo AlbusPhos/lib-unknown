@@ -213,7 +213,7 @@ jobs:
             cargo check -p lib-unknown --locked --target "$target" \
               --no-default-features --features alloc,rand,types,crypto,hash,lock,opaque,encoding
             cargo check -p lib-unknown-protect --locked --target "$target" \
-              --no-default-features --features protect-anti-vm
+              --no-default-features --features protect-vm
             echo "::endgroup::"
           done
       - name: Clippy platform-specific modules (Windows / macOS targets)

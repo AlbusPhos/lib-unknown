@@ -13,21 +13,18 @@ extern crate std;
 
 lib_unknown_polymorphism::poly_track_env!();
 
-#[cfg(any(
-    feature = "protect-anti-dbg",
-    all(windows, feature = "protect-anti-sandbox")
-))]
+#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
 use lib_unknown_opaque::token_and;
 #[cfg(any(
-    feature = "protect-anti-dbg",
-    feature = "protect-anti-sandbox",
-    feature = "protect-anti-vm"
+    feature = "protect-dbg",
+    feature = "protect-sandbox",
+    feature = "protect-vm"
 ))]
 use lib_unknown_opaque::{opaque_false, opaque_true};
 #[cfg(any(
-    feature = "protect-anti-dbg",
-    feature = "protect-anti-sandbox",
-    feature = "protect-anti-vm"
+    feature = "protect-dbg",
+    feature = "protect-sandbox",
+    feature = "protect-vm"
 ))]
 use lib_unknown_polymorphism::poly;
 
@@ -37,9 +34,9 @@ use lib_unknown_polymorphism::poly;
 /// [`verify`](lib_unknown_opaque::verify) 校验后布尔值为 `true`；
 /// `pass == false` 表示命中风险。
 #[cfg(any(
-    feature = "protect-anti-dbg",
-    feature = "protect-anti-sandbox",
-    feature = "protect-anti-vm"
+    feature = "protect-dbg",
+    feature = "protect-sandbox",
+    feature = "protect-vm"
 ))]
 #[poly]
 fn step_token(pass: bool) -> u64 {
@@ -50,10 +47,7 @@ fn step_token(pass: bool) -> u64 {
 ///
 /// 任意一步为 `false`（发现风险）时合并结果保持 `false`；令牌校验失败
 /// （例如被篡改）时强制回退为 `false` 语义令牌（fail-closed）。
-#[cfg(any(
-    feature = "protect-anti-dbg",
-    all(windows, feature = "protect-anti-sandbox")
-))]
+#[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
 #[poly]
 fn merge_token(ret: &mut u64, token: u64) {
     *ret = match token_and(&[*ret, token]) {
@@ -62,22 +56,15 @@ fn merge_token(ret: &mut u64, token: u64) {
     };
 }
 
-/// 反调试探针：Linux / macOS / Windows 实现按目标平台自动选择。
-#[cfg(feature = "protect-anti-dbg")]
-pub mod anti_dbg;
-
-/// 沙箱探针：时钟漂移与 Windows Media Foundation 硬件编码器检测。
-#[cfg(feature = "protect-anti-sandbox")]
-pub mod anti_sandbox;
-
-/// 虚拟化与模拟执行探针。
-#[cfg(feature = "protect-anti-vm")]
-pub mod anti_vm;
-
-#[cfg(all(
-    test,
-    any(feature = "protect-anti-dbg", feature = "protect-anti-sandbox")
+/// 运行时检测探针分组（反调试 / 沙箱 / 虚拟化与模拟执行）。
+#[cfg(any(
+    feature = "protect-dbg",
+    feature = "protect-sandbox",
+    feature = "protect-vm"
 ))]
+pub mod detect;
+
+#[cfg(all(test, any(feature = "protect-dbg", feature = "protect-sandbox")))]
 mod tests {
     use super::*;
     use lib_unknown_opaque::verify;
@@ -88,10 +75,7 @@ mod tests {
         assert!(!verify(step_token(false)).unwrap().0);
     }
 
-    #[cfg(any(
-        feature = "protect-anti-dbg",
-        all(windows, feature = "protect-anti-sandbox")
-    ))]
+    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
     #[test]
     fn merge_token_accumulates_risk() {
         let mut ret = opaque_true!();
@@ -102,10 +86,7 @@ mod tests {
         assert!(!verify(ret).unwrap().0);
     }
 
-    #[cfg(any(
-        feature = "protect-anti-dbg",
-        all(windows, feature = "protect-anti-sandbox")
-    ))]
+    #[cfg(any(feature = "protect-dbg", all(windows, feature = "protect-sandbox")))]
     #[test]
     fn merge_token_fails_closed_on_tamper() {
         let tampered = opaque_true!() ^ 1;

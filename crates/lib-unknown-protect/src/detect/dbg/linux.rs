@@ -7,7 +7,7 @@
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
 //!
 //! [`ptrace_traceme`] 会 fork 子进程并要求单线程启动阶段，因此不参与
-//! [`check`](crate::anti_dbg::check) 的默认聚合，只能单独调用。聚合函数
+//! [`check`](crate::detect::dbg::check) 的默认聚合，只能单独调用。聚合函数
 //! `check` 本身在没有可判定探针时也返回 `None`，调用方不应把 `None`
 //! 当作「检查通过」。
 
@@ -360,7 +360,7 @@ fn seize_exit_outcome(exit_code: i32) -> Option<bool> {
 /// 子进程已被外部回收（`ESRCH` / `ECHILD`，此时不发送信号）或未能成功回收
 /// 时均返回 `None`。本实现尽力避免遗留僵尸进程，但依赖下方前置条件。
 ///
-/// 本探针不在 [`check`](crate::anti_dbg::check) 的默认聚合中，需要单独调用。
+/// 本探针不在 [`check`](crate::detect::dbg::check) 的默认聚合中，需要单独调用。
 ///
 /// # 前置条件
 ///
@@ -506,7 +506,7 @@ mod tests {
         fn new(tag: &str, contents: &[u8]) -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_anti_dbg_{}_{}_{}",
+                "lib_unknown_detect_dbg_{}_{}_{}",
                 tag,
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -535,7 +535,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_anti_dbg_dir_{}_{}_{}",
+                "lib_unknown_detect_dbg_dir_{}_{}_{}",
                 tag,
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -562,7 +562,7 @@ mod tests {
     fn missing_c_path() -> CString {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(std::format!(
-            "lib_unknown_anti_dbg_missing_{}_{}",
+            "lib_unknown_detect_dbg_missing_{}_{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
