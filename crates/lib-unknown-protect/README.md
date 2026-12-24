@@ -93,6 +93,20 @@ if let Some(token) = anti_vm::hypervisor_signature() {
 # fn main() {}
 ```
 
+### 全探针报告示例
+
+`examples/report.rs` 分批依次执行并打印 `lib-unknown-protect` 中已启用特性下的全部公开探针（每批结束后刷新标准输出）：
+
+```bash
+# 全部探针（anti_dbg + anti_sandbox + anti_vm）
+cargo run -p lib-unknown-protect --example report --all-features
+
+# 也可仅启用部分特性运行，例如只报告虚拟化 / 模拟执行探针
+cargo run -p lib-unknown-protect --example report --features protect-anti-vm
+```
+
+输出按 `== anti_dbg ==` / `== anti_sandbox ==` / `== anti_vm ==` 分批，每行 `<探针名>=<状态>`：`pass`（检查通过、无风险）、`risk`（命中风险）、`none`（无法判定，不得当作通过）、`error`（令牌校验失败）。部分探针依赖运行环境与平台（详见下方接口表与平台支持说明）；Linux/Android 上 `ptrace_traceme` 应在单线程启动阶段调用，本示例为单线程顺序执行。
+
 ## 核心接口
 
 | 导出项 | Feature 要求 | 职责说明 |
