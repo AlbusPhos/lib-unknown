@@ -28,11 +28,11 @@ use lib_unknown_sys::resolve::resolve_now;
 #[cfg(windows)]
 use super::pe::{self, LoadedModule};
 
-const MAX_EXPORT_COUNT: usize = 1 << 20;
+const MAX_EXPORT_COUNT: usize = 65_536;
 const MAX_EXPORT_DIR_SIZE: u32 = 8 * 1024 * 1024;
 const MAX_DISK_HEADER_BYTES: usize = 64 * 1024;
-const MAX_MODULES_EAT: usize = 128;
-const MAX_MODULES_IAT: usize = 64;
+const MAX_MODULES_EAT: usize = 256;
+const MAX_MODULES_IAT: usize = 256;
 const MAX_IAT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMPORT_DESCRIPTORS: usize = 512;
 const MAX_THUNKS_PER_DLL: usize = 8192;
@@ -225,7 +225,12 @@ fn parse_exports_blob(export_rva: u32, blob: &[u8]) -> Result<ParsedExports, Exp
     let functions_rva = read_u32_at(blob, 28).ok_or(ExportParseError::TruncatedDirectory)?;
     let names_rva = read_u32_at(blob, 32).ok_or(ExportParseError::TruncatedDirectory)?;
     let ordinals_rva = read_u32_at(blob, 36).ok_or(ExportParseError::TruncatedDirectory)?;
-    if num_functions as usize > MAX_EXPORT_COUNT || num_names as usize > MAX_EXPORT_COUNT {
+    let blob_cap = blob.len() / 4 + 1;
+    if num_functions as usize > MAX_EXPORT_COUNT
+        || num_names as usize > MAX_EXPORT_COUNT
+        || num_functions as usize > blob_cap
+        || num_names as usize > blob_cap
+    {
         return Err(ExportParseError::InvalidCounts);
     }
     let func_bytes = (num_functions as usize)
@@ -699,14 +704,21 @@ fn classify_iat_slot(
     }
 }
 
-/// WOW64 已知兼容模块（`wow64*.dll`）。
+/// WOW64 已知兼容模块精确名单。
 #[poly]
 fn is_wow64_compat_module(name: &[u8]) -> bool {
     let lower = ascii_lowercase(module_basename(name));
-    lower.starts_with(b"wow64") && lower.ends_with(b".dll")
+    let known: [&[u8]; 5] = [
+        b"wow64.dll",
+        b"wow64win.dll",
+        b"wow64cpu.dll",
+        b"wow64base.dll",
+        b"wow64cal.dll",
+    ];
+    known.contains(&lower.as_slice())
 }
 
-/// WOW64 导入豁免：仅 WOW64 进程中的 WOW64 兼容模块或 `Wow64*` 符号。
+/// WOW64 导入豁免：仅 WOW64 进程中精确名单内的 WOW64 兼容模块。
 #[poly]
 fn is_wow64_exempt(
     is_wow64: bool,
@@ -717,11 +729,8 @@ fn is_wow64_exempt(
     if !is_wow64 {
         return false;
     }
-    if is_wow64_compat_module(source_module) || is_wow64_compat_module(target_dll) {
-        return true;
-    }
-    let symbol = ascii_lowercase(symbol_name);
-    symbol.starts_with(b"wow64")
+    let _ = symbol_name;
+    is_wow64_compat_module(source_module) || is_wow64_compat_module(target_dll)
 }
 
 /// 期望导出的查询方式。
@@ -764,25 +773,10 @@ pub(crate) fn read_process_memory(addr: usize, out: &mut [u8]) -> Option<usize> 
     if out.is_empty() {
         return Some(0);
     }
-    // SAFETY: 系统导出 `GetCurrentProcess` 与函数指针类型签名一致。
-    let get_current: GetCurrentProcessFn =
-        unsafe { resolve_win_fn(&hide_bytes!(b"GetCurrentProcess\0"))? };
-    // SAFETY: 系统导出 `ReadProcessMemory` 与函数指针类型签名一致。
-    let read_memory: ReadProcessMemoryFn =
-        unsafe { resolve_win_fn(&hide_bytes!(b"ReadProcessMemory\0"))? };
-    let mut read = 0usize;
-    // SAFETY: 伪句柄来自 `GetCurrentProcess`；`out` 是有效可写缓冲区；目标地址
-    // 不可读时 `ReadProcessMemory` 返回 0 而不会触发访问冲突。
-    let ok = unsafe {
-        read_memory(
-            get_current(),
-            addr as *const c_void,
-            out.as_mut_ptr().cast(),
-            out.len(),
-            &mut read,
-        )
-    };
-    (ok != 0).then_some(read)
+    if addr == 0 {
+        return None;
+    }
+    pe::read_process_memory(addr, out)
 }
 
 /// 读取当前进程内存并要求读满 `out`。
@@ -919,7 +913,23 @@ fn find_module_named<'a>(modules: &'a [LoadedModule], name: &[u8]) -> Option<&'a
 struct LoadedExports {
     base: usize,
     size_of_image: u32,
+    headers: PeHeaders,
     exports: ParsedExports,
+}
+
+#[cfg(windows)]
+#[poly]
+fn headers_rva_mapped(headers: &PeHeaders, rva: u32) -> bool {
+    if rva < headers.size_of_headers {
+        return true;
+    }
+    headers.sections.iter().any(|section| {
+        let mapped_len = section.virtual_size.max(section.raw_size);
+        let Some(end) = section.virtual_address.checked_add(mapped_len) else {
+            return false;
+        };
+        rva >= section.virtual_address && rva < end
+    })
 }
 
 #[cfg(windows)]
@@ -950,31 +960,45 @@ fn load_module_exports(module: &LoadedModule) -> Option<LoadedExports> {
     Some(LoadedExports {
         base: module.base,
         size_of_image: headers.size_of_image,
+        headers,
         exports,
     })
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LookupOutcome {
+    Found(Vec<usize>),
+    Absent,
+    Unavailable,
 }
 
 #[cfg(windows)]
 #[poly]
 fn resolve_ordinal_target(
     modules: &[LoadedModule],
-    cache: &mut BTreeMap<Vec<u8>, Option<LoadedExports>>,
+    cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     base: usize,
     size_of_image: u32,
+    headers: &PeHeaders,
     entry: &ExportOrdinal,
     depth: u8,
-) -> Option<Vec<usize>> {
+) -> LookupOutcome {
     match &entry.target {
-        ExportTarget::Unused => None,
+        ExportTarget::Unused => LookupOutcome::Absent,
         ExportTarget::Direct(rva) => {
-            if *rva == 0 || *rva >= size_of_image {
-                return None;
+            if *rva == 0 || *rva >= size_of_image || !headers_rva_mapped(headers, *rva) {
+                return LookupOutcome::Unavailable;
             }
-            let address = base.checked_add(*rva as usize)?;
-            Some(vec![address])
+            match base.checked_add(*rva as usize) {
+                Some(address) => LookupOutcome::Found(vec![address]),
+                None => LookupOutcome::Unavailable,
+            }
         }
         ExportTarget::Forwarder(bytes) | ExportTarget::ApiSetForwarder(bytes) => {
-            let target = parse_forwarder_target(bytes)?;
+            let Some(target) = parse_forwarder_target(bytes) else {
+                return LookupOutcome::Unavailable;
+            };
             let lookup = match target.symbol {
                 ForwarderSymbol::Name(name) => ExportLookup::Name(name),
                 ForwarderSymbol::Ordinal(ordinal) => ExportLookup::Ordinal(ordinal as u32),
@@ -989,40 +1013,50 @@ fn resolve_ordinal_target(
 fn resolve_export_in_loaded(
     modules: &[LoadedModule],
     module: &LoadedModule,
-    cache: &mut BTreeMap<Vec<u8>, Option<LoadedExports>>,
+    cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     symbol: &ExportLookup,
     depth: u8,
-) -> Option<Vec<usize>> {
+) -> LookupOutcome {
     if depth > MAX_FORWARDER_DEPTH {
-        return None;
+        return LookupOutcome::Unavailable;
     }
-    let key = ascii_lowercase(module_basename(module_base_name(module)));
+    let key = module.base;
     if !cache.contains_key(&key) {
         let loaded = load_module_exports(module);
-        cache.insert(key.clone(), loaded);
+        cache.insert(key, loaded);
     }
-    let (base, size_of_image, entry) = {
-        let loaded = cache.get(&key)?.as_ref()?;
+    let (base, size_of_image, headers, entry) = {
+        let Some(loaded) = cache.get(&key).and_then(Option::as_ref) else {
+            return LookupOutcome::Unavailable;
+        };
         let entry = match symbol {
             ExportLookup::Name(name) => loaded.exports.lookup_name(name).cloned(),
             ExportLookup::Ordinal(ordinal) => loaded.exports.lookup_ordinal(*ordinal).cloned(),
-        }?;
-        (loaded.base, loaded.size_of_image, entry)
+        };
+        let Some(entry) = entry else {
+            return LookupOutcome::Absent;
+        };
+        (
+            loaded.base,
+            loaded.size_of_image,
+            loaded.headers.clone(),
+            entry,
+        )
     };
-    resolve_ordinal_target(modules, cache, base, size_of_image, &entry, depth)
+    resolve_ordinal_target(modules, cache, base, size_of_image, &headers, &entry, depth)
 }
 
 #[cfg(windows)]
 #[poly]
 fn resolve_symbol_in_modules(
     modules: &[LoadedModule],
-    cache: &mut BTreeMap<Vec<u8>, Option<LoadedExports>>,
+    cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     module_name: &[u8],
     symbol: &ExportLookup,
     depth: u8,
-) -> Option<Vec<usize>> {
+) -> LookupOutcome {
     if depth > MAX_FORWARDER_DEPTH {
-        return None;
+        return LookupOutcome::Unavailable;
     }
     let base_name = module_basename(module_name);
     if let Some(module) = find_module_named(modules, base_name) {
@@ -1031,42 +1065,61 @@ fn resolve_symbol_in_modules(
     let candidates = apiset_host_candidates(base_name);
     if !candidates.is_empty() {
         let mut addresses = Vec::new();
+        let mut unavailable = false;
         for candidate in candidates {
             let Some(module) = find_module_named(modules, candidate) else {
                 continue;
             };
-            if let Some(found) = resolve_export_in_loaded(modules, module, cache, symbol, depth) {
-                for address in found {
-                    if !addresses.contains(&address) {
-                        addresses.push(address);
+            match resolve_export_in_loaded(modules, module, cache, symbol, depth) {
+                LookupOutcome::Found(found) => {
+                    for address in found {
+                        if !addresses.contains(&address) {
+                            addresses.push(address);
+                        }
                     }
                 }
+                LookupOutcome::Absent => {}
+                LookupOutcome::Unavailable => unavailable = true,
             }
         }
         if !addresses.is_empty() {
-            return Some(addresses);
+            return LookupOutcome::Found(addresses);
         }
-        return None;
+        return if unavailable {
+            LookupOutcome::Unavailable
+        } else {
+            LookupOutcome::Absent
+        };
     }
     if is_apiset_module_name(base_name) {
         let mut addresses = Vec::new();
+        let mut unavailable = false;
         for module in modules {
-            if let Some(found) = resolve_export_in_loaded(modules, module, cache, symbol, depth) {
-                for address in found {
-                    if !addresses.contains(&address) {
-                        addresses.push(address);
+            match resolve_export_in_loaded(modules, module, cache, symbol, depth) {
+                LookupOutcome::Found(found) => {
+                    for address in found {
+                        if !addresses.contains(&address) {
+                            addresses.push(address);
+                        }
+                    }
+                    if addresses.len() > 1 {
+                        return LookupOutcome::Unavailable;
                     }
                 }
-                if addresses.len() > 1 {
-                    return None;
-                }
+                LookupOutcome::Absent => {}
+                LookupOutcome::Unavailable => unavailable = true,
             }
         }
         if addresses.len() == 1 {
-            return Some(addresses);
+            return LookupOutcome::Found(addresses);
         }
+        return if unavailable {
+            LookupOutcome::Unavailable
+        } else {
+            LookupOutcome::Absent
+        };
     }
-    None
+    LookupOutcome::Unavailable
 }
 
 #[cfg(windows)]
@@ -1219,6 +1272,8 @@ struct IatCounts {
     risk: usize,
     unknown: usize,
     exempt: usize,
+    undecidable: bool,
+    truncated: bool,
 }
 
 #[cfg(windows)]
@@ -1227,35 +1282,43 @@ fn check_iat_module(
     module: &LoadedModule,
     modules: &[LoadedModule],
     module_ranges: &[(usize, usize)],
-    cache: &mut BTreeMap<Vec<u8>, Option<LoadedExports>>,
+    cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     is_wow64: bool,
 ) -> IatCounts {
     let mut counts = IatCounts::default();
     let Some(raw) = read_module_file(module, MAX_IAT_FILE_BYTES) else {
+        counts.undecidable = true;
         return counts;
     };
     let header_bytes = raw.len().min(MAX_DISK_HEADER_BYTES);
     let Some(disk_headers) = parse_pe_headers(&raw[..header_bytes]) else {
+        counts.undecidable = true;
         return counts;
     };
     if module.size < 0x40 {
+        counts.undecidable = true;
         return counts;
     }
     let header_len = module.size.min(0x2000);
     let mut memory_header = vec![0u8; header_len];
     if !read_process_memory_exact(module.base, &mut memory_header) {
+        counts.undecidable = true;
         return counts;
     }
     let Some(memory_headers) = parse_pe_headers(&memory_header) else {
+        counts.undecidable = true;
         return counts;
     };
     if !version_gate_matches(&memory_headers, &disk_headers) {
+        counts.undecidable = true;
         return counts;
     }
     let Some(disk) = pe::parse_pe(&raw) else {
+        counts.undecidable = true;
         return counts;
     };
     if disk.imports_truncated {
+        counts.truncated = true;
         return counts;
     }
     let parsed = ParsedImports {
@@ -1321,8 +1384,14 @@ fn check_iat_module(
             continue;
         }
         let expected =
-            resolve_symbol_in_modules(modules, cache, import.module.as_bytes(), &lookup, 0)
-                .unwrap_or_default();
+            match resolve_symbol_in_modules(modules, cache, import.module.as_bytes(), &lookup, 0) {
+                LookupOutcome::Found(addresses) => addresses,
+                LookupOutcome::Absent => Vec::new(),
+                LookupOutcome::Unavailable => {
+                    counts.unknown += 1;
+                    continue;
+                }
+            };
         match classify_iat_slot(slot, &expected, module_ranges, false, false) {
             IatSlotVerdict::Verified => counts.verified += 1,
             IatSlotVerdict::Risk(_) => counts.risk += 1,
@@ -1342,31 +1411,38 @@ pub fn eat() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let modules = pe::enumerate_modules()?;
+        use crate::detect::hook::contracts::ScanState;
+
+        let Some(modules) = pe::enumerate_modules() else {
+            return Some(crate::step_token(false));
+        };
         if modules.is_empty() {
-            return None;
+            return Some(crate::step_token(false));
         }
-        let mut decided = 0usize;
-        let mut risk = false;
-        for module in modules.iter().take(MAX_MODULES_EAT) {
+        let mut state = ScanState::new();
+        for (index, module) in modules.iter().enumerate() {
+            if index >= MAX_MODULES_EAT {
+                state.record_truncated();
+                break;
+            }
             match check_eat_module(module) {
-                EatModuleVerdict::Clean => decided += 1,
+                EatModuleVerdict::Clean => state.record_examined(),
                 EatModuleVerdict::Risk => {
-                    decided += 1;
-                    risk = true;
+                    state.record_examined();
+                    state.record_risk();
                     break;
                 }
-                EatModuleVerdict::Unavailable => {}
+                EatModuleVerdict::Unavailable => state.record_undecidable(),
             }
         }
-        if !risk && decided == 0 {
-            return None;
-        }
-        Some(crate::step_token(!risk))
+        state.finish()
     }
 }
 
 /// 校验已加载模块 IAT 槽值与自解析 EAT 期望地址一致。
+///
+/// 期望地址仍来自内存 EAT（已知残余风险：内存 EAT 与 IAT 同步篡改时本探针
+/// 单独无法发现，建议同时调用 [`eat`]）。未知/被跳过模块按不可判定计。
 #[poly]
 pub fn iat() -> Option<u64> {
     #[cfg(not(windows))]
@@ -1375,16 +1451,24 @@ pub fn iat() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let modules = pe::enumerate_modules()?;
+        let Some(modules) = pe::enumerate_modules() else {
+            return Some(crate::step_token(false));
+        };
         if modules.is_empty() {
-            return None;
+            return Some(crate::step_token(false));
+        }
+        if modules.len() > MAX_MODULES_IAT {
+            return Some(crate::step_token(false));
         }
         let order = prioritized_modules(&modules);
         let module_ranges = collect_module_ranges(&modules);
         let is_wow64 = detect_wow64();
-        let mut cache: BTreeMap<Vec<u8>, Option<LoadedExports>> = BTreeMap::new();
+        let mut cache: BTreeMap<usize, Option<LoadedExports>> = BTreeMap::new();
         let mut verified = 0usize;
         let mut risk = 0usize;
+        let mut unknown = 0usize;
+        let mut undecidable = false;
+        let mut truncated = false;
         for index in order {
             let counts = check_iat_module(
                 &modules[index],
@@ -1393,16 +1477,22 @@ pub fn iat() -> Option<u64> {
                 &mut cache,
                 is_wow64,
             );
-            verified += counts.verified;
-            risk += counts.risk;
-            if risk > 0 {
+            verified = verified.saturating_add(counts.verified);
+            risk = risk.saturating_add(counts.risk);
+            unknown = unknown.saturating_add(counts.unknown);
+            undecidable |= counts.undecidable;
+            truncated |= counts.truncated;
+            if risk > 0 || truncated {
                 break;
             }
         }
-        if risk == 0 && verified == 0 {
+        if risk > 0 || truncated {
+            return Some(crate::step_token(false));
+        }
+        if verified == 0 || unknown > 0 || undecidable {
             return None;
         }
-        Some(crate::step_token(risk == 0))
+        Some(crate::step_token(true))
     }
 }
 
@@ -1605,11 +1695,25 @@ mod tests {
             b"kernel32.dll",
             b"CreateFileW"
         ));
-        assert!(is_wow64_exempt(
+        // 仅凭 Wow64* 符号名不再豁免。
+        assert!(!is_wow64_exempt(
             true,
             b"ntdll.dll",
             b"kernel32.dll",
             b"Wow64GetThreadContext"
+        ));
+        assert!(is_wow64_exempt(
+            true,
+            b"ntdll.dll",
+            b"wow64cpu.dll",
+            b"CreateFileW"
+        ));
+        // 非精确 wow64 前缀模块名不再豁免。
+        assert!(!is_wow64_exempt(
+            true,
+            b"wow64-evil.dll",
+            b"kernel32.dll",
+            b"CreateFileW"
         ));
         assert!(!is_wow64_exempt(
             true,

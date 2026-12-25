@@ -24,8 +24,10 @@ use super::super::pattern;
 #[cfg(windows)]
 use super::pe::{self, LoadedModule};
 #[cfg(windows)]
+use super::tables::data_directory;
+#[cfg(windows)]
 use super::tables::{DiskImage, read_process_memory, read_process_memory_exact, resolve_win_fn};
-use super::tables::{ascii_lowercase, data_directory, module_basename, read_u32_at, read_u64_at};
+use super::tables::{ascii_lowercase, module_basename, read_u32_at, read_u64_at};
 #[cfg_attr(not(windows), allow(unused_imports))]
 use lib_unknown_binfmt::pe::{
     DataDirectory, PeHeaders, PeSection, parse_pe_headers, version_gate_matches,
@@ -33,6 +35,8 @@ use lib_unknown_binfmt::pe::{
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_PRIVATE: u32 = 0x20000;
+const MEM_MAPPED: u32 = 0x40000;
+const MEM_IMAGE: u32 = 0x1000000;
 const PAGE_GUARD: u32 = 0x100;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_READONLY: u32 = 0x02;
@@ -51,6 +55,9 @@ const TEXT_CHUNK_SIZE: usize = 64 * 1024;
 const MAX_TEXT_MODULES: usize = 128;
 const MAX_RELOC_BYTES: usize = 16 * 1024 * 1024;
 const LOAD_CONFIG_READ_LIMIT: usize = 512;
+const MAX_REGIONS: usize = 1_000_000;
+const MAX_TOTAL_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RELOCATION_ENTRIES: usize = 262_144;
 
 // ============================================================================
 // 私有可执行页分类纯逻辑
@@ -82,7 +89,6 @@ enum PrivateExecVerdict {
     SuspiciousRx,
     SuspiciousRwx,
     ExemptJitRx,
-    ExemptJitRwx,
 }
 
 /// 解码 `PAGE_*` 保护常量；`PAGE_NOACCESS`、保护位为 0 或带 `PAGE_GUARD` 返回 `None`。
@@ -165,24 +171,18 @@ fn is_jit_host_module(name: &[u8]) -> bool {
         &b"chakra.dll"[..],
         &b"chakracore.dll"[..],
     ];
-    if exact.contains(&lower.as_slice()) {
-        return true;
-    }
-    let fragments: &[&[u8]] = &[
-        &b"mono-2"[..],
-        &b"mscor"[..],
-        &b"webview2"[..],
-        &b"chakra"[..],
-    ];
-    fragments
-        .iter()
-        .any(|fragment| contains_subslice(&lower, fragment))
+    exact.contains(&lower.as_slice())
 }
 
-/// 判定区域是否为需要报告 / 豁免的私有可执行页。
+/// 判定区域是否为需要报告 / 豁免的可执行页。
+///
+/// - `MEM_PRIVATE`：已知 JIT 宿主中 ≥ `JIT_EXEMPT_MIN_SIZE` 且**只读可执行**
+///   的区域豁免；RWX 永不豁免。
+/// - `MEM_MAPPED` 可执行区域视为可疑（非映像的独立可执行映射）。
+/// - `MEM_IMAGE` 仅在同时可写+可执行时可疑（正常映像段为 RX/RW）。
 #[poly]
 fn classify_private_exec(region: &RegionDescriptor, jit_host: bool) -> PrivateExecVerdict {
-    if region.state != MEM_COMMIT || region.kind != MEM_PRIVATE {
+    if region.state != MEM_COMMIT {
         return PrivateExecVerdict::NotApplicable;
     }
     let Some(protection) = decode_protection(region.protect) else {
@@ -191,16 +191,31 @@ fn classify_private_exec(region: &RegionDescriptor, jit_host: bool) -> PrivateEx
     if !protection.exec {
         return PrivateExecVerdict::NotApplicable;
     }
-    if jit_host && region.size >= JIT_EXEMPT_MIN_SIZE {
-        if protection.writable {
-            PrivateExecVerdict::ExemptJitRwx
-        } else {
-            PrivateExecVerdict::ExemptJitRx
+    match region.kind {
+        MEM_PRIVATE => {
+            if jit_host && !protection.writable && region.size >= JIT_EXEMPT_MIN_SIZE {
+                PrivateExecVerdict::ExemptJitRx
+            } else if protection.writable {
+                PrivateExecVerdict::SuspiciousRwx
+            } else {
+                PrivateExecVerdict::SuspiciousRx
+            }
         }
-    } else if protection.writable {
-        PrivateExecVerdict::SuspiciousRwx
-    } else {
-        PrivateExecVerdict::SuspiciousRx
+        MEM_MAPPED => {
+            if protection.writable {
+                PrivateExecVerdict::SuspiciousRwx
+            } else {
+                PrivateExecVerdict::SuspiciousRx
+            }
+        }
+        MEM_IMAGE => {
+            if protection.writable {
+                PrivateExecVerdict::SuspiciousRwx
+            } else {
+                PrivateExecVerdict::NotApplicable
+            }
+        }
+        _ => PrivateExecVerdict::NotApplicable,
     }
 }
 
@@ -310,6 +325,16 @@ fn parse_relocation_ranges(blob: &[u8]) -> Option<Vec<RvaRange>> {
             if kind == 0 {
                 continue;
             }
+            if kind == 4 {
+                // HIGHADJ 额外携带一个 16 位加数项。
+                if position + 2 > entries_end {
+                    return None;
+                }
+                position += 2;
+            }
+            if ranges.len() >= MAX_RELOCATION_ENTRIES {
+                return None;
+            }
             let width = reloc_width(kind);
             let start = page_rva.checked_add((entry & 0x0FFF) as u32)?;
             let end = start.checked_add(u32::try_from(width).ok()?)?;
@@ -325,24 +350,29 @@ fn parse_relocation_ranges(blob: &[u8]) -> Option<Vec<RvaRange>> {
 
 /// 从 `IMAGE_LOAD_CONFIG_DIRECTORY` blob 中提取 `GuardCFFunctionTable` 范围。
 #[poly]
-fn guard_cf_range(blob: &[u8], is_64: bool) -> Option<RvaRange> {
+fn guard_cf_range(blob: &[u8], is_64: bool, image_base: u64) -> Option<RvaRange> {
     let (table_offset, count_offset, flags_offset) = if is_64 {
         (128usize, 136usize, 144usize)
     } else {
         (80usize, 84usize, 88usize)
     };
-    let table_rva = if is_64 {
+    let table_va = if is_64 {
         read_u64_at(blob, table_offset)?
     } else {
-        read_u32_at(blob, table_offset)? as u64
+        u64::from(read_u32_at(blob, table_offset)?)
     };
     let count = if is_64 {
         read_u64_at(blob, count_offset)?
     } else {
-        read_u32_at(blob, count_offset)? as u64
+        u64::from(read_u32_at(blob, count_offset)?)
     };
     let flags = read_u32_at(blob, flags_offset)?;
-    if table_rva == 0 || count == 0 || table_rva > u32::MAX as u64 || count > (1 << 20) {
+    if table_va == 0 || count == 0 || count > (1 << 20) {
+        return None;
+    }
+    // `GuardCFFunctionTable` 字段是 VA；转换为 RVA。
+    let table_rva = table_va.checked_sub(image_base)?;
+    if table_rva > u64::from(u32::MAX) {
         return None;
     }
     let extra = (flags >> 28) as u64 & 0xF;
@@ -380,28 +410,51 @@ fn is_loader_section_name(name: &[u8]) -> bool {
         || text.starts_with(b".pdata")
 }
 
+/// 读取 LoadConfig 中的指针/偏移字段。
+#[poly]
+fn load_config_u64(blob: &[u8], is_64: bool, off64: usize, off32: usize) -> Option<u64> {
+    if is_64 {
+        read_u64_at(blob, off64)
+    } else {
+        read_u32_at(blob, off32).map(u64::from)
+    }
+}
+
 /// 收集 loader 会写入 / 运行时改写的 RVA 豁免区间。
+///
+/// 仅豁免精确的基址重定位目标与 GuardCF 函数表（VA→RVA）；不再整段豁免
+/// 导入/导出/重定位/IAT 等数据目录。LoadConfig 指示 HotPatch、CHPE 或
+/// DynamicValueReloc 但当前无法精确展开时返回 `None`（模块不可判定）。
 #[poly]
 fn collect_loader_ranges(
     headers: &PeHeaders,
     load_config: Option<&[u8]>,
     reloc_ranges: &[RvaRange],
-) -> Vec<RvaRange> {
+) -> Option<Vec<RvaRange>> {
     let mut ranges = reloc_ranges.to_vec();
-    for index in [0usize, 1, 5, 9, 10, 11, 12, 13, 14] {
-        if let Some(range) = range_from_directory(data_directory(headers, index)) {
+    if let Some(blob) = load_config {
+        let is_64 = headers.is_pe32_plus;
+        if load_config_u64(blob, is_64, 0xC8, 0x7C).is_some_and(|value| value != 0) {
+            return None;
+        }
+        if load_config_u64(blob, is_64, 0xC0, 0x78).is_some_and(|value| value != 0) {
+            return None;
+        }
+        let hotpatch_offset = if is_64 { 0xF0usize } else { 0x94usize };
+        if read_u32_at(blob, hotpatch_offset).is_some_and(|value| value != 0) {
+            return None;
+        }
+        let table = load_config_u64(blob, is_64, 0x80, 0x50).unwrap_or(0);
+        let count = load_config_u64(blob, is_64, 0x88, 0x54).unwrap_or(0);
+        if table != 0 || count != 0 {
+            let range = guard_cf_range(blob, is_64, headers.image_base)?;
             ranges.push(range);
         }
     }
-    if let Some(blob) = load_config
-        && let Some(range) = guard_cf_range(blob, headers.is_pe32_plus)
-    {
-        ranges.push(range);
-    }
-    merge_ranges(&ranges)
+    Some(merge_ranges(&ranges))
 }
 
-/// 计算节中可比较的字节长度（磁盘原始数据与虚拟大小的交集）。
+/// 可比较的磁盘数据长度（`min(VirtualSize, SizeOfRawData)`）。
 #[poly]
 fn section_compare_len(section: &PeSection) -> u32 {
     let virtual_size = if section.virtual_size == 0 {
@@ -410,6 +463,16 @@ fn section_compare_len(section: &PeSection) -> u32 {
         section.virtual_size
     };
     virtual_size.min(section.raw_size)
+}
+
+/// 可执行节的映射虚拟长度（`VirtualSize`，为 0 时回退 `SizeOfRawData`）。
+#[poly]
+fn section_mapped_len(section: &PeSection) -> u32 {
+    if section.virtual_size == 0 {
+        section.raw_size
+    } else {
+        section.virtual_size
+    }
 }
 
 /// 差异聚类结果（连续 / 邻近差异区间）。
@@ -496,6 +559,29 @@ const _: [(); 48] = [(); size_of::<MemoryBasicInformation>()];
 const _: [(); 28] = [(); size_of::<MemoryBasicInformation>()];
 
 #[cfg(windows)]
+type GetSystemInfoFn = unsafe extern "system" fn(*mut SystemInfo);
+
+/// `SYSTEM_INFO` 布局（Windows x86/x64 均为 48 字节）。
+#[cfg(windows)]
+#[repr(C)]
+struct SystemInfo {
+    processor_architecture: u16,
+    reserved: u16,
+    page_size: u32,
+    minimum_application_address: *const c_void,
+    maximum_application_address: *const c_void,
+    active_processor_mask: usize,
+    number_of_processors: u32,
+    processor_type: u32,
+    allocation_granularity: u32,
+    processor_level: u16,
+    processor_revision: u16,
+}
+
+#[cfg(windows)]
+const _: [(); 48] = [(); size_of::<SystemInfo>()];
+
+#[cfg(windows)]
 #[poly]
 fn empty_mbi() -> MemoryBasicInformation {
     MemoryBasicInformation {
@@ -556,22 +642,51 @@ struct PrivateExecScan {
     scanned_regions: usize,
     private_exec_regions: usize,
     findings: Vec<PrivateExecFinding>,
+    truncated: bool,
 }
 
 #[cfg(windows)]
 #[poly]
 fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
-    // SAFETY: 系统导出 `VirtualQuery` 与函数指针类型签名一致。
+    // SAFETY: 系统导出 `VirtualQuery` / `GetSystemInfo` 与函数指针类型签名一致。
     let virtual_query: VirtualQueryFn = unsafe { resolve_win_fn(&hide_bytes!(b"VirtualQuery\0")) }?;
-    // Windows 低 64 KiB 为保留区，VirtualQuery(0) 在部分版本直接失败；从用户态
-    // 最低常规地址开始，随后按区域大小遍历完整地址空间。
-    let mut cursor = 0x1_0000usize;
-    let max_address = usize::MAX >> 1;
-    let mut failures = 0usize;
+    let get_system_info: GetSystemInfoFn =
+        unsafe { resolve_win_fn(&hide_bytes!(b"GetSystemInfo\0")) }?;
+    let mut system_info = SystemInfo {
+        processor_architecture: 0,
+        reserved: 0,
+        page_size: 0,
+        minimum_application_address: core::ptr::null(),
+        maximum_application_address: core::ptr::null(),
+        active_processor_mask: 0,
+        number_of_processors: 0,
+        processor_type: 0,
+        allocation_granularity: 0,
+        processor_level: 0,
+        processor_revision: 0,
+    };
+    // SAFETY: `system_info` 为有效可写的 SYSTEM_INFO。
+    unsafe { get_system_info(&mut system_info) };
+    let minimum = system_info.minimum_application_address as usize;
+    let maximum = system_info.maximum_application_address as usize;
+    let mut cursor = if minimum != 0 { minimum } else { 0x1_0000 };
+    let max_address = if maximum != 0 {
+        maximum.saturating_add(1)
+    } else {
+        usize::MAX >> 1
+    };
+    if cursor >= max_address {
+        return None;
+    }
     let mut scanned_regions = 0usize;
     let mut private_exec_regions = 0usize;
     let mut findings = Vec::new();
-    while cursor < max_address && failures < 1024 && scanned_regions < 1_000_000 {
+    let mut truncated = false;
+    while cursor < max_address {
+        if scanned_regions >= MAX_REGIONS {
+            truncated = true;
+            break;
+        }
         let mut info = empty_mbi();
         // SAFETY: `info` 是有效可写的 `MemoryBasicInformation`，长度参数与类型
         // 大小一致；`VirtualQuery` 只写入该缓冲区，不保留其指针。
@@ -583,24 +698,15 @@ fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
             )
         };
         if written < size_of::<MemoryBasicInformation>() {
-            failures += 1;
-            let next = cursor.saturating_add(0x10000);
-            if next <= cursor {
-                break;
-            }
-            cursor = next;
-            continue;
+            // 有效用户地址范围内查询失败：枚举不完整，不能给通过。
+            truncated = true;
+            break;
         }
-        failures = 0;
         let base = info.base_address as usize;
         let size = info.region_size;
         if size == 0 {
-            let next = cursor.saturating_add(0x10000);
-            if next <= cursor {
-                break;
-            }
-            cursor = next;
-            continue;
+            truncated = true;
+            break;
         }
         scanned_regions += 1;
         let region = RegionDescriptor {
@@ -613,7 +719,7 @@ fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
         };
         match classify_private_exec(&region, jit_host) {
             PrivateExecVerdict::NotApplicable => {}
-            PrivateExecVerdict::ExemptJitRx | PrivateExecVerdict::ExemptJitRwx => {
+            PrivateExecVerdict::ExemptJitRx => {
                 private_exec_regions += 1;
             }
             verdict @ (PrivateExecVerdict::SuspiciousRx | PrivateExecVerdict::SuspiciousRwx) => {
@@ -638,6 +744,7 @@ fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
             cursor.saturating_add(0x1000)
         };
         if next <= cursor {
+            truncated = true;
             break;
         }
         cursor = next;
@@ -649,6 +756,7 @@ fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
             scanned_regions,
             private_exec_regions,
             findings,
+            truncated,
         })
     }
 }
@@ -673,9 +781,13 @@ pub fn private_exec_pages() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let scan = scan_private_regions(jit_host_present())?;
-        let risk = !scan.findings.is_empty();
-        Some(crate::step_token(!risk))
+        let Some(scan) = scan_private_regions(jit_host_present()) else {
+            return None;
+        };
+        if scan.truncated || !scan.findings.is_empty() {
+            return Some(crate::step_token(false));
+        }
+        Some(crate::step_token(true))
     }
 }
 
@@ -685,11 +797,12 @@ enum TextModuleOutcome {
     Clean,
     Diff,
     Unavailable,
+    Truncated,
 }
 
 #[cfg(windows)]
 #[poly]
-fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
+fn check_text_module(module: &LoadedModule, total_compared: &mut usize) -> TextModuleOutcome {
     if module.size < 0x40 {
         return TextModuleOutcome::Unavailable;
     }
@@ -737,7 +850,10 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
     if reloc_ranges.is_empty() && module.base as u64 != disk_headers.image_base {
         return TextModuleOutcome::Unavailable;
     }
-    let exempt = collect_loader_ranges(&disk_headers, load_config.as_deref(), &reloc_ranges);
+    let Some(exempt) = collect_loader_ranges(&disk_headers, load_config.as_deref(), &reloc_ranges)
+    else {
+        return TextModuleOutcome::Unavailable;
+    };
     let mut findings = Vec::new();
     let mut compared_sections = 0usize;
     let mut read_failed = false;
@@ -745,17 +861,23 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
         if section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0 {
             continue;
         }
-        if is_loader_section_name(section.name_bytes()) {
+        let mapped_len = section_mapped_len(section);
+        if mapped_len == 0 {
             continue;
         }
-        let cmp_len = section_compare_len(section);
-        if cmp_len == 0 {
-            continue;
+        let disk_len = section_compare_len(section);
+        let section_total = mapped_len as usize;
+        let Some(new_total) = total_compared.checked_add(section_total) else {
+            return TextModuleOutcome::Truncated;
+        };
+        if new_total > MAX_TOTAL_TEXT_BYTES {
+            return TextModuleOutcome::Truncated;
         }
         compared_sections += 1;
+        // 1) 磁盘中实际存在的原始数据部分。
         let mut offset = 0u32;
-        while offset < cmp_len {
-            let chunk_len = ((cmp_len - offset) as usize).min(TEXT_CHUNK_SIZE);
+        while offset < disk_len {
+            let chunk_len = ((disk_len - offset) as usize).min(TEXT_CHUNK_SIZE);
             let disk_offset = section.raw_offset as u64 + offset as u64;
             let mut disk_buffer = vec![0u8; chunk_len];
             if disk.read_at(disk_offset, &mut disk_buffer).is_none() {
@@ -786,7 +908,37 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
                 &exempt,
                 &mut findings,
             );
+            *total_compared = total_compared.saturating_add(chunk_len);
             offset += chunk_len as u32;
+        }
+        if read_failed {
+            break;
+        }
+        // 2) `VirtualSize > SizeOfRawData` 的零填充尾部：磁盘基线为零。
+        let mut tail_offset = disk_len;
+        while tail_offset < mapped_len {
+            let chunk_len = ((mapped_len - tail_offset) as usize).min(TEXT_CHUNK_SIZE);
+            let Some(address) = module
+                .base
+                .checked_add(section.virtual_address as usize)
+                .and_then(|value| value.checked_add(tail_offset as usize))
+            else {
+                read_failed = true;
+                break;
+            };
+            let mut memory_buffer = vec![0u8; chunk_len];
+            if !read_process_memory_exact(address, &mut memory_buffer) {
+                read_failed = true;
+                break;
+            }
+            let zero_disk = vec![0u8; chunk_len];
+            let Some(base_rva) = section.virtual_address.checked_add(tail_offset) else {
+                read_failed = true;
+                break;
+            };
+            accumulate_differences(base_rva, &zero_disk, &memory_buffer, &exempt, &mut findings);
+            *total_compared = total_compared.saturating_add(chunk_len);
+            tail_offset += chunk_len as u32;
         }
         if read_failed {
             break;
@@ -810,27 +962,36 @@ pub fn text_integrity() -> Option<u64> {
     }
     #[cfg(windows)]
     {
-        let modules = pe::enumerate_modules()?;
+        use crate::detect::hook::contracts::ScanState;
+
+        let Some(modules) = pe::enumerate_modules() else {
+            return Some(crate::step_token(false));
+        };
         if modules.is_empty() {
-            return None;
+            return Some(crate::step_token(false));
         }
-        let mut decided = 0usize;
-        let mut risk = false;
-        for module in modules.iter().take(MAX_TEXT_MODULES) {
-            match check_text_module(module) {
-                TextModuleOutcome::Clean => decided += 1,
+        let mut state = ScanState::new();
+        let mut total_compared = 0usize;
+        for (index, module) in modules.iter().enumerate() {
+            if index >= MAX_TEXT_MODULES {
+                state.record_truncated();
+                break;
+            }
+            match check_text_module(module, &mut total_compared) {
+                TextModuleOutcome::Clean => state.record_examined(),
                 TextModuleOutcome::Diff => {
-                    decided += 1;
-                    risk = true;
+                    state.record_examined();
+                    state.record_risk();
                     break;
                 }
-                TextModuleOutcome::Unavailable => {}
+                TextModuleOutcome::Unavailable => state.record_undecidable(),
+                TextModuleOutcome::Truncated => {
+                    state.record_truncated();
+                    break;
+                }
             }
         }
-        if !risk && decided == 0 {
-            return None;
-        }
-        Some(crate::step_token(!risk))
+        state.finish()
     }
 }
 
@@ -915,9 +1076,10 @@ mod tests {
             classify_private_exec(&large_rx, true),
             PrivateExecVerdict::ExemptJitRx
         );
+        // JIT 宿主下 RWX 也绝不豁免。
         assert_eq!(
             classify_private_exec(&large_rwx, true),
-            PrivateExecVerdict::ExemptJitRwx
+            PrivateExecVerdict::SuspiciousRwx
         );
         assert_eq!(
             classify_private_exec(&large_rx, false),
@@ -928,10 +1090,20 @@ mod tests {
             PrivateExecVerdict::SuspiciousRwx
         );
 
-        let not_private = private_region(PAGE_EXECUTE_READWRITE, 0x1000, 0x1000000, MEM_COMMIT);
+        let image_rwx = private_region(PAGE_EXECUTE_READWRITE, 0x1000, MEM_IMAGE, MEM_COMMIT);
         assert_eq!(
-            classify_private_exec(&not_private, false),
+            classify_private_exec(&image_rwx, false),
+            PrivateExecVerdict::SuspiciousRwx
+        );
+        let image_rx = private_region(PAGE_EXECUTE_READ, 0x1000, MEM_IMAGE, MEM_COMMIT);
+        assert_eq!(
+            classify_private_exec(&image_rx, false),
             PrivateExecVerdict::NotApplicable
+        );
+        let mapped_rx = private_region(PAGE_EXECUTE_READ, 0x1000, MEM_MAPPED, MEM_COMMIT);
+        assert_eq!(
+            classify_private_exec(&mapped_rx, false),
+            PrivateExecVerdict::SuspiciousRx
         );
         let not_committed = private_region(PAGE_EXECUTE_READWRITE, 0x1000, MEM_PRIVATE, 0x2000);
         assert_eq!(
@@ -962,8 +1134,9 @@ mod tests {
             b"C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\clrjit.dll"
         ));
         assert!(is_jit_host_module(b"chrome.dll"));
-        assert!(is_jit_host_module(b"/usr/lib/libmono-2.0-sgen.dll"));
-        assert!(is_jit_host_module(b"MSMSCOR.DLL"));
+        assert!(is_jit_host_module(b"C:\\Windows\\mono-2.0-sgen.dll"));
+        assert!(!is_jit_host_module(b"MSMSCOR.DLL"));
+        assert!(!is_jit_host_module(b"mscorx.dll"));
         assert!(!is_jit_host_module(b"kernel32.dll"));
         assert!(!is_jit_host_module(b"ntdll.dll"));
         assert!(!is_jit_host_module(b""));
@@ -1046,7 +1219,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_cf_and_loader_ranges_cover_expected_regions() {
+    fn guard_cf_and_loader_ranges_only_exempt_precise_ranges() {
         let dirs = [
             (
                 12usize,
@@ -1064,11 +1237,13 @@ mod tests {
             ),
         ];
         let headers = headers_with_dirs(&dirs);
+        let image_base = headers.image_base;
         let mut load_config = vec![0u8; 160];
-        load_config[128..136].copy_from_slice(&0x5000u64.to_le_bytes());
+        // GuardCFFunctionTable 是 VA，而非 RVA。
+        load_config[128..136].copy_from_slice(&(image_base + 0x5000).to_le_bytes());
         load_config[136..144].copy_from_slice(&4u64.to_le_bytes());
         load_config[144..148].copy_from_slice(&0u32.to_le_bytes());
-        let guard = guard_cf_range(&load_config, true).unwrap();
+        let guard = guard_cf_range(&load_config, true, image_base).unwrap();
         assert_eq!(
             guard,
             RvaRange {
@@ -1081,28 +1256,37 @@ mod tests {
             start: 0x6040,
             end: 0x6048,
         }];
-        let merged = collect_loader_ranges(&headers, Some(&load_config), &reloc);
-        assert!(rva_exempt(0x4000, &merged));
-        assert!(rva_exempt(0x427F, &merged));
+        let merged = collect_loader_ranges(&headers, Some(&load_config), &reloc).unwrap();
+        // 数据目录不再整段豁免。
+        assert!(!rva_exempt(0x4000, &merged));
+        assert!(!rva_exempt(0x427F, &merged));
         assert!(rva_exempt(0x5008, &merged));
         assert!(rva_exempt(0x6044, &merged));
-        assert!(!rva_exempt(0x4280, &merged));
         assert!(!rva_exempt(0x5010, &merged));
 
         let mut bad = vec![0u8; 160];
-        bad[128..136].copy_from_slice(&0x5000u64.to_le_bytes());
+        bad[128..136].copy_from_slice(&(image_base + 0x5000).to_le_bytes());
         bad[136..144].copy_from_slice(&u64::MAX.to_le_bytes());
         bad[144..148].copy_from_slice(&0u32.to_le_bytes());
-        assert!(guard_cf_range(&bad, true).is_none());
+        assert!(guard_cf_range(&bad, true, image_base).is_none());
+
+        // HotPatch / DynamicValueReloc / CHPE 无法精确展开时不可判定。
+        let mut unsupported = vec![0u8; 256];
+        unsupported[0xF0..0xF4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(collect_loader_ranges(&headers, Some(&unsupported), &reloc).is_none());
+        let mut chpe = vec![0u8; 256];
+        chpe[0xC8..0xD0].copy_from_slice(&1u64.to_le_bytes());
+        assert!(collect_loader_ranges(&headers, Some(&chpe), &reloc).is_none());
     }
 
     #[test]
     fn guard_cf_range_uses_pe32_load_config_offsets() {
-        let mut load_config = vec![0u8; 128];
-        load_config[80..84].copy_from_slice(&0x6000u32.to_le_bytes());
+        let image_base = 0x1000_0000u64;
+        let mut load_config = vec![0u8; 160];
+        load_config[80..84].copy_from_slice(&((image_base + 0x6000) as u32).to_le_bytes());
         load_config[84..88].copy_from_slice(&8u32.to_le_bytes());
         load_config[88..92].copy_from_slice(&(2u32 << 28).to_le_bytes());
-        let guard = guard_cf_range(&load_config, false).unwrap();
+        let guard = guard_cf_range(&load_config, false, image_base).unwrap();
         assert_eq!(
             guard,
             RvaRange {

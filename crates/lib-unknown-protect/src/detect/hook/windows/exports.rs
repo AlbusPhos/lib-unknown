@@ -5,6 +5,8 @@
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
+#[cfg(windows)]
+use super::super::contracts::ScanState;
 use super::super::pattern::{Arch, PatchShape, classify_patch};
 use super::pe;
 use super::pe::ExportInfo;
@@ -12,13 +14,13 @@ use super::pe::ExportInfo;
 /// 比较的导出函数入口字节数（位于任务要求的 16–32 字节范围内）。
 const PROLOGUE_LEN: usize = 24;
 /// 单次 ntdll stub 探针最多比较的导出数量。
-const MAX_STUB_EXPORTS: usize = 4096;
+const MAX_STUB_EXPORTS: usize = 8192;
 /// `export_prologue` 最多扫描的系统模块数量。
-const MAX_MODULES: usize = 16;
+const MAX_MODULES: usize = 64;
 /// 每个模块最多比较的导出数量。
-const MAX_EXPORTS_PER_MODULE: usize = 1024;
+const MAX_EXPORTS_PER_MODULE: usize = 2048;
 /// 单次 `export_prologue` 最多比较的导出总数。
-const MAX_TOTAL_EXPORTS: usize = 4096;
+const MAX_TOTAL_EXPORTS: usize = 8192;
 
 /// `dbg_api_integrity` 固定清单：ntdll 调试/进程查询相关导出。
 const NTDLL_DBG_APIS: &[&str] = &[
@@ -141,19 +143,6 @@ pub(crate) fn attribute_address(exports: &[ExportInfo], rva: u32) -> Option<&Exp
 }
 
 #[poly]
-fn bytes_contain_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-#[poly]
 fn has_parent_component(path: &[u8]) -> bool {
     let mut index = 0usize;
     while index + 1 < path.len() {
@@ -169,22 +158,75 @@ fn has_parent_component(path: &[u8]) -> bool {
     false
 }
 
+#[poly]
+fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
 /// 判断路径是否位于受信任的 Windows 系统目录。
+///
+/// 仅接受绝对本机路径：可选 `\\?\\` / `\??\` 前缀后必须以盘符根目录
+/// （`X:\Windows\System32|SysWOW64|WinSxS\`）或 `\SystemRoot\System32|
+/// SysWOW64\` 开头；拒绝 UNC、相对路径、`..` 组件与仅含标记的伪造子串。
 #[poly]
 fn is_trusted_system_path(path: &str) -> bool {
     if path.is_empty() || has_parent_component(path.as_bytes()) {
         return false;
     }
-    let m32 = hide_bytes!(b"\\windows\\system32\\");
-    let m64 = hide_bytes!(b"\\windows\\syswow64\\");
-    let mwinsxs = hide_bytes!(b"\\windows\\winsxs\\");
-    let msys32 = hide_bytes!(b"\\systemroot\\system32\\");
-    let msys64 = hide_bytes!(b"\\systemroot\\syswow64\\");
-    let markers: [&[u8]; 5] = [&m32, &m64, &mwinsxs, &msys32, &msys64];
     let bytes = path.as_bytes();
+    if bytes.contains(&b'/') {
+        return false;
+    }
+    let bytes = if bytes.starts_with(b"\\\\?\\") || bytes.starts_with(b"\\??\\") {
+        &bytes[4..]
+    } else {
+        bytes
+    };
+    // 拒绝剩余 UNC / device 路径。
+    if bytes.starts_with(b"\\\\") || bytes.starts_with(b"\\??\\") {
+        return false;
+    }
+    let markers: [&[u8]; 3] = [
+        &hide_bytes!(b"\\windows\\system32\\")[..],
+        &hide_bytes!(b"\\windows\\syswow64\\")[..],
+        &hide_bytes!(b"\\windows\\winsxs\\")[..],
+    ];
+    // \SystemRoot\... 形式。
+    if starts_with_ignore_ascii_case(bytes, b"\\systemroot\\") {
+        let rest = &bytes[b"\\systemroot".len()..];
+        let sys_markers: [&[u8]; 2] = [
+            &hide_bytes!(b"\\system32\\")[..],
+            &hide_bytes!(b"\\syswow64\\")[..],
+        ];
+        return sys_markers
+            .iter()
+            .any(|marker| starts_with_ignore_ascii_case(rest, marker));
+    }
+    // 盘符绝对路径：X:\Windows\...
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
+    }
+    let after_drive = &bytes[2..];
     markers
         .iter()
-        .any(|marker| bytes_contain_ignore_ascii_case(bytes, marker))
+        .any(|marker| starts_with_ignore_ascii_case(after_drive, marker))
+}
+
+#[poly]
+fn rva_exec_span_valid(disk: &pe::PeImage, rva: u32, len: usize) -> bool {
+    let Ok(len) = u32::try_from(len) else {
+        return false;
+    };
+    disk.headers().sections.iter().any(|section| {
+        if section.characteristics & 0x2000_0000 == 0 {
+            return false;
+        }
+        let mapped_len = section.virtual_size.min(section.raw_size);
+        let Some(delta) = rva.checked_sub(section.virtual_address) else {
+            return false;
+        };
+        delta.checked_add(len).is_some_and(|end| end <= mapped_len)
+    })
 }
 
 #[poly]
@@ -271,7 +313,9 @@ fn compare_export_prologue(
     if export.forwarded || export.rva == 0 {
         return None;
     }
-    if !pe::rva_is_executable(disk, export.rva) {
+    if !pe::rva_is_executable(disk, export.rva)
+        || !rva_exec_span_valid(disk, export.rva, PROLOGUE_LEN)
+    {
         return None;
     }
     let disk_offset = pe::rva_to_offset(disk, export.rva)?;
@@ -297,23 +341,38 @@ fn compare_export_prologue(
 
 #[cfg(windows)]
 #[poly]
+fn core_failure_token() -> Option<u64> {
+    token_for(false)
+}
+
+#[cfg(windows)]
+#[poly]
 fn ntdll_stubs_windows() -> Option<u64> {
     use alloc::collections::BTreeSet;
 
     let dll_name = hide_bytes!(b"ntdll.dll");
-    let module = pe::module_by_name(&dll_name[..])?;
+    let Some(module) = pe::module_by_name(&dll_name[..]) else {
+        return None;
+    };
+    let mut state = ScanState::new();
     if !is_trusted_system_path(&module.path) {
-        return None;
+        state.record_undecidable();
+        return state.finish();
     }
-    let disk_raw = pe::read_disk_image(&module.path)?;
-    let disk = pe::parse_pe(&disk_raw)?;
+    let Some(disk_raw) = pe::read_disk_image(&module.path) else {
+        state.record_undecidable();
+        return state.finish();
+    };
+    let Some(disk) = pe::parse_pe(&disk_raw) else {
+        state.record_undecidable();
+        return state.finish();
+    };
     if disk_baseline_matches(&module, &disk) != Some(true) {
-        return None;
+        state.record_undecidable();
+        return state.finish();
     }
     let arch = current_arch();
     let mut seen_rvas = BTreeSet::new();
-    let mut compared = 0usize;
-    let mut risky = false;
 
     for export in &disk.exports {
         if export.forwarded || export.rva == 0 || !is_nt_or_zw_export(&export.name) {
@@ -323,37 +382,36 @@ fn ntdll_stubs_windows() -> Option<u64> {
             continue;
         }
         if seen_rvas.len() >= MAX_STUB_EXPORTS {
+            state.record_truncated();
             break;
         }
         if !seen_rvas.insert(export.rva) {
             continue;
         }
-        if let Some(pass) = compare_export_prologue(&module, &disk, export, arch) {
-            compared += 1;
-            if !pass {
-                risky = true;
+        match compare_export_prologue(&module, &disk, export, arch) {
+            Some(true) => state.record_examined(),
+            Some(false) => {
+                state.record_examined();
+                state.record_risk();
                 break;
             }
+            None => state.record_undecidable(),
         }
     }
-
-    if risky {
-        return token_for(false);
-    }
-    if compared == 0 {
-        return None;
-    }
-    token_for(true)
+    state.finish()
 }
 
 #[cfg(windows)]
 #[poly]
 fn export_prologue_windows() -> Option<u64> {
-    let modules = pe::enumerate_modules()?;
+    let Some(modules) = pe::enumerate_modules() else {
+        return core_failure_token();
+    };
     let arch = current_arch();
-    let mut compared = 0usize;
+    let mut state = ScanState::new();
     let mut scanned_modules = 0usize;
-    let mut risky = false;
+    let mut compared = 0usize;
+    let mut stop = false;
 
     for module in &modules {
         if !is_trusted_system_path(&module.path) {
@@ -363,19 +421,24 @@ fn export_prologue_windows() -> Option<u64> {
             continue;
         }
         if scanned_modules >= MAX_MODULES {
+            state.record_truncated();
             break;
         }
         scanned_modules += 1;
         let Some(disk_raw) = pe::read_disk_image(&module.path) else {
+            state.record_undecidable();
             continue;
         };
         let Some(disk) = pe::parse_pe(&disk_raw) else {
+            state.record_undecidable();
             continue;
         };
         if disk_baseline_matches(module, &disk) != Some(true) {
+            state.record_undecidable();
             continue;
         }
         let mut module_compared = 0usize;
+        let mut truncated = false;
         for export in &disk.exports {
             if export.forwarded || export.rva == 0 {
                 continue;
@@ -384,44 +447,47 @@ fn export_prologue_windows() -> Option<u64> {
                 continue;
             }
             if module_compared >= MAX_EXPORTS_PER_MODULE || compared >= MAX_TOTAL_EXPORTS {
+                state.record_truncated();
+                truncated = true;
                 break;
             }
             module_compared += 1;
-            if let Some(pass) = compare_export_prologue(module, &disk, export, arch) {
-                compared += 1;
-                if !pass {
-                    risky = true;
+            match compare_export_prologue(module, &disk, export, arch) {
+                Some(true) => {
+                    compared += 1;
+                    state.record_examined();
+                }
+                Some(false) => {
+                    compared += 1;
+                    state.record_examined();
+                    state.record_risk();
+                    stop = true;
                     break;
                 }
+                None => state.record_undecidable(),
             }
         }
-        if risky || compared >= MAX_TOTAL_EXPORTS {
+        if truncated || stop {
             break;
         }
     }
-
-    if risky {
-        return token_for(false);
-    }
-    if compared == 0 {
-        return None;
-    }
-    token_for(true)
+    state.finish()
 }
 
 /// 固定清单调试相关 API 序言完整性探针。
 #[cfg(windows)]
 #[poly]
 fn dbg_api_integrity_windows() -> Option<u64> {
-    let modules = pe::enumerate_modules()?;
+    let Some(modules) = pe::enumerate_modules() else {
+        return core_failure_token();
+    };
     let arch = current_arch();
     let targets: [(&[u8], &[&str]); 3] = [
         (b"ntdll.dll", NTDLL_DBG_APIS),
         (b"kernel32.dll", KERNEL32_DBG_APIS),
         (b"kernelbase.dll", KERNELBASE_DBG_APIS),
     ];
-    let mut compared = 0usize;
-    let mut risky = false;
+    let mut state = ScanState::new();
     for (module_name, apis) in targets {
         let Some(module) = modules.iter().find(|module| {
             is_trusted_system_path(&module.path)
@@ -429,43 +495,42 @@ fn dbg_api_integrity_windows() -> Option<u64> {
                     || (ends_with_dll(&module.path)
                         && module_matches_name(&module.path, module_name)))
         }) else {
+            state.record_undecidable();
             continue;
         };
         let Some(disk_raw) = pe::read_disk_image(&module.path) else {
+            state.record_undecidable();
             continue;
         };
         let Some(disk) = pe::parse_pe(&disk_raw) else {
+            state.record_undecidable();
             continue;
         };
         if disk_baseline_matches(module, &disk) != Some(true) {
+            state.record_undecidable();
             continue;
         }
         for api in apis {
             let Some(export) = pe::export_by_name(&disk, api.as_bytes()) else {
+                state.record_undecidable();
                 continue;
             };
             if export.forwarded || export.rva == 0 {
+                state.record_undecidable();
                 continue;
             }
-            if let Some(pass) = compare_export_prologue(module, &disk, &export, arch) {
-                compared += 1;
-                if !pass {
-                    risky = true;
+            match compare_export_prologue(module, &disk, &export, arch) {
+                Some(true) => state.record_examined(),
+                Some(false) => {
+                    state.record_examined();
+                    state.record_risk();
                     break;
                 }
+                None => state.record_undecidable(),
             }
         }
-        if risky {
-            break;
-        }
     }
-    if risky {
-        return token_for(false);
-    }
-    if compared == 0 {
-        return None;
-    }
-    token_for(true)
+    state.finish()
 }
 
 /// 检测 ntdll `Nt*` / `Zw*` 导出入口是否与磁盘基线一致。
@@ -650,6 +715,18 @@ mod tests {
         assert!(!is_trusted_system_path(r"C:\Windows\System32\..\evil.dll"));
         assert!(!is_trusted_system_path(r"D:\Windows\Temp\evil.dll"));
         assert!(!is_trusted_system_path(""));
+        // 未锚定的标记子串、UNC、正斜杠与越界前缀不得通过。
+        assert!(!is_trusted_system_path(
+            r"C:\Users\evil\windows\system32\ntdll.dll"
+        ));
+        assert!(!is_trusted_system_path(
+            r"\\server\share\Windows\System32\ntdll.dll"
+        ));
+        assert!(!is_trusted_system_path(
+            r"\SystemRoot\Windows\System32\ntdll.dll"
+        ));
+        assert!(!is_trusted_system_path(r"C:/Windows/System32/ntdll.dll"));
+        assert!(!is_trusted_system_path(r"\\?\UNC\server\share\ntdll.dll"));
 
         assert!(ends_with_dll("ntdll.dll"));
         assert!(ends_with_dll("KERNEL32.DLL"));

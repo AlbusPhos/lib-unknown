@@ -190,11 +190,16 @@ type ReadProcessMemoryFn = unsafe extern "system" fn(
     read: *mut usize,
 ) -> i32;
 
+/// 解析系统导出函数指针。
+///
+/// # Safety
+///
+/// 调用方必须保证 `T` 与 `ascii_nul` 对应导出的真实 system ABI 一致。
 #[cfg(windows)]
 #[poly]
-fn resolve_win_fn<T: Copy>(ascii_nul: &[u8]) -> Option<T> {
+unsafe fn resolve_win_fn<T: Copy>(ascii_nul: &[u8]) -> Option<T> {
     let name = core::ffi::CStr::from_bytes_with_nul(ascii_nul).ok()?;
-    // SAFETY: 每个调用点传入的 `T` 都与 `name` 对应导出的 system ABI 一致。
+    // SAFETY: 调用方保证 `T` 与 `name` 对应导出的 system ABI 一致。
     unsafe { lib_unknown_sys::resolve::resolve_now::<T>(name) }
 }
 
@@ -207,8 +212,12 @@ fn read_process_memory_windows(addr: usize, out: &mut [u8]) -> Option<usize> {
     if addr == 0 {
         return None;
     }
-    let get_current = resolve_win_fn::<GetCurrentProcessFn>(&hide_bytes!(b"GetCurrentProcess\0"))?;
-    let read_process = resolve_win_fn::<ReadProcessMemoryFn>(&hide_bytes!(b"ReadProcessMemory\0"))?;
+    // SAFETY: 两个函数指针类型与对应 Win32 API 的 system ABI 一致。
+    let get_current =
+        unsafe { resolve_win_fn::<GetCurrentProcessFn>(&hide_bytes!(b"GetCurrentProcess\0")) }?;
+    // SAFETY: 同上。
+    let read_process =
+        unsafe { resolve_win_fn::<ReadProcessMemoryFn>(&hide_bytes!(b"ReadProcessMemory\0")) }?;
     // SAFETY: `GetCurrentProcess` 无参数并返回当前进程伪句柄。
     let process = unsafe { get_current() };
     let mut read = 0usize;
@@ -405,7 +414,9 @@ fn image_size_from_header(base: usize) -> Option<usize> {
         return None;
     }
     let size = read_mem_u32(opt.checked_add(0x38)?)? as usize;
-    (size > 0).then_some(size)
+    (0x40..=MAX_MODULE_IMAGE_SIZE)
+        .contains(&size)
+        .then_some(size)
 }
 
 #[cfg(windows)]
@@ -478,14 +489,17 @@ fn enumerate_modules_windows() -> Option<Vec<LoadedModule>> {
             if size == 0 {
                 size = image_size_from_header(base).unwrap_or(0);
             }
-            if size != 0 {
-                modules.push(LoadedModule {
-                    base,
-                    size,
-                    name,
-                    path,
-                });
+            // 非法/超限 SizeOfImage 不使用无界范围，也不静默丢弃模块：
+            // 以 size = 0 保留条目，让各探针按不可判定处理。
+            if !(0x40..=MAX_MODULE_IMAGE_SIZE).contains(&size) {
+                size = 0;
             }
+            modules.push(LoadedModule {
+                base,
+                size,
+                name,
+                path,
+            });
         }
         if next == 0 || next == head || next == link {
             break;
