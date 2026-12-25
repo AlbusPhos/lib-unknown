@@ -9,6 +9,9 @@
 //! 本模块不提供权重、评分、启发式阈值或聚合函数；需要组合多个探针时，
 //! 由调用方自行合并令牌并决定策略。
 
+use lib_unknown_rand as _;
+use lib_unknown_sys as _;
+
 mod cpuid;
 mod devices;
 mod firmware;

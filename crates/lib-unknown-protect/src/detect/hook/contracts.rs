@@ -1,13 +1,82 @@
-//! 冻结的跨模块共享类型与读取接口。
-//!
-//! 本文件由集成者独占维护；子模块只能使用其中定义的契约，不得修改。
+//! 跨模块共享类型、读取接口与单探针扫描结果收尾规则。
 
 #![allow(dead_code, missing_docs)]
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub(crate) type ProbeFn = fn() -> Option<u64>;
+use lib_unknown_polymorphism::poly;
+
+/// 单个探针的扫描状态，用于统一 `risk` / `None` / `pass` 收尾语义。
+///
+/// - 确认风险或扫描预算截断：`Some(false)` 风险令牌；
+/// - 辅助数据缺失/不匹配/无法判定（且无 risk/截断）：`None`；
+/// - 完成至少一次检查且无上述情况：`Some(true)` 通过令牌。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScanState {
+    risk: bool,
+    truncated: bool,
+    undecidable: bool,
+    examined: usize,
+}
+
+impl ScanState {
+    /// 新建空扫描状态。
+    #[poly]
+    pub(crate) const fn new() -> Self {
+        Self {
+            risk: false,
+            truncated: false,
+            undecidable: false,
+            examined: 0,
+        }
+    }
+
+    /// 记录确认命中风险（`false` 令牌语义）。
+    #[poly]
+    pub(crate) fn record_risk(&mut self) {
+        self.risk = true;
+    }
+
+    /// 记录扫描预算/上限导致的截断（按风险编码）。
+    #[poly]
+    pub(crate) fn record_truncated(&mut self) {
+        self.truncated = true;
+    }
+
+    /// 记录不可判定原因（辅助模块缺失、版本不匹配、解析失败等）。
+    #[poly]
+    pub(crate) fn record_undecidable(&mut self) {
+        self.undecidable = true;
+    }
+
+    /// 记录一次完成的对象检查。
+    #[poly]
+    pub(crate) fn record_examined(&mut self) {
+        self.examined = self.examined.saturating_add(1);
+    }
+
+    /// 合并另一个状态（仅用于同一探针内部多个分支的汇总）。
+    #[poly]
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.risk |= other.risk;
+        self.truncated |= other.truncated;
+        self.undecidable |= other.undecidable;
+        self.examined = self.examined.saturating_add(other.examined);
+    }
+
+    /// 按统一规则收尾为探针返回值。
+    #[poly]
+    pub(crate) fn finish(self) -> Option<u64> {
+        if self.risk || self.truncated {
+            Some(crate::step_token(false))
+        } else if self.undecidable || self.examined == 0 {
+            None
+        } else {
+            Some(crate::step_token(true))
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
@@ -118,4 +187,34 @@ pub struct MemoryRegion {
 
 pub(crate) trait ByteReader {
     fn read(&self, addr: usize, out: &mut [u8]) -> Option<usize>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib_unknown_opaque::verify;
+
+    #[test]
+    fn scan_state_finish_semantics() {
+        assert!(ScanState::new().finish().is_none());
+
+        let mut pass = ScanState::new();
+        pass.record_examined();
+        assert!(verify(pass.finish().expect("pass token")).unwrap().0);
+
+        let mut undecided = ScanState::new();
+        undecided.record_examined();
+        undecided.record_undecidable();
+        assert!(undecided.finish().is_none());
+
+        let mut trunc = ScanState::new();
+        trunc.record_examined();
+        trunc.record_truncated();
+        assert!(!verify(trunc.finish().expect("risk token")).unwrap().0);
+
+        let mut risk = ScanState::new();
+        risk.record_risk();
+        risk.record_undecidable();
+        assert!(!verify(risk.finish().expect("risk token")).unwrap().0);
+    }
 }

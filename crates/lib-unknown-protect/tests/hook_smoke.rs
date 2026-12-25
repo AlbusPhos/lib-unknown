@@ -2,9 +2,8 @@
 
 //! `detect::hook` 公开 API 冒烟测试。
 //!
-//! 这些测试只验证冻结 API 的可调用性、`Option<u64>` 令牌契约、纯分类函数不
-//! panic 以及夹具可用性；故意不断言具体 patch 分类结果，以便在 foundation
-//! 占位实现与后续真实实现上都能通过。具体黄金向量断言由集成后的实现测试补充。
+//! 这些测试只验证公开 API 的可调用性、`Option<u64>` 令牌契约、纯分类函数不
+//! panic 以及夹具可用性；具体黄金向量断言由对应模块的单元测试覆盖。
 
 #![cfg(feature = "protect-hook")]
 #![allow(missing_docs)]
@@ -15,7 +14,6 @@ mod golden_patches;
 mod headers;
 
 use lib_unknown_opaque::verify;
-use lib_unknown_protect::detect::hook::check;
 use lib_unknown_protect::detect::hook::pattern::{
     Arch, Confidence, Framework, PatchInfo, PatchShape, classify_patch,
 };
@@ -44,13 +42,109 @@ fn assert_patch_info_fields(info: PatchInfo) {
     let _: Option<Framework> = framework;
 }
 
+type ProbeCase = (&'static str, fn() -> Option<u64>);
+
 #[test]
-fn check_does_not_panic_and_returns_none_or_valid_token() {
-    for n in [0u8, 1, 2, 3, 5, 8, u8::MAX] {
-        if let Some(token) = check(n) {
+fn independent_probes_return_none_or_valid_tokens() {
+    let probes: &[ProbeCase] = &[
+        (
+            "hook.unix.maps",
+            lib_unknown_protect::detect::hook::unix::maps::maps,
+        ),
+        (
+            "hook.unix.maps_suspicious",
+            lib_unknown_protect::detect::hook::unix::maps::maps_suspicious,
+        ),
+        (
+            "hook.unix.anonymous_rwx",
+            lib_unknown_protect::detect::hook::unix::maps::anonymous_rwx,
+        ),
+        (
+            "hook.unix.unexpected_libs",
+            lib_unknown_protect::detect::hook::unix::maps::unexpected_libs,
+        ),
+        (
+            "hook.unix.fd",
+            lib_unknown_protect::detect::hook::unix::fd::fd,
+        ),
+        (
+            "hook.linux.prologue_self",
+            lib_unknown_protect::detect::hook::linux::integrity::prologue_self,
+        ),
+        (
+            "hook.linux.prologue_libs",
+            lib_unknown_protect::detect::hook::linux::integrity::prologue_libs,
+        ),
+        (
+            "hook.linux.text_integrity",
+            lib_unknown_protect::detect::hook::linux::integrity::text_integrity,
+        ),
+        (
+            "hook.linux.page_private",
+            lib_unknown_protect::detect::hook::linux::smaps::page_private,
+        ),
+        (
+            "hook.linux.got",
+            lib_unknown_protect::detect::hook::linux::got::got,
+        ),
+        (
+            "hook.android.named_pages",
+            lib_unknown_protect::detect::hook::android::named_pages,
+        ),
+        (
+            "hook.android.maps_features",
+            lib_unknown_protect::detect::hook::android::maps_features,
+        ),
+        (
+            "hook.android.plt_got",
+            lib_unknown_protect::detect::hook::android::plt_got,
+        ),
+        (
+            "hook.macos.text_permissions",
+            lib_unknown_protect::detect::hook::macos::text_permissions,
+        ),
+        (
+            "hook.macos.dyld_images",
+            lib_unknown_protect::detect::hook::macos::dyld_images,
+        ),
+        (
+            "hook.macos.csops_status",
+            lib_unknown_protect::detect::hook::macos::csops_status,
+        ),
+        (
+            "hook.windows.ntdll_stubs",
+            lib_unknown_protect::detect::hook::windows::exports::ntdll_stubs,
+        ),
+        (
+            "hook.windows.export_prologue",
+            lib_unknown_protect::detect::hook::windows::exports::export_prologue,
+        ),
+        (
+            "hook.windows.dbg_api_integrity",
+            lib_unknown_protect::detect::hook::windows::exports::dbg_api_integrity,
+        ),
+        (
+            "hook.windows.eat",
+            lib_unknown_protect::detect::hook::windows::tables::eat,
+        ),
+        (
+            "hook.windows.iat",
+            lib_unknown_protect::detect::hook::windows::tables::iat,
+        ),
+        (
+            "hook.windows.private_exec_pages",
+            lib_unknown_protect::detect::hook::windows::memory::private_exec_pages,
+        ),
+        (
+            "hook.windows.text_integrity",
+            lib_unknown_protect::detect::hook::windows::memory::text_integrity,
+        ),
+    ];
+    for (name, probe) in probes {
+        if let Some(token) = probe() {
             assert!(
                 verify(token).is_ok(),
-                "check({n}) returned a token that failed verification"
+                "{name} returned a token that failed verification"
             );
         }
     }

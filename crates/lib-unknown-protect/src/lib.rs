@@ -51,8 +51,9 @@ fn step_token(pass: bool) -> u64 {
     lib_unknown_opaque::cfg_if!(pass, { opaque_true!() }, { opaque_false!() })
 }
 
-/// 将一步探针令牌按逻辑与合并进聚合令牌。
+/// 合并单个复合探针内部多个步骤的令牌。
 ///
+/// 本函数仅供单个探针内部组合多个子步骤结果使用（不跨探针聚合）：
 /// 任意一步为 `false`（发现风险）时合并结果保持 `false`；令牌校验失败
 /// （例如被篡改）时强制回退为 `false` 语义令牌（fail-closed）。
 #[cfg(any(
@@ -83,6 +84,7 @@ pub mod detect;
     any(
         feature = "protect-dbg",
         feature = "protect-sandbox",
+        feature = "protect-vm",
         feature = "protect-hook"
     )
 ))]

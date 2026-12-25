@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! 以对齐表格打印 `detect::hook` 聚合入口与 `pattern::classify_patch` 的当前结果。
+//! 以对齐表格打印独立 `detect::hook` 探针与 `pattern::classify_patch` 的当前结果。
 //!
 //! 运行：
 //!
@@ -10,33 +10,15 @@
 //!
 //! 表格列为 `probe` 与 `status`：`pass` 表示检查通过、无风险，`risk` 表示命中
 //! 风险或检测到可疑 patch 形态，`none` 表示无法判定（含 `Option::None` 与当前
-//! 分类器尚未识别的形态），`error` 表示令牌校验失败。具体分类结果取决于
-//! `pattern` 实现与运行环境，本示例不解释探针命中的具体攻击来源。
-
-#[cfg(feature = "protect-hook")]
-use lib_unknown_opaque::verify;
+//! 分类器尚未识别的形态），`error` 表示令牌校验失败。下方四个
+//! `pattern.classify_patch.*` 行使用内置的**合成示例字节**，因此预期输出为
+//! `risk`，不代表当前进程存在注入；具体结果仍取决于 `pattern` 实现。
 
 #[cfg(feature = "protect-hook")]
 use lib_unknown_protect::detect::hook::pattern::{Arch, PatchShape, classify_patch};
 
 #[cfg(feature = "protect-hook")]
-use lib_unknown_protect::detect::hook::check;
-
-#[cfg(feature = "protect-hook")]
 type Row = (&'static str, &'static str);
-
-#[cfg(feature = "protect-hook")]
-fn report_token(rows: &mut Vec<Row>, name: &'static str, token: Option<u64>) {
-    let status = match token {
-        None => "none",
-        Some(token) => match verify(token) {
-            Ok((true, _)) => "pass",
-            Ok((false, _)) => "risk",
-            Err(_) => "error",
-        },
-    };
-    rows.push((name, status));
-}
 
 #[cfg(feature = "protect-hook")]
 fn report_patch(rows: &mut Vec<Row>, name: &'static str, bytes: &[u8], arch: Arch) {
@@ -95,9 +77,6 @@ fn report_hook() {
     const ARM_LDR_PC: [u8; 4] = [0x04, 0xF0, 0x1F, 0xE5];
 
     let mut rows = Vec::new();
-    report_token(&mut rows, "detect.hook.check(0)", check(0));
-    report_token(&mut rows, "detect.hook.check(1)", check(1));
-    report_token(&mut rows, "detect.hook.check(3)", check(3));
     report_patch(
         &mut rows,
         "pattern.classify_patch.x64_rel32_jmp",

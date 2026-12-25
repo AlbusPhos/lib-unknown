@@ -8,7 +8,6 @@ pub mod dyld;
 #[cfg(target_os = "macos")]
 use alloc::vec::Vec;
 use lib_unknown_binfmt::macho;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 
 /// 自身主镜像的解析结果与 slide。
@@ -208,32 +207,6 @@ pub fn csops_status() -> Option<u64> {
     encode(macos_csops_status())
 }
 
-/// 执行一轮 macOS hook 探针并返回聚合令牌。
-///
-/// 依次运行 [`text_permissions`]、[`dyld_images`] 与 [`csops_status`]，把所有
-/// 可判定结果按逻辑与合并（任一命中风险则整体为 `false`）；全部不可判定或非
-/// macOS 平台返回 `None`。参数 `n` 当前忽略，保留用于与其它平台聚合接口保持
-/// 一致。
-///
-/// # Panics
-///
-/// 本函数不 panic。
-#[must_use]
-#[poly]
-pub fn check(n: u8) -> Option<u64> {
-    let _ = n;
-    let probes: [fn() -> Option<u64>; 3] = [text_permissions, dyld_images, csops_status];
-    let mut ret = opaque_true!();
-    let mut decided = false;
-    for probe in probes {
-        if let Some(token) = probe() {
-            crate::merge_token(&mut ret, token);
-            decided = true;
-        }
-    }
-    if decided { Some(ret) } else { None }
-}
-
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::*;
@@ -241,7 +214,7 @@ mod macos_tests {
 
     #[test]
     fn probes_return_verifiable_tokens_when_decidable() {
-        for token in [text_permissions(), dyld_images(), csops_status(), check(3)]
+        for token in [text_permissions(), dyld_images(), csops_status()]
             .into_iter()
             .flatten()
         {
@@ -259,7 +232,6 @@ mod tests {
         assert!(text_permissions().is_none());
         assert!(dyld_images().is_none());
         assert!(csops_status().is_none());
-        assert!(check(3).is_none());
     }
 
     fn image_with_segments(segments: alloc::vec::Vec<macho::Segment>) -> macho::MachOImage {

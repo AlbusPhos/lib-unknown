@@ -528,49 +528,38 @@ pub(crate) fn unexpected_modules(baseline: &[String], current: &[String]) -> Vec
     found
 }
 
-/// 判断模块路径是否为常见兼容残留库（`librt` / `libpthread` / `libm` / `libdl`）。
+/// 显式采集当前可执行模块集合作为后续 [`unexpected_libs()`] 比较基线。
+///
+/// 应在进程启动早期、第三方库加载前调用；重复调用会覆盖旧基线。
+/// 读取 `/proc/self/maps` 失败、超出读取上限或基线锁竞争时返回 `None`。
+#[must_use]
 #[poly]
-pub(crate) fn is_legacy_residual_lib(path: &str) -> bool {
-    let name = map_basename(path).as_bytes();
-    let prefixes: [&[u8]; 4] = [
-        &hide_bytes!(b"librt")[..],
-        &hide_bytes!(b"libpthread")[..],
-        &hide_bytes!(b"libm")[..],
-        &hide_bytes!(b"libdl")[..],
-    ];
-    for prefix in prefixes {
-        if let Some(rest) = name.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(b".") || rest.starts_with(b"-"))
-        {
-            return true;
-        }
-    }
-    false
+pub fn init_baseline() -> Option<()> {
+    let current = capture_modules(&read_self_maps()?);
+    let mut guard = MODULE_BASELINE.try_lock()?;
+    *guard = Some(current);
+    Some(())
 }
 
-/// 返回 `modules` 中命中兼容残留库名称的路径（排序去重）。
+/// 清除已建立的模块基线；之后 [`unexpected_libs()`] 将返回 `None` 直到再次调用
+/// [`init_baseline()`]。
+#[must_use]
 #[poly]
-pub(crate) fn residual_legacy_libs(modules: &[String]) -> Vec<String> {
-    let mut found: Vec<String> = modules
-        .iter()
-        .filter(|path| is_legacy_residual_lib(path))
-        .cloned()
-        .collect();
-    found.sort();
-    found.dedup();
-    found
+pub fn reset_baseline() -> Option<()> {
+    let mut guard = MODULE_BASELINE.try_lock()?;
+    *guard = None;
+    Some(())
 }
 
-/// 比较当前模块与首次调用建立的启动模块基线；首次调用返回 `None`。
+/// 比较当前可执行模块与 [`init_baseline()`] 建立的显式基线。
+///
+/// 未初始化基线（或已 [`reset_baseline()`]）时返回 `None`；基线存在时若发现
+/// 基线之外的新模块返回风险令牌（校验为 `false`），否则返回通过令牌。
 #[must_use]
 #[poly]
 pub fn unexpected_libs() -> Option<u64> {
     let current = capture_modules(&read_self_maps()?);
-    let mut guard = MODULE_BASELINE.try_lock()?;
-    if guard.is_none() {
-        *guard = Some(current);
-        return None;
-    }
+    let guard = MODULE_BASELINE.try_lock()?;
     let baseline = guard.as_ref()?;
     let unexpected = unexpected_modules(baseline, &current);
     Some(crate::step_token(unexpected.is_empty()))
@@ -852,21 +841,6 @@ a000-b000 --xp 00000000 00:00 0\n";
         );
         assert!(unexpected_modules(&current, &current).is_empty());
         assert!(unexpected_modules(&current, &baseline).is_empty());
-
-        assert!(is_legacy_residual_lib("/usr/lib/librt.so.1"));
-        assert!(is_legacy_residual_lib("/usr/lib/libpthread-2.31.so"));
-        assert!(is_legacy_residual_lib("/system/lib64/libm.so"));
-        assert!(is_legacy_residual_lib("/usr/lib/libdl.so.2"));
-        assert!(!is_legacy_residual_lib("/usr/lib/libmagic.so.1"));
-        assert!(!is_legacy_residual_lib("/usr/lib/libnormal.so"));
-        assert_eq!(
-            residual_legacy_libs(&current),
-            alloc::vec![
-                String::from("/usr/lib/libm.so.6"),
-                String::from("/usr/lib/libpthread.so.0"),
-                String::from("/usr/lib/librt.so.1")
-            ]
-        );
     }
 
     #[test]
@@ -890,11 +864,21 @@ a000-b000 --xp 00000000 00:00 0\n";
     }
 
     #[test]
-    fn unexpected_libs_token_verifies_when_decidable() {
-        for _ in 0..2 {
-            if let Some(token) = unexpected_libs() {
+    fn unexpected_libs_requires_explicit_baseline() {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let _ = reset_baseline();
+            assert!(unexpected_libs().is_none());
+            if init_baseline().is_some() {
+                let token = unexpected_libs().expect("baseline initialized");
                 assert!(verify(token).is_ok());
             }
+            let _ = reset_baseline();
+            assert!(unexpected_libs().is_none());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            assert!(unexpected_libs().is_none());
         }
     }
 }

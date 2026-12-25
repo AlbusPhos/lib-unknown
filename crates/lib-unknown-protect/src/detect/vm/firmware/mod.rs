@@ -13,9 +13,27 @@ mod acpi_windows;
     all(test, unix)
 ))]
 mod arm64_dt;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 mod linux;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 mod sysfs_hypervisor;
 #[cfg(windows)]
 mod windows;
@@ -59,7 +77,16 @@ pub fn arm64_dt_hypervisor() -> Option<u64> {
 /// `false`）；文件存在且为空 / 全空白时返回通过令牌（校验为 `true`，未暴露）。
 /// 路径不存在、读取失败、非 Linux/Android 平台或截断导致无法判定时返回
 /// `None`。
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 #[poly]
 pub fn sysfs_hypervisor_type() -> Option<u64> {
     sysfs_hypervisor::sysfs_hypervisor_type()
@@ -67,8 +94,17 @@ pub fn sysfs_hypervisor_type() -> Option<u64> {
 
 /// 检查 Linux/Android `/sys/hypervisor/type` 是否暴露 hypervisor 类型。
 ///
-/// 当前平台不是 Linux / Android，返回 `None`（无法判定）。
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// 当前平台不是受支持的 Linux / Android 架构，返回 `None`（无法判定）。
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+)))]
 #[poly]
 pub fn sysfs_hypervisor_type() -> Option<u64> {
     None
@@ -98,7 +134,16 @@ pub fn windows_acpi_hypervisor_vendor() -> Option<u64> {
 /// 除外）或可能截断时返回 `None`（无法判定）；缺失或空字段按空值参与；
 /// `board_vendor` 读取失败忽略并按空值处理。至少一个关键字段成功读取且非空
 /// 时才给出判定，否则返回 `None`。
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 #[poly]
 pub fn dmi_fingerprint() -> Option<u64> {
     linux::dmi_fingerprint()
@@ -116,7 +161,19 @@ pub fn dmi_fingerprint() -> Option<u64> {
 /// 检查 DMI/SMBIOS 是否暴露已知虚拟平台标识。
 ///
 /// 当前实现平台不可用或无法判定时返回 `None`。
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(not(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    windows
+)))]
 #[poly]
 pub fn dmi_fingerprint() -> Option<u64> {
     None

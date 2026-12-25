@@ -153,9 +153,6 @@ fn report_dbg() {
         );
     }
 
-    // `n = 3` 使 Linux/Android 聚合覆盖全部补充探针（其它平台忽略该参数）。
-    report(&mut rows, "detect.dbg.check", dbg::check(3));
-
     print_table("detect::dbg", &rows);
     flush_stdout();
 }

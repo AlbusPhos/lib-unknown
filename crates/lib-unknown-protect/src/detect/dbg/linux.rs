@@ -6,10 +6,8 @@
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
 //!
-//! [`ptrace_traceme`] 会 fork 子进程并要求单线程启动阶段，因此不参与
-//! [`check`](crate::detect::dbg::check) 的默认聚合，只能单独调用。聚合函数
-//! `check` 本身在没有可判定探针时也返回 `None`，调用方不应把 `None`
-//! 当作「检查通过」。
+//! [`ptrace_traceme`] 会 fork 子进程并要求单线程启动阶段，需单独调用。
+//! 本模块不提供聚合入口，调用方不应把 `None` 当作「检查通过」。
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -360,7 +358,7 @@ fn seize_exit_outcome(exit_code: i32) -> Option<bool> {
 /// 子进程已被外部回收（`ESRCH` / `ECHILD`，此时不发送信号）或未能成功回收
 /// 时均返回 `None`。本实现尽力避免遗留僵尸进程，但依赖下方前置条件。
 ///
-/// 本探针不在 [`check`](crate::detect::dbg::check) 的默认聚合中，需要单独调用。
+/// 本探针需要单独调用。
 ///
 /// # 前置条件
 ///

@@ -436,55 +436,6 @@ pub fn prologue_libs() -> Option<u64> {
     }
 }
 
-/// 聚合自身与关键系统库的序言完整性探针。
-///
-/// 调用 [`prologue_self`] 与 [`prologue_libs`]，任一返回 `Some(token)` 时用
-/// `merge_token` 按逻辑与合并；返回 `None` 的子探针不参与判定，两个都不可判定
-/// 时返回 `None`。校验令牌为 `true` 表示全部可判定序言一致，`false` 表示差异。
-///
-/// # Panics
-///
-/// 本函数不 panic。
-#[poly]
-pub fn prologue() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        let mut ret = lib_unknown_opaque::opaque_true!();
-        let mut judged = false;
-        if let Some(token) = prologue_self() {
-            crate::merge_token(&mut ret, token);
-            judged = true;
-        }
-        if let Some(token) = prologue_libs() {
-            crate::merge_token(&mut ret, token);
-            judged = true;
-        }
-        if judged { Some(ret) } else { None }
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
-}
-
 /// 比较当前进程可读文件型可执行段与磁盘镜像，屏蔽重定位字节。
 #[poly]
 pub fn text_integrity() -> Option<u64> {
