@@ -80,6 +80,28 @@ protect-vm = [
     "lib-unknown-sys/sys-auto-open",
 ]
 
+# 运行时 hook / 完整性探针；默认关闭的高危对抗特性。
+protect-hook = [
+    "alloc",
+    "dep:lib-unknown-errors",
+    "dep:lib-unknown-hide",
+    "dep:lib-unknown-lock",
+    "dep:lib-unknown-opaque",
+    "dep:lib-unknown-rand",
+    "dep:lib-unknown-sys",
+    "lib-unknown-rand/rand-core",
+    "lib-unknown-sys/sys-unix",
+    "lib-unknown-sys/sys-win",
+    "lib-unknown-sys/env",
+    "lib-unknown-sys/fs",
+    "lib-unknown-sys/time",
+    "lib-unknown-sys/thread",
+    "lib-unknown-sys/veh",
+]
+
+# 高级 / 实验性 hook 探针（端口、线程数、时延基线等）；需显式 opt-in。
+protect-hook-advanced = ["protect-hook"]
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

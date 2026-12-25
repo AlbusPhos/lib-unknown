@@ -26,9 +26,11 @@ hash-core = [
     "dep:lib-unknown-polymorphism",
     "lib-unknown-hide/hide-lazy",
 ]
+hash-fh2612241 = ["hash-core"]
 hash-hashmap = ["hash-core"]
 hash = [
     "hash-core",
+    "hash-fh2612241",
     "hash-hashmap",
     "hash-seed",
 ]

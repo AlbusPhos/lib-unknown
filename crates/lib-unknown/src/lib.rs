@@ -83,8 +83,13 @@ pub use lib_unknown_types as types;
 /// 混淆密码（AAC2612181 / AAC2612182 系列）、RFC 8439 ChaCha20 与填充/置换原语。详见 [`crypto`]。
 pub use lib_unknown_crypto as crypto;
 
-#[cfg(any(feature = "hash", feature = "hash-core", feature = "hash-hashmap",))]
-/// 轻量多泳道乘法链哈希与无 std 定容哈希表。详见 [`hash`]。
+#[cfg(any(
+    feature = "hash",
+    feature = "hash-core",
+    feature = "hash-fh2612241",
+    feature = "hash-hashmap",
+))]
+/// 轻量多泳道乘法链哈希、定容哈希表与 128 位模糊哈希。详见 [`hash`]。
 pub use lib_unknown_hash as hash;
 
 #[cfg(any(

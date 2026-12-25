@@ -152,9 +152,11 @@ crypto = [
 ]
 
 hash-core = ["lock", "dep:lib-unknown-hash", "lib-unknown-hash/hash-core"]
+hash-fh2612241 = ["hash-core", "lib-unknown-hash/hash-fh2612241"]
 hash-hashmap = ["hash-core", "lib-unknown-hash/hash-hashmap"]
 hash = [
     "hash-core",
+    "hash-fh2612241",
     "hash-hashmap",
     "lib-unknown-hash/hash-seed",
 ]

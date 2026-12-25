@@ -20,6 +20,10 @@ use lib_unknown_hide::hide_array_lazy;
 #[cfg(feature = "hash-hashmap")]
 pub mod hashmap;
 
+/// 128 位轻量模糊哈希 `fh2612241`。
+#[cfg(feature = "hash-fh2612241")]
+pub mod fh2612241;
+
 hide_array_lazy!(static C : u64 = [0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9, 31, 13, 27, 41]);
 
 /// 32 字节分块的多泳道乘法链哈希器（兼容 `core::hash::Hasher`）。
