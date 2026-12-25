@@ -234,6 +234,21 @@ fn report_vm() {
     );
     report(
         &mut rows,
+        "detect.vm.windows_scsi_vbox_device",
+        vm::windows_scsi_vbox_device(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_vbox_usb_device",
+        vm::windows_vbox_usb_device(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_storage_vbox_ident",
+        vm::windows_storage_vbox_ident(),
+    );
+    report(
+        &mut rows,
         "detect.vm.arm64_dt_hypervisor",
         vm::arm64_dt_hypervisor(),
     );
@@ -246,6 +261,21 @@ fn report_vm() {
         &mut rows,
         "detect.vm.windows_acpi_hypervisor_vendor",
         vm::windows_acpi_hypervisor_vendor(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_acpi_oem_fingerprint",
+        vm::windows_acpi_oem_fingerprint(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_guest_additions_registry",
+        vm::windows_guest_additions_registry(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_guest_additions_files",
+        vm::windows_guest_additions_files(),
     );
     report(
         &mut rows,

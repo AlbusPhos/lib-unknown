@@ -3,6 +3,8 @@
 use lib_unknown_polymorphism::poly;
 
 #[cfg(windows)]
+mod acpi_oem_windows;
+#[cfg(windows)]
 mod acpi_windows;
 #[cfg(any(
     all(
@@ -125,6 +127,27 @@ pub fn windows_acpi_hypervisor_vendor() -> Option<u64> {
 #[cfg(not(windows))]
 #[poly]
 pub fn windows_acpi_hypervisor_vendor() -> Option<u64> {
+    None
+}
+
+/// 检查 Windows 原始 ACPI 表的 OEM ID / OEM Table ID 是否命中 VirtualBox。
+///
+/// 仅 Windows 上运行真实探针：只读读取 FACP/DSDT/XSDT/APIC/TPM2/SSDT，校验
+/// 签名、长度、revision 与 checksum，精确匹配 `VBOX  ` OEM ID 或 `VBOX*`
+/// Table ID（保留尾空格，不匹配 `VBOX__` 注册表表示）；API 失败、表畸形或全部
+/// 表缺失返回 `None`。非 Windows 平台返回 `None`。
+#[cfg(windows)]
+#[poly]
+pub fn windows_acpi_oem_fingerprint() -> Option<u64> {
+    acpi_oem_windows::windows_acpi_oem_fingerprint()
+}
+
+/// 检查 Windows 原始 ACPI 表的 OEM ID / OEM Table ID 是否命中 VirtualBox。
+///
+/// 当前平台不是 Windows，返回 `None`。
+#[cfg(not(windows))]
+#[poly]
+pub fn windows_acpi_oem_fingerprint() -> Option<u64> {
     None
 }
 

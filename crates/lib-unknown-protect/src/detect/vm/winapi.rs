@@ -198,3 +198,16 @@ pub(super) unsafe fn resolve_system_dll<T: Copy>(dll: &[u8], symbol: &[u8]) -> O
     // SAFETY: 已校验尺寸，调用方保证 `T` 与该导出的真实 ABI 一致。
     Some(unsafe { mem::transmute_copy(&proc) })
 }
+
+/// 从进程启动时已加载的 kernel32/kernelbase 精确解析一个导出函数指针。
+///
+/// # Safety
+///
+/// 调用方必须保证 `T` 与 `symbol` 对应导出的真实 ABI 签名完全一致。
+#[poly]
+pub(super) unsafe fn resolve_kernel32<T: Copy>(symbol: &[u8]) -> Option<T> {
+    let symbol = hidden_cstr(symbol)?;
+    // SAFETY: 调用方保证 `T` 与目标导出 ABI 一致；kernel32/kernelbase 是进程
+    // 启动时已加载的系统模块。
+    unsafe { resolve_now(symbol) }
+}
