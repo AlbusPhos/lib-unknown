@@ -119,30 +119,23 @@ fn read_model_verdict(sysctlbyname: SysctlbynameFn) -> Option<bool> {
 ///
 /// 返回 `Some(token)` 时，令牌校验为 `true` 表示未发现虚拟化，`false` 表示
 /// 检测到 hypervisor 或 Apple Virtualization 机型标识；`sysctlbyname`
-/// 无法解析或两个键都不可判定时返回 `None`。非 macOS 平台返回 `None`。
+/// 无法解析或两个键都不可判定时返回 `None`。仅 macOS 目标编译与导出。
 #[poly]
 pub fn hypervisor_present() -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: `sysctlbyname` 的真实 ABI 为
-        // `int sysctlbyname(const char *, void *, size_t *, const void *, size_t)`，
-        // 与 `SysctlbynameFn` 的参数、返回类型及 C 调用约定完全一致；
-        // `resolve_now` 仅返回已加载导出地址的函数指针。
-        let sysctlbyname =
-            unsafe { lib_unknown_sys::resolve::resolve_now::<SysctlbynameFn>(c"sysctlbyname") }?;
+    // SAFETY: `sysctlbyname` 的真实 ABI 为
+    // `int sysctlbyname(const char *, void *, size_t *, const void *, size_t)`，
+    // 与 `SysctlbynameFn` 的参数、返回类型及 C 调用约定完全一致；
+    // `resolve_now` 仅返回已加载导出地址的函数指针。
+    let sysctlbyname =
+        unsafe { lib_unknown_sys::resolve::resolve_now::<SysctlbynameFn>(c"sysctlbyname") }?;
 
-        let vmm = read_vmm_present(sysctlbyname);
-        let model = read_model_verdict(sysctlbyname);
-        let risk = vmm.is_some_and(|present| !vmm_present_passes(present)) || model == Some(true);
-        if vmm.is_none() && model.is_none() {
-            return None;
-        }
-        Some(crate::step_token(!risk))
+    let vmm = read_vmm_present(sysctlbyname);
+    let model = read_model_verdict(sysctlbyname);
+    let risk = vmm.is_some_and(|present| !vmm_present_passes(present)) || model == Some(true);
+    if vmm.is_none() && model.is_none() {
+        return None;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+    Some(crate::step_token(!risk))
 }
 
 #[cfg(test)]
@@ -184,13 +177,6 @@ mod tests {
         if let Some(token) = hypervisor_present() {
             assert!(verify(token).is_ok());
         }
-    }
-
-    /// 非 macOS 平台没有实现，始终返回 `None`。
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn probe_returns_none_off_macos() {
-        assert!(hypervisor_present().is_none());
     }
 
     /// macOS 上实际查询 sysctl；不要求宿主是物理机，仅校验令牌。

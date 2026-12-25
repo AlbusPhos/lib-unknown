@@ -9,13 +9,11 @@
 //!
 //! # 平台支持
 //!
-//! 时钟漂移探针依赖 `lib-unknown-sys` 的 `time` / `thread` 模块，仅在
-//! `lib-unknown-sys` 支持的 Linux / Android / macOS / Windows 目标上有真实实现；
-//! 其它目标（如 `wasm32-unknown-unknown`、`x86_64-unknown-none` 等裸机目标）
-//! 上 [`clock_drift()`](crate::detect::sandbox::clock_drift) 仍可正常编译，但返回 `None`（无法判定）。
+//! 时钟漂移探针依赖 `lib-unknown-sys` 的 `time` / `thread` 模块，仅在受支持的
+//! Linux / Android / macOS / Windows 架构上编译并导出；其它目标不提供该探针。
 
 // 显式引用可选依赖，避免在不受支持的目标上启用 protect-sandbox 时被判定为
-// 未使用依赖；支持目标上的真实实现同样使用这两个 crate。
+// 未使用依赖。
 use lib_unknown_rand as _;
 use lib_unknown_sys as _;
 
@@ -431,8 +429,8 @@ mod imp {
     }
 }
 
-/// 时钟探针的降级实现：当前目标没有可用的时钟与休眠原语。
-#[cfg(not(any(
+/// 导出时钟漂移探针（仅受支持目标）。
+#[cfg(any(
     all(
         any(target_os = "linux", target_os = "android"),
         any(
@@ -451,19 +449,5 @@ mod imp {
         windows,
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
     )
-)))]
-mod imp {
-    use lib_unknown_polymorphism::poly;
-
-    /// 时钟漂移检测：当前目标无法判定，返回 `None`。
-    ///
-    /// `lib-unknown-sys` 的 `time` / `thread` 模块在当前目标不可用，无法采样
-    /// 单调时钟、墙钟或休眠时长。支持的目标上会返回不透明谓词令牌。
-    #[must_use]
-    #[poly]
-    pub fn clock_drift() -> Option<u64> {
-        None
-    }
-}
-
+))]
 pub use imp::clock_drift;

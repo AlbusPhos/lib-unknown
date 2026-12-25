@@ -453,35 +453,9 @@ pub(super) struct ScannedMaps {
     pub(super) own_exe: Option<String>,
 }
 
-/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时的统一编码：
-/// Linux / Android 受支持架构上按风险令牌，其它目标返回 `None`。
+/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按风险编码。
 pub(super) fn core_failure() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        Some(crate::step_token(false))
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    Some(crate::step_token(false))
 }
 
 /// 读取并解析自身 `/proc/self/maps`；读取不完整、畸形或为空时返回 `None`。

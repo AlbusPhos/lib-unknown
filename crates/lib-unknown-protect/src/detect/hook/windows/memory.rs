@@ -777,20 +777,13 @@ fn jit_host_present() -> bool {
 /// 扫描私有可执行页（RX / RWX），对已知 JIT 宿主保守豁免。
 #[poly]
 pub fn private_exec_pages() -> Option<u64> {
-    #[cfg(not(windows))]
-    {
-        None
+    let Some(scan) = scan_private_regions(jit_host_present()) else {
+        return None;
+    };
+    if scan.truncated || !scan.findings.is_empty() {
+        return Some(crate::step_token(false));
     }
-    #[cfg(windows)]
-    {
-        let Some(scan) = scan_private_regions(jit_host_present()) else {
-            return None;
-        };
-        if scan.truncated || !scan.findings.is_empty() {
-            return Some(crate::step_token(false));
-        }
-        Some(crate::step_token(true))
-    }
+    Some(crate::step_token(true))
 }
 
 #[cfg(windows)]
@@ -958,43 +951,36 @@ fn check_text_module(module: &LoadedModule, total_compared: &mut usize) -> TextM
 /// 比较已加载模块的可执行节磁盘基线与此进程内存映像。
 #[poly]
 pub fn text_integrity() -> Option<u64> {
-    #[cfg(not(windows))]
-    {
-        None
-    }
-    #[cfg(windows)]
-    {
-        use crate::detect::hook::contracts::ScanState;
+    use crate::detect::hook::contracts::ScanState;
 
-        let Some(modules) = pe::enumerate_modules() else {
-            return Some(crate::step_token(false));
-        };
-        if modules.is_empty() {
-            return Some(crate::step_token(false));
+    let Some(modules) = pe::enumerate_modules() else {
+        return Some(crate::step_token(false));
+    };
+    if modules.is_empty() {
+        return Some(crate::step_token(false));
+    }
+    let mut state = ScanState::new();
+    let mut total_compared = 0usize;
+    for (index, module) in modules.iter().enumerate() {
+        if index >= MAX_TEXT_MODULES {
+            state.record_truncated();
+            break;
         }
-        let mut state = ScanState::new();
-        let mut total_compared = 0usize;
-        for (index, module) in modules.iter().enumerate() {
-            if index >= MAX_TEXT_MODULES {
+        match check_text_module(module, &mut total_compared) {
+            TextModuleOutcome::Clean => state.record_examined(),
+            TextModuleOutcome::Diff => {
+                state.record_examined();
+                state.record_risk();
+                break;
+            }
+            TextModuleOutcome::Unavailable => state.record_undecidable(),
+            TextModuleOutcome::Truncated => {
                 state.record_truncated();
                 break;
             }
-            match check_text_module(module, &mut total_compared) {
-                TextModuleOutcome::Clean => state.record_examined(),
-                TextModuleOutcome::Diff => {
-                    state.record_examined();
-                    state.record_risk();
-                    break;
-                }
-                TextModuleOutcome::Unavailable => state.record_undecidable(),
-                TextModuleOutcome::Truncated => {
-                    state.record_truncated();
-                    break;
-                }
-            }
         }
-        state.finish()
     }
+    state.finish()
 }
 
 #[cfg(test)]

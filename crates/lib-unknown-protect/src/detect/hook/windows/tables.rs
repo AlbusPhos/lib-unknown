@@ -1405,38 +1405,31 @@ fn check_iat_module(
 /// 校验已加载模块内存导出表（EAT）与磁盘基线。
 #[poly]
 pub fn eat() -> Option<u64> {
-    #[cfg(not(windows))]
-    {
-        None
-    }
-    #[cfg(windows)]
-    {
-        use crate::detect::hook::contracts::ScanState;
+    use crate::detect::hook::contracts::ScanState;
 
-        let Some(modules) = pe::enumerate_modules() else {
-            return Some(crate::step_token(false));
-        };
-        if modules.is_empty() {
-            return Some(crate::step_token(false));
+    let Some(modules) = pe::enumerate_modules() else {
+        return Some(crate::step_token(false));
+    };
+    if modules.is_empty() {
+        return Some(crate::step_token(false));
+    }
+    let mut state = ScanState::new();
+    for (index, module) in modules.iter().enumerate() {
+        if index >= MAX_MODULES_EAT {
+            state.record_truncated();
+            break;
         }
-        let mut state = ScanState::new();
-        for (index, module) in modules.iter().enumerate() {
-            if index >= MAX_MODULES_EAT {
-                state.record_truncated();
+        match check_eat_module(module) {
+            EatModuleVerdict::Clean => state.record_examined(),
+            EatModuleVerdict::Risk => {
+                state.record_examined();
+                state.record_risk();
                 break;
             }
-            match check_eat_module(module) {
-                EatModuleVerdict::Clean => state.record_examined(),
-                EatModuleVerdict::Risk => {
-                    state.record_examined();
-                    state.record_risk();
-                    break;
-                }
-                EatModuleVerdict::Unavailable => state.record_undecidable(),
-            }
+            EatModuleVerdict::Unavailable => state.record_undecidable(),
         }
-        state.finish()
     }
+    state.finish()
 }
 
 /// 校验已加载模块 IAT 槽值与自解析 EAT 期望地址一致。
@@ -1445,55 +1438,48 @@ pub fn eat() -> Option<u64> {
 /// 单独无法发现，建议同时调用 [`eat`]）。未知/被跳过模块按不可判定计。
 #[poly]
 pub fn iat() -> Option<u64> {
-    #[cfg(not(windows))]
-    {
-        None
+    let Some(modules) = pe::enumerate_modules() else {
+        return Some(crate::step_token(false));
+    };
+    if modules.is_empty() {
+        return Some(crate::step_token(false));
     }
-    #[cfg(windows)]
-    {
-        let Some(modules) = pe::enumerate_modules() else {
-            return Some(crate::step_token(false));
-        };
-        if modules.is_empty() {
-            return Some(crate::step_token(false));
-        }
-        if modules.len() > MAX_MODULES_IAT {
-            return Some(crate::step_token(false));
-        }
-        let order = prioritized_modules(&modules);
-        let module_ranges = collect_module_ranges(&modules);
-        let is_wow64 = detect_wow64();
-        let mut cache: BTreeMap<usize, Option<LoadedExports>> = BTreeMap::new();
-        let mut verified = 0usize;
-        let mut risk = 0usize;
-        let mut unknown = 0usize;
-        let mut undecidable = false;
-        let mut truncated = false;
-        for index in order {
-            let counts = check_iat_module(
-                &modules[index],
-                &modules,
-                &module_ranges,
-                &mut cache,
-                is_wow64,
-            );
-            verified = verified.saturating_add(counts.verified);
-            risk = risk.saturating_add(counts.risk);
-            unknown = unknown.saturating_add(counts.unknown);
-            undecidable |= counts.undecidable;
-            truncated |= counts.truncated;
-            if risk > 0 || truncated {
-                break;
-            }
-        }
+    if modules.len() > MAX_MODULES_IAT {
+        return Some(crate::step_token(false));
+    }
+    let order = prioritized_modules(&modules);
+    let module_ranges = collect_module_ranges(&modules);
+    let is_wow64 = detect_wow64();
+    let mut cache: BTreeMap<usize, Option<LoadedExports>> = BTreeMap::new();
+    let mut verified = 0usize;
+    let mut risk = 0usize;
+    let mut unknown = 0usize;
+    let mut undecidable = false;
+    let mut truncated = false;
+    for index in order {
+        let counts = check_iat_module(
+            &modules[index],
+            &modules,
+            &module_ranges,
+            &mut cache,
+            is_wow64,
+        );
+        verified = verified.saturating_add(counts.verified);
+        risk = risk.saturating_add(counts.risk);
+        unknown = unknown.saturating_add(counts.unknown);
+        undecidable |= counts.undecidable;
+        truncated |= counts.truncated;
         if risk > 0 || truncated {
-            return Some(crate::step_token(false));
+            break;
         }
-        if verified == 0 || unknown > 0 || undecidable {
-            return None;
-        }
-        Some(crate::step_token(true))
     }
+    if risk > 0 || truncated {
+        return Some(crate::step_token(false));
+    }
+    if verified == 0 || unknown > 0 || undecidable {
+        return None;
+    }
+    Some(crate::step_token(true))
 }
 
 #[cfg(test)]

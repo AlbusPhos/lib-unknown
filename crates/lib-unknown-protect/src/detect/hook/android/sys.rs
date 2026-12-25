@@ -19,14 +19,6 @@ pub(super) fn read_limited(path: &CStr, limit: usize) -> Option<BoundedRead> {
     crate::detect::hook::unix::procfs::read_limited(path, limit)
 }
 
-/// 非 Linux / Android 目标不执行系统调用，读取总是无法判定。
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-#[lib_unknown_polymorphism::poly]
-pub(super) fn read_limited(path: &CStr, limit: usize) -> Option<BoundedRead> {
-    let _ = (path, limit);
-    None
-}
-
 /// 读取自身可执行文件路径（`/proc/self/exe`）。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[lib_unknown_polymorphism::poly]
@@ -39,11 +31,4 @@ pub(super) fn self_exe_path() -> Option<String> {
         return None;
     }
     core::str::from_utf8(&buf[..len]).ok().map(String::from)
-}
-
-/// 非 Linux / Android 目标不读取 `/proc/self/exe`。
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-#[lib_unknown_polymorphism::poly]
-pub(super) fn self_exe_path() -> Option<String> {
-    None
 }

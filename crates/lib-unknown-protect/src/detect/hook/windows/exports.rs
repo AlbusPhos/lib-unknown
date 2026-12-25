@@ -537,42 +537,21 @@ fn dbg_api_integrity_windows() -> Option<u64> {
 #[must_use]
 #[poly]
 pub fn ntdll_stubs() -> Option<u64> {
-    #[cfg(windows)]
-    {
-        ntdll_stubs_windows()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    ntdll_stubs_windows()
 }
 
 /// 比较已加载系统 DLL 导出入口前 24 字节与磁盘基线。
 #[must_use]
 #[poly]
 pub fn export_prologue() -> Option<u64> {
-    #[cfg(windows)]
-    {
-        export_prologue_windows()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    export_prologue_windows()
 }
 
 /// 比较固定调试 API 清单的导出序言与磁盘基线。
 #[must_use]
 #[poly]
 pub fn dbg_api_integrity() -> Option<u64> {
-    #[cfg(windows)]
-    {
-        dbg_api_integrity_windows()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    dbg_api_integrity_windows()
 }
 
 #[cfg(test)]
@@ -732,13 +711,5 @@ mod tests {
         assert!(ends_with_dll("KERNEL32.DLL"));
         assert!(!ends_with_dll("ntdll"));
         assert!(!ends_with_dll("dll"));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn public_probes_return_none_off_windows() {
-        assert!(ntdll_stubs().is_none());
-        assert!(export_prologue().is_none());
-        assert!(dbg_api_integrity().is_none());
     }
 }

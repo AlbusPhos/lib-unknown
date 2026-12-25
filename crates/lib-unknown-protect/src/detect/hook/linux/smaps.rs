@@ -583,29 +583,22 @@ pub(crate) fn smaps_regions_are_clean(regions: &[SmapsRegion], self_exe: Option<
 /// 检查可执行映射是否残留私有脏页 / CoW 或具有可写可执行权限。
 #[poly]
 pub fn page_private() -> Option<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/smaps\0");
-        let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-        let Some(outcome) = read_proc_limited(path, SMAPS_READ_LIMIT) else {
-            return Some(crate::step_token(false));
-        };
-        if !outcome.is_complete() {
-            return Some(crate::step_token(false));
-        }
-        let Some(regions) = parse_smaps(&outcome.bytes) else {
-            return Some(crate::step_token(false));
-        };
-        let self_exe = current_exe_path();
-        Some(crate::step_token(smaps_regions_are_clean(
-            &regions,
-            self_exe.as_deref(),
-        )))
+    let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/smaps\0");
+    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
+    let Some(outcome) = read_proc_limited(path, SMAPS_READ_LIMIT) else {
+        return Some(crate::step_token(false));
+    };
+    if !outcome.is_complete() {
+        return Some(crate::step_token(false));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        None
-    }
+    let Some(regions) = parse_smaps(&outcome.bytes) else {
+        return Some(crate::step_token(false));
+    };
+    let self_exe = current_exe_path();
+    Some(crate::step_token(smaps_regions_are_clean(
+        &regions,
+        self_exe.as_deref(),
+    )))
 }
 
 #[cfg(test)]

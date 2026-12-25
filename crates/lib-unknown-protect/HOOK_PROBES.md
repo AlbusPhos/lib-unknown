@@ -5,7 +5,7 @@
 - `Ok((true, _))`：检查通过，未发现风险；
 - `Ok((false, _))`：命中风险，或**核心进程视图**被截断 / 畸形 / 缺失 / 扫描预算耗尽；
 - `Err(_)`：令牌损坏或被篡改，应按 fail-closed 处理；
-- `None`：平台不支持、权限不足、单个辅助模块不可读 / 版本漂移 / 解析失败 / 未知符号，或缺少足够证据，**不得当作通过**。
+- `None`：运行时无法判定（权限不足、单个辅助模块不可读 / 版本漂移 / 解析失败 / 未知符号，或缺少足够证据），**不得当作通过**；平台专属模块仅在受支持的当前 OS/架构上编译与导出，不提供桩探针。
 
 本模块**不提供跨探针聚合、评分或策略入口**；调用方按需分别调用独立探针，需要组合时自行使用 `lib_unknown_opaque::token_and` 等原语。
 
@@ -24,8 +24,8 @@
 | 模块 | 探针 / 公开函数 | 平台 | 检测内容 |
 |:-----|:----------------|:-----|:---------|
 | `pattern` | `classify_patch`、`classify_patch_at`、`classify_patch_window`、`classify_patch_window_at`、`decode_arm64`、`match_framework` | 全平台（纯逻辑） | 入口 patch 形态分类、hot-patch 窗口、ARM64 解码、框架二级证据匹配 |
-| `unix::maps` | `maps`、`maps_suspicious`、`anonymous_rwx`、`unexpected_libs`、`init_baseline`、`reset_baseline` | Linux / Android（其它平台 `None`） | `/proc/self/maps` 可疑映射、匿名 RWX、显式基线差集 |
-| `unix::fd` | `fd` | Linux / Android 受支持架构 | `/proc/self/fd` 注入 / hook 库残留 |
+| `unix::maps` | `maps`、`maps_suspicious`、`anonymous_rwx`、`unexpected_libs`、`init_baseline`、`reset_baseline` | 仅 Linux / Android 受支持架构 | `/proc/self/maps` 可疑映射、匿名 RWX、显式基线差集 |
+| `unix::fd` | `fd` | 仅 Linux / Android 受支持架构 | `/proc/self/fd` 注入 / hook 库残留 |
 | `linux::integrity` | `prologue_self`、`prologue_libs`、`text_integrity` | Linux / Android 受支持架构 | 函数序言与全可执行 `PT_LOAD` 段磁盘↔内存比对 |
 | `linux::smaps` | `page_private` | Linux / Android | 可执行映射私有脏页 / 匿名页 / RWX 残留 |
 | `linux::got` | `got` | Linux / Android 受支持架构 | ELF GOT/PLT 槽重定向与符号归属校验 |
@@ -49,7 +49,7 @@
 ### `unix::maps`
 
 - 严格解析 `/proc/self/maps`：空行跳过；任一非空行字段缺失、非法（地址范围、权限、设备号、inode）或没有有效映射时解析失败。读取上限 **512 KiB**；达到上限未到 EOF 视为截断。
-- 核心视图不可读/畸形/超限时，在受支持的 Linux / Android 架构上返回风险令牌（`Some(false)`）；其它平台与架构返回 `None`。
+- 核心视图不可读/畸形/超限时返回风险令牌（`Some(false)`）；该模块仅在受支持的 Linux / Android 架构编译。
 - `maps` / `maps_suspicious`（行为别名）：风险条件包括 basename 命中注入/hook 关键词（`frida*`、`gadget.so`、`linjector`、`memfd:frida`、`gum-js`、`xposed`/`lsposed`/`edxposed`、`magisk`/`riru`/`zygisk`、`sandhook`、`xhook`、`substrate`、`qemu`、`valgrind`，ASCII 大小写不敏感，按 basename 匹配）、Android 命名页（bytehook / shadowhook 精确名单）、可执行 `memfd:`（`memfd:jit-cache` 仅私有 `rwxp` 且大小严格超过 8 MiB 判可疑）、可执行 `(deleted)` 文件映射。`maps` 不把单纯匿名 RWX 归入 `maps`（由 `anonymous_rwx` 单独暴露）。
 - `anonymous_rwx`：命中非 JIT 豁免的匿名私有 `rwxp` 映射（`[anon:dalvik-jit-code-cache]`、`[anon:dalvik-zygote-jit-code-cache]` 等精确名单除外；非精确 `[anon:dalvik-*]` 前缀不豁免）。
 - `init_baseline` / `reset_baseline` / `unexpected_libs`：基线必须显式初始化；未初始化或已 reset 时 `unexpected_libs()` 返回 `None`。基线采集当前可执行、非匿名、非 `memfd:` 的文件映射路径并排序去重；`unexpected_libs` 报告基线之外的新模块。重复 `init_baseline` 覆盖旧基线；锁竞争返回 `None`。
@@ -59,7 +59,7 @@
 
 - 枚举 `/proc/self/fd`（上限 **65,536** 条，单 fd 路径缓冲 64 B，符号链接目标缓冲 1024 B）。核心目录打开/枚举失败、条目名非十进制或超限、路径拼接异常编码为风险（`Some(false)`）。
 - 仅匹配 basename 中明确关键词（`frida` 系列、`gadget`、`linjector`、`memfd:frida`、`gum-js`、`xposed`、`magisk`、`zygisk`、`substrate` 等，ASCII 大小写不敏感，支持 ` (deleted)` 后缀）；普通 `socket:`、`pipe:`、`anon_inode:`、`/dev/null` 与目录名含关键词的路径不命中。
-- 单个 fd 在枚举后消失（`ENOENT`）跳过；其它 `readlink` 失败或目标被截断记为不可判定：若其它 fd 无风险则返回 `None`，不会给通过令牌。`EINTR` 最多重试 16 次。非 Linux/Android 或不受支持的架构返回 `None`。
+- 单个 fd 在枚举后消失（`ENOENT`）跳过；其它 `readlink` 失败或目标被截断记为不可判定：若其它 fd 无风险则返回 `None`，不会给通过令牌。`EINTR` 最多重试 16 次。该探针仅在受支持的 Linux/Android 架构编译。
 
 ## `linux` / `android`
 
@@ -73,7 +73,7 @@
 ### `linux::smaps`（`page_private`）
 
 - 通过 `/proc/self/smaps` 解析（上限 **4 MiB**）检查可执行映射：可写可执行、可执行页含 `Anonymous > 0` 或 `Private_Dirty > 0` 视为风险（CoW / 瞬态 patch 残留），但精确 JIT 名单（`[anon:dalvik-jit-code-cache]`、`[anon:dalvik-zygote-jit-code-cache]`、`/memfd:jit-cache`）与 `[vdso]`/`[vsyscall]` 按规则豁免；自身可执行文件映射的私有脏页仅在路径与 **唯一 (dev_major, dev_minor, inode)** 身份匹配时豁免，同路径出现多个不同身份则禁用豁免。`.data` 等非可执行页的私有脏页不报。
-- 核心 `/proc/self/smaps` 读取失败、截断或解析失败返回风险（`Some(false)`）；`self_exe` 读不到只关闭自身路径豁免，不影响判定。`Shared_Dirty` 已记录但**不参与**风险判断（共享库共享脏页常见且来源不可归因，避免误报）；非 Linux/Android 返回 `None`。
+- 核心 `/proc/self/smaps` 读取失败、截断或解析失败返回风险（`Some(false)`）；`self_exe` 读不到只关闭自身路径豁免，不影响判定。`Shared_Dirty` 已记录但**不参与**风险判断（共享库共享脏页常见且来源不可归因，避免误报）；该探针仅在受支持的 Linux/Android 架构编译。
 - 已知边界：瞬态 patch 若已完成 CoW 且未留私有脏页可能漏报；读取窗口与目标进程行为存在竞态。
 
 ### `linux::got`（`got`）
@@ -85,25 +85,25 @@
   - `Inconclusive`：IFUNC（符号或目标 IFUNC）、IRELATIVE、弱符号/版本化符号的不匹配、未知/歧义归属、打包重定位（`DT_ANDROID_REL/RELA/RELR`）等；
   - `Risk`：可执行目标落在匿名 / 私有 RWX / memfd / deleted / 未映射等风险映射、自解不匹配、目标模块符号解析不匹配等。
 - 允许模块默认由当前普通文件映射构造，按 **路径 + (dev_major, dev_minor, inode)** 强绑定；`deleted`、`memfd:`、inode=0 与匿名映射不在允许集合内。单文件 128 MiB、模块上限 128、总 ELF 读取 256 MiB、GOT 槽上限 262,144；超预算或扫描截断编码为风险。
-- 最终判定：有风险或截断 → `Some(false)`；存在任何 `Inconclusive`、无槽位、无可解析模块或 clean 为 0 → `None`；否则通过。核心 `/proc/self/maps` 读取失败视为风险（`Some(false)`）。非 Linux/Android 或不受支持架构返回 `None`。
+- 最终判定：有风险或截断 → `Some(false)`；存在任何 `Inconclusive`、无槽位、无可解析模块或 clean 为 0 → `None`；否则通过。核心 `/proc/self/maps` 读取失败视为风险（`Some(false)`）。该探针仅在受支持的 Linux/Android 架构编译。
 - 已知边界：IFUNC/版本化符号与 stripped 二进制只能返回 `None`；GOT 槽与磁盘节区合法写入可能产生 `Inconclusive`；`/proc/self/mem` 与 `/proc/self/maps` 的读取存在时序窗口。
 
 ### `android`
 
-- `named_pages`：检查 ByteHook / ShadowHook 精确命名匿名页（`[anon:bytehook-plt-trampolines]`、`[anon:bytehook-stack]`、`[anon:shadowhook-enter]`、`[anon:shadowhook-hub-trampo]`、`[anon:shadowhook-hub-stack]`、`[anon:shadowhook-island]`，兼容无 `anon:` 前缀与 ` (deleted)`）；核心 `/proc/self/maps` 不可读/畸形/超限在受支持 Linux/Android 架构上返回风险，其它平台 `None`。
+- `named_pages`：检查 ByteHook / ShadowHook 精确命名匿名页（`[anon:bytehook-plt-trampolines]`、`[anon:bytehook-stack]`、`[anon:shadowhook-enter]`、`[anon:shadowhook-hub-trampo]`、`[anon:shadowhook-hub-stack]`、`[anon:shadowhook-island]`，兼容无 `anon:` 前缀与 ` (deleted)`）；核心 `/proc/self/maps` 不可读/畸形/超限返回风险；仅在受支持的 Linux/Android 架构编译。
 - `maps_features`：在解析 maps 后检查关键词（basename 匹配 20+ 框架名，含 `bytehook`/`shadowhook`/`dobby`/`sandhook`/`xhook`）、匿名 RWX、`memfd:`、`(deleted)` 可执行文件与命名页。规则优先级：已知框架关键词优先于 JIT 豁免；仅精确 ART/Dalvik JIT 匿名名与 `memfd:jit-cache`（≤8 MiB 或非私有 rwxp 时豁免，r-xp `jit-cache` 不报）豁免；普通 `memfd:` 仅可执行映射报风险；`(deleted)` 仅可执行映射报风险；`/dev/ashmem`、`/dev/zero` 与 `[anon:...]` 按匿名规则处理；自身可执行路径（忽略 `(deleted)`）豁免。核心失败风险编码同 `named_pages`。`parse_maps`、`classify_maps_region`、`has_maps_features`、`named_page_of`、`has_named_pages` 可单独使用。
 - `plt_got` / `plt_got_with_policy(policy)`：默认 `AppAndThirdPartyOnly` 仅检查 app 与第三方路径模块，避免平台 linker namespace 合法解析差异误报；`All` 检查全部有路径模块。定义源来自全部可执行模块（不受观察策略限制），按路径 + dev/inode 校验身份，跨模块槽一致、DT_SYMTAB 自解对照与目标归属三重校验。单个槽错误不丢弃整个模块；版本不一致/解析失败/无候选为不可判定（`None`），候选或定义模块/文件/字节预算截断（64 候选、128 定义模块、单文件 32 MiB、总 256 MiB）与核心 maps 失败编码为风险。`parse_*` 辅助函数支持 `DPtrSemantics`、`ModuleNamespace`、`Normalize` 等纯逻辑测试。不做 ART/Java 层检测。
 
 ## `macos`
 
-- `text_permissions`：解析自身主镜像（`_dyld_get_image_header(0)`）Mach-O 头，静态校验 `__TEXT` 与可选 `__TEXT_EXEC` 段为 `R+X`（不可写），再通过 `mach_vm_region`（`VM_REGION_BASIC_INFO_64`）按 slide 查询运行时实际保护，要求 `READ|EXECUTE` 且无 `WRITE`；任一查询失败/符号缺失返回 `None`，权限异常返回风险。非 macOS 返回 `None`。
+- `text_permissions`：解析自身主镜像（`_dyld_get_image_header(0)`）Mach-O 头，静态校验 `__TEXT` 与可选 `__TEXT_EXEC` 段为 `R+X`（不可写），再通过 `mach_vm_region`（`VM_REGION_BASIC_INFO_64`）按 slide 查询运行时实际保护，要求 `READ|EXECUTE` 且无 `WRITE`；任一查询失败/符号缺失返回 `None`，权限异常返回风险。仅在 macOS x86_64/aarch64 编译。
 - `dyld_images`：枚举 `_dyld_image_count`（上限 8192，单路径 4096 B），跳过主镜像（index 0）路径，按绝对路径、临时目录前缀（`/tmp/`、`/private/tmp/`、`/var/tmp/`、`/private/var/tmp/`、`/dev/fd/`）与框架关键词（`frida`、`gadget`、`dobby`、`substrate`、`substitute`、`cycript`、`libhooker`、`ellekit`、`tweak`、`inject`、`memfd`、`shadowhook`、`bytehook`，大小写不敏感）判定可疑路径；工具链/路径读取失败或未知数量超限返回 `None`，命中返回风险。
 - `csops_status`：读取 `csops(CS_OPS_STATUS)`（优先裸系统调用 169，失败回退 `resolve_now` 的 libSystem `csops`）；未置 `CS_VALID` 或置位 `CS_DEBUGGED` 判风险，`CS_ADHOC` 本身不判风险。查询失败返回 `None`。
-- 已知边界：`dyld_images` 是路径关键词启发式，可能漏报改名注入或对自定义目录合法库误报；`csops` 仅反映状态标志，不验证 CodeDirectory 页哈希；非 macOS 全部 `None`。
+- 已知边界：`dyld_images` 是路径关键词启发式，可能漏报改名注入或对自定义目录合法库误报；`csops` 仅反映状态标志，不验证 CodeDirectory 页哈希；macOS 模块仅在 macOS x86_64/aarch64 编译。
 
 ## `windows`
 
-Windows 探针仅 Windows 编译真实实现，非 Windows 返回 `None`。模块枚举上限 **1024**、路径/宽字符串上限等由 `pe.rs` 约束；受信任系统路径仅接受绝对本机盘符或 `\SystemRoot\` 下的 `System32` / `SysWOW64` / `WinSxS`，拒绝 UNC、相对路径、`..` 与正斜杠。
+Windows 模块与探针仅在 Windows x86_64/x86/aarch64 上编译导出。模块枚举上限 **1024**、路径/宽字符串上限等由 `pe.rs` 约束；受信任系统路径仅接受绝对本机盘符或 `\SystemRoot\` 下的 `System32` / `SysWOW64` / `WinSxS`，拒绝 UNC、相对路径、`..` 与正斜杠。
 
 ### `windows::exports`
 
@@ -128,12 +128,12 @@ Windows 探针仅 Windows 编译真实实现，非 Windows 返回 `None`。模�
 
 | 环境 / 目标 | 验证状态 | 说明 |
 |:------------|:---------|:-----|
-| Linux x86_64 | 单元测试 + 集成冒烟 + 本地运行 `examples/report.rs` / `examples/hook_report.rs` | 已覆盖解析器夹具、身份绑定、预算/截断、GOT IFUNC/lazy、模式分类黄金向量与 `ScanState` 契约；`got`/`prologue*`/`text_integrity` 在本机 btrfs 设备号不一致时返回 `None`（测试按“若可判定则必须通过”断言） |
+| Linux x86_64 | 单元测试 + 集成冒烟 + 本地运行 `examples/report.rs`（含 `synthetic.pattern.*` 合成样本行） | 已覆盖解析器夹具、身份绑定、预算/截断、GOT IFUNC/lazy、模式分类黄金向量与 `ScanState` 契约；`got`/`prologue*`/`text_integrity` 在本机 btrfs 设备号不一致时返回 `None`（测试按“若可判定则必须通过”断言） |
 | Linux 原生期望矩阵 | `#[ignore]` 或环境门控测试 | `vm::insn_x87`、`vm::insn_simd`、`vm::insn_aarch64` 的原生通过性测试需真机 CPU 特性（使用 `cargo test -p lib-unknown-protect --all-features -- --ignored` 手动运行）；`dbg::windows` 需干净原生 Windows |
 | Android | 交叉编译检查（如 `aarch64-linux-android`）+ 纯逻辑单测 | 运行期 maps / 命名页 / PLT-GOT 需 Android 真机或模拟器验证 |
 | macOS | 交叉编译检查（`x86_64-apple-darwin` / `aarch64-apple-darwin`）+ 纯逻辑单测 | `__TEXT`/runtime `mach_vm_region`、dyld、csops 需 macOS CI 或真机验证 |
 | Windows | 交叉编译检查（`x86_64-pc-windows-gnu` 等）+ 纯逻辑单测 | 导出/EAT/IAT/内存/`text_integrity` 与 WMF 需 Windows CI 或真机验证 |
-| `wasm32` / `none` 等裸目标 | 交叉 `cargo check` | hook 系统探针返回 `None` 或按 cfg 编译 |
+| `wasm32` / `none` 等裸目标 | 交叉 `cargo check` | 平台专属 hook 探针不编译；仅保留平台无关 `pattern` 纯逻辑 |
 | 特性组合 | 默认（`protect-dbg`）、`protect-sandbox`、`protect-vm`、`protect-hook` 单独启用检查 | `protect-hook` 本身总是启用 `alloc` 与 `binfmt` 对应格式解析 |
 
 常用本地命令：
@@ -143,8 +143,7 @@ Windows 探针仅 Windows 编译真实实现，非 Windows 返回 `None`。模�
 cargo test -p lib-unknown-protect --all-features --locked
 # 手动运行原生 / 模拟器期望矩阵（需满足测试注释的宿主条件）
 cargo test -p lib-unknown-protect --all-features --locked -- --ignored
-# 示例（hook_report 底部 synthetic.* 为合成样本，预期 risk）
-cargo run -p lib-unknown-protect --example hook_report --features protect-hook
+# 示例（report 的 detect::hook 表底部 synthetic.* 为合成样本，预期 risk）
 cargo run -p lib-unknown-protect --example report --all-features
 ```
 
@@ -161,7 +160,6 @@ cargo run -p lib-unknown-protect --example report --all-features
 ## 相关文档
 
 - [README.md](README.md)：公开接口、特性标志、平台支持与 VM/沙箱探针勘误（含 `bt_flags` 的 Intel SDM 规范误读说明、`x87_control_word_anomaly` 语义、`clock_drift` 加速盲区、`wmf::check` 契约）。
-- [examples/hook_report.rs](examples/hook_report.rs)：独立 hook 探针与合成 pattern 样本报告（`synthetic.*` 预期 `risk`）。
-- [examples/report.rs](examples/report.rs)：`dbg` / `sandbox` / `vm` / `hook` 全部探针报告。
+- [examples/report.rs](examples/report.rs)：`dbg` / `sandbox` / `vm` / `hook` 全部探针报告，含 `detect::hook` 表底部的合成 pattern 样本行（`synthetic.*` 预期 `risk`）。
 - [tests/hook_smoke.rs](tests/hook_smoke.rs)：公开 API 冒烟、黄金向量、头/maps/smaps 夹具与显式基线契约测试。
 - [tests/fixtures/README.md](tests/fixtures/README.md)：静态夹具说明与预期语义。

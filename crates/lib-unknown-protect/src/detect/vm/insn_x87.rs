@@ -3,8 +3,7 @@
 //! 所有探针均在用户态执行 x87 指令，不发起系统调用、不分配堆内存、不 panic。
 //! 除只读的 `x87_control_word_anomaly` 外，其余探针每次执行前通过 `FXSAVE64`
 //! 保存当前线程的 x87/MXCSR 状态，并在异常全部屏蔽的环境中运行，返回前通过
-//! `FXRSTOR64` 恢复原状态。仅 x86_64 目标提供实现，其它架构（含 32 位 x86）
-//! 返回 `None`。
+//! `FXRSTOR64` 恢复原状态。本模块仅在 x86_64 目标编译。
 
 use lib_unknown_polymorphism::poly;
 
@@ -535,21 +534,15 @@ fn stack_overflow_x86_64() -> bool {
 /// undefined，故 `FSQRT(-1)` 忽略 `C2`。仅当全部子检查均满足时才判定通过；
 /// 若实现原样返回 ±∞、未置 `IE` 或对 `FSIN`/`FCOS` 多置 `C2`，令牌为
 /// `false`。探针在异常屏蔽的环境中执行，返回前恢复调用方的 x87/MXCSR 状态。
-/// 仅 x86_64 目标提供实现，其它目标（含 32 位 x86）返回 `None`。
+/// 仅 x86_64 目标编译与提供实现。
 ///
 /// # Panics
 ///
 /// 本函数不 panic。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn fsin_inf() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        Some(crate::step_token(fsin_inf_x86_64()))
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    Some(crate::step_token(fsin_inf_x86_64()))
 }
 
 /// 检查 x87 `FPREM` 结果是否不受精度控制字段影响。
@@ -558,21 +551,15 @@ pub fn fsin_inf() -> Option<u64> {
 /// 余数都应为精确值 `0xd999999999999998:0x3fff`，且不置 precision 异常
 /// （`PE=0`）并在单次迭代内完成（`C2=0`）。若实现按 PC 舍入余数或置 `PE`，
 /// 令牌为 `false`。探针在异常屏蔽的环境中执行，返回前恢复调用方的
-/// x87/MXCSR 状态。仅 x86_64 目标提供实现，其它目标（含 32 位 x86）返回 `None`。
+/// x87/MXCSR 状态。仅 x86_64 目标编译与提供实现。
 ///
 /// # Panics
 ///
 /// 本函数不 panic。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn fprem_pc() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        Some(crate::step_token(fprem_pc_x86_64()))
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    Some(crate::step_token(fprem_pc_x86_64()))
 }
 
 /// 检查 x87 栈上溢与空栈弹出下溢时是否正确设置异常状态。
@@ -582,22 +569,15 @@ pub fn fprem_pc() -> Option<u64> {
 /// （`0xc000000000000000:0xffff`）。下溢：压入并弹出一个 `1.0` 后从空栈再弹出
 /// 一次，应置状态字 `IE=1` 与 `SF=1`（不要求 `C1`，原生该位为 0）。仅当上溢与
 /// 下溢两个子检查都通过时才判定通过。探针在异常屏蔽的环境中执行，返回前恢复
-/// 调用方的 x87/MXCSR 状态。仅 x86_64 目标提供实现，其它目标（含 32 位 x86）
-/// 返回 `None`。
+/// 调用方的 x87/MXCSR 状态。仅 x86_64 目标编译与提供实现。
 ///
 /// # Panics
 ///
 /// 本函数不 panic。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn stack_overflow() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        Some(crate::step_token(stack_overflow_x86_64()))
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    Some(crate::step_token(stack_overflow_x86_64()))
 }
 
 /// 检查当前线程 x87 控制字是否处于明确异常初值。
@@ -611,22 +591,16 @@ pub fn stack_overflow() -> Option<u64> {
 ///
 /// 本探针是初始/异常控制字探针；若应用主动将控制字配置为 `0x0000`，结果会
 /// 反映该配置而非运行环境异常。探针只读取控制字，不修改 x87/MXCSR 状态。
-/// 仅 x86_64 目标提供实现，其它目标（含 32 位 x86）返回 `None`。
+/// 仅 x86_64 目标编译与提供实现。
 ///
 /// # Panics
 ///
 /// 本函数不 panic。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn x87_control_word_anomaly() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let cw = read_x87_control_word();
-        Some(crate::step_token(!control_word_is_anomalous(cw)))
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    let cw = read_x87_control_word();
+    Some(crate::step_token(!control_word_is_anomalous(cw)))
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -808,18 +782,5 @@ mod tests {
             x87_mxcsr_equal(&after_cw, &expected),
             "x87_control_word_anomaly modified x87/MXCSR state"
         );
-    }
-}
-
-#[cfg(all(test, not(target_arch = "x86_64")))]
-mod tests_non_x86_64 {
-    use super::*;
-
-    #[test]
-    fn probes_return_none_off_x86_64() {
-        assert!(fsin_inf().is_none());
-        assert!(fprem_pc().is_none());
-        assert!(stack_overflow().is_none());
-        assert!(x87_control_word_anomaly().is_none());
     }
 }

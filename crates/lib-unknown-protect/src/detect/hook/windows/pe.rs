@@ -795,15 +795,4 @@ mod tests {
         assert!(module_matches("ntdll.dll", "", b"ntdll.dll"));
         assert!(!module_matches("kernel32.dll", "", b"ntdll.dll"));
     }
-
-    #[test]
-    fn non_windows_os_entry_points_return_none() {
-        #[cfg(not(windows))]
-        {
-            assert!(enumerate_modules().is_none());
-            assert!(module_by_name(b"ntdll.dll").is_none());
-            assert!(read_disk_image(r"C:\Windows\System32\ntdll.dll").is_none());
-            assert!(read_process_memory(0x1000, &mut [0u8; 4]).is_none());
-        }
-    }
 }

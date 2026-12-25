@@ -1,7 +1,5 @@
 //! AArch64 指令语义探针。
 
-use lib_unknown_polymorphism::poly;
-
 /// 仅在 AArch64 小端 Linux / Android 上启用真实探针。
 #[cfg(all(
     target_arch = "aarch64",
@@ -209,8 +207,8 @@ mod probe {
 
 /// 检查 AArch64 LSE 窄宽度有符号 min/max 的比较语义。
 ///
-/// 仅在 AArch64 小端 Linux / Android 上运行真实探针；其它平台返回 `None`。
-/// 执行前读取 `/proc/self/auxv`，解析 `AT_HWCAP` 并确认 `HWCAP_ATOMICS`
+/// 仅在 AArch64 小端 Linux / Android 上编译与运行；执行前读取
+/// `/proc/self/auxv`，解析 `AT_HWCAP` 并确认 `HWCAP_ATOMICS`
 /// 置位（ARMv8.1 LSE 原子指令可用）；读取失败、未找到 `AT_HWCAP` 或未声明
 /// LSE 特性时返回 `None`，不会在缺少特性的 CPU 上触发非法指令。
 ///
@@ -223,36 +221,21 @@ mod probe {
 ///
 /// 本函数不 panic。
 #[must_use]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android"),
+    target_endian = "little"
+))]
 #[poly]
 pub fn lse_signed_minmax() -> Option<u64> {
-    #[cfg(all(
-        target_arch = "aarch64",
-        any(target_os = "linux", target_os = "android"),
-        target_endian = "little"
-    ))]
-    let pass = probe::supported().then(probe::semantics_ok);
-    #[cfg(not(all(
-        target_arch = "aarch64",
-        any(target_os = "linux", target_os = "android"),
-        target_endian = "little"
-    )))]
-    let pass: Option<bool> = None;
-    pass.map(crate::step_token)
+    probe::supported()
+        .then(probe::semantics_ok)
+        .map(crate::step_token)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(all(
-        target_arch = "aarch64",
-        any(target_os = "linux", target_os = "android"),
-        target_endian = "little"
-    )))]
-    #[test]
-    fn returns_none_on_unsupported_platforms() {
-        assert!(lse_signed_minmax().is_none());
-    }
 
     #[cfg(all(
         target_arch = "aarch64",

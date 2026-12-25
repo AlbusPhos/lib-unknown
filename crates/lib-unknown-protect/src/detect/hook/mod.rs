@@ -11,16 +11,18 @@
 //!
 //! # 探针分组
 //!
-//! - [pattern 模块](crate::detect::hook::pattern)：平台无关的 patch 形态分类、跳转链解析、框架签名与 trampoline
+//! - `pattern` 模块：平台无关的 patch 形态分类、跳转链解析、框架签名与 trampoline
 //!   验证纯逻辑原语；
-//! - [unix 模块](crate::detect::hook::unix)：`/proc/self/maps` 与 fd 探针；
-//! - [linux 模块](crate::detect::hook::linux)：函数序言与全可执行段磁盘↔内存比对、smaps 私有页与 GOT/PLT
-//!   校验；
-//! - [windows 模块](crate::detect::hook::windows)：ntdll/导出序言 diff、固定调试 API 清单完整性、EAT/IAT
-//!   校验、私有可执行页与全 `.text` 完整性；
-//! - [macos 模块](crate::detect::hook::macos)：`__TEXT` 权限、dyld 镜像与 csops；
-//! - [android 模块](crate::detect::hook::android)：命名页、maps 特征与 PLT/GOT 三重校验。
+//! - `unix` 模块（Linux / Android 受支持架构）：`/proc/self/maps` 与 fd 探针；
+//! - `linux` 模块（Linux / Android 受支持架构）：函数序言与全可执行段磁盘↔内存比对、
+//!   smaps 私有页与 GOT/PLT 校验；
+//! - `android` 模块（Linux / Android 受支持架构）：命名页、maps 特征与 PLT/GOT
+//!   三重校验；
+//! - `windows` 模块（Windows x86_64/x86/aarch64）：ntdll/导出序言 diff、固定调试
+//!   API 清单完整性、EAT/IAT 校验、私有可执行页与全 `.text` 完整性；
+//! - `macos` 模块（macOS x86_64/aarch64）：`__TEXT` 权限、dyld 镜像与 csops。
 //!
+//! 平台专属模块仅在对应 OS/架构上编译与导出，不支持的平台不会编译桩探针。
 //! 每个探针的详细语义、误报边界与验证状态见 `HOOK_PROBES.md`。
 
 use lib_unknown_sys as _;
@@ -28,10 +30,48 @@ mod contracts;
 
 pub mod pattern;
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 pub mod android;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 pub mod linux;
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub mod macos;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 pub mod unix;
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
 pub mod windows;
 
 pub use pattern::classify_patch;

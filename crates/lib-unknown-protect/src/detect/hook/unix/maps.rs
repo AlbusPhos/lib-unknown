@@ -204,9 +204,8 @@ fn parse_perms(text: &[u8]) -> Option<Perms> {
 
 /// 读取并解析当前进程的 `/proc/self/maps`。
 ///
-/// 读取失败、达到上限未完整读到 EOF 或解析失败均返回 `None`；调用方应按
-/// 当前平台将其映射为风险令牌（Linux / Android 核心进程视图不可用）或
-/// `None`（其它平台）。
+/// 读取失败、达到上限未完整读到 EOF 或解析失败均返回 `None`；调用方将其
+/// 映射为风险令牌（核心进程视图不可用）。
 #[poly]
 pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
     let path_bytes = hide_bytes!(b"/proc/self/maps\0");
@@ -218,36 +217,10 @@ pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
     parse_maps(&outcome.bytes)
 }
 
-/// 在受支持的 Linux / Android 目标上，核心 `/proc/self/maps` 视图不可读/畸形/
-/// 超限时按风险编码；其它目标返回 `None`。
+/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按风险编码。
 #[poly]
 pub(crate) fn core_maps_failure() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        Some(crate::step_token(false))
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    Some(crate::step_token(false))
 }
 
 /// 查找包含 `addr` 的映射区域（`start <= addr < end`）。
@@ -940,20 +913,13 @@ a000-b000 --xp 00000000 00:00 0\n";
 
     #[test]
     fn unexpected_libs_requires_explicit_baseline() {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let _ = reset_baseline();
-            assert!(unexpected_libs().is_none());
-            if init_baseline().is_some() {
-                let token = unexpected_libs().expect("baseline initialized");
-                assert!(verify(token).is_ok());
-            }
-            let _ = reset_baseline();
-            assert!(unexpected_libs().is_none());
+        let _ = reset_baseline();
+        assert!(unexpected_libs().is_none());
+        if init_baseline().is_some() {
+            let token = unexpected_libs().expect("baseline initialized");
+            assert!(verify(token).is_ok());
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            assert!(unexpected_libs().is_none());
-        }
+        let _ = reset_baseline();
+        assert!(unexpected_libs().is_none());
     }
 }

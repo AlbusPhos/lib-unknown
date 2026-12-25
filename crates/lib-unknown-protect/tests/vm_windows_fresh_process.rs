@@ -6,7 +6,11 @@
 //! `pci_virtual_device()` 时尚未预加载 `cfgmgr32.dll`，验证探针自行从系统目录
 //! 加载目标模块并解析导出（而不是因 `resolve_now` 找不到未加载导出返回 `None`）。
 
-#![cfg(all(windows, feature = "protect-vm"))]
+#![cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
+    feature = "protect-vm"
+))]
 #![allow(missing_docs)]
 
 use lib_unknown_opaque::verify;

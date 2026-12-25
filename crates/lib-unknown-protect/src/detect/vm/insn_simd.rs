@@ -128,21 +128,15 @@ fn vminss_daz_is_correct(result: u32) -> bool {
 /// `vaddss xmm3, xmm1, xmm2` 并检查结果是否为 `3.0`（`0x40400000`）。
 /// 令牌校验为 `true` 表示语义正确；`false` 表示命中已知模拟器异常。
 ///
-/// 仅 x86_64 支持；运行时先检查 CPUID leaf 1 的 OSXSAVE/AVX 位与
+/// 仅 x86_64 目标编译；运行时先检查 CPUID leaf 1 的 OSXSAVE/AVX 位与
 /// `XGETBV(0)` 的 XCR0.SSE/AVX 位，任一不满足时返回 `None`。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn vex_three_operand() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if !avx_available() {
-            return None;
-        }
-        Some(crate::step_token(vex_addss_is_correct(run_vex_vaddss())))
+    if !avx_available() {
+        return None;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    Some(crate::step_token(vex_addss_is_correct(run_vex_vaddss())))
 }
 
 /// 检查 `VMINSS` 在 MXCSR.DAZ 置位时是否正确处理 denormal 输入。
@@ -152,21 +146,15 @@ pub fn vex_three_operand() -> Option<u64> {
 /// `+0.0`（`0x00000000`）。令牌校验为 `true` 表示语义正确；`false` 表示
 /// 命中已知模拟器异常。
 ///
-/// 仅 x86_64 支持；运行时先检查 CPUID leaf 1 的 OSXSAVE/AVX 位与
+/// 仅 x86_64 目标编译；运行时先检查 CPUID leaf 1 的 OSXSAVE/AVX 位与
 /// `XGETBV(0)` 的 XCR0.SSE/AVX 位，任一不满足时返回 `None`。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn vminss_daz() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if !avx_available() {
-            return None;
-        }
-        Some(crate::step_token(vminss_daz_is_correct(run_vminss_daz())))
+    if !avx_available() {
+        return None;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    Some(crate::step_token(vminss_daz_is_correct(run_vminss_daz())))
 }
 
 #[cfg(test)]
@@ -201,11 +189,7 @@ mod tests {
 
     #[test]
     fn probes_respect_avx_gate_and_return_verifiable_tokens() {
-        #[cfg(target_arch = "x86_64")]
         let supported = avx_available();
-        #[cfg(not(target_arch = "x86_64"))]
-        let supported = false;
-
         let vex = vex_three_operand();
         let vmin = vminss_daz();
         if supported {

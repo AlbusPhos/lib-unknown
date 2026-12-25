@@ -1,6 +1,6 @@
 //! macOS hook 探针（`__TEXT` 权限、dyld 镜像与 csops）。
 //!
-//! 仅在 macOS x86_64 / aarch64 提供实现，其它目标返回 `None`。
+//! 仅在 macOS x86_64 / aarch64 编译并导出；其它目标不提供这些探针。
 
 pub mod csops;
 pub mod dyld;
@@ -150,12 +150,6 @@ fn macos_text_permissions() -> Option<bool> {
     runtime_text_permissions(own.slide, &own.image)
 }
 
-#[cfg(not(target_os = "macos"))]
-#[poly]
-fn macos_text_permissions() -> Option<bool> {
-    None
-}
-
 /// 读取 dyld 提供的 NUL 结尾镜像路径（有界）。
 ///
 /// # Safety
@@ -238,23 +232,11 @@ fn macos_dyld_images() -> Option<bool> {
     if checked == 0 { None } else { Some(true) }
 }
 
-#[cfg(not(target_os = "macos"))]
-#[poly]
-fn macos_dyld_images() -> Option<bool> {
-    None
-}
-
 /// 读取 `csops(CS_OPS_STATUS)` 并判定签名 / 调试状态。
 #[cfg(target_os = "macos")]
 #[poly]
 fn macos_csops_status() -> Option<bool> {
     Some(csops::csops_verdict(csops::read_self_status()?))
-}
-
-#[cfg(not(target_os = "macos"))]
-#[poly]
-fn macos_csops_status() -> Option<bool> {
-    None
 }
 
 /// 把三态判定编码为不透明谓词令牌。
@@ -281,8 +263,8 @@ pub fn csops_status() -> Option<u64> {
     encode(macos_csops_status())
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod macos_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
     use lib_unknown_opaque::verify;
 
@@ -294,18 +276,6 @@ mod macos_tests {
         {
             assert!(verify(token).is_ok());
         }
-    }
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probes_return_none_off_macos() {
-        assert!(text_permissions().is_none());
-        assert!(dyld_images().is_none());
-        assert!(csops_status().is_none());
     }
 
     fn image_with_segments(segments: alloc::vec::Vec<macho::Segment>) -> macho::MachOImage {

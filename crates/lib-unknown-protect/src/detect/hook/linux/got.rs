@@ -324,32 +324,7 @@ fn finish_report(report: &GotReport) -> Option<u64> {
 /// 校验当前进程 GOT/PLT 槽是否被重定向到非法目标。
 #[poly]
 pub fn got() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        platform::got_impl()
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    platform::got_impl()
 }
 
 #[cfg(all(

@@ -267,10 +267,6 @@ unsafe fn peb_ptr() -> *const u8 {
         }
         peb as *const u8
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))]
-    {
-        core::ptr::null()
-    }
 }
 
 /// PEB `BeingDebugged` 字节。
@@ -292,28 +288,20 @@ pub fn peb_being_debugged() -> Option<u64> {
 
 /// PEB `NtGlobalFlag` 中的调试位。
 ///
-/// 仅 x86_64 / x86 提供实现（ARM64 的 `NtGlobalFlag` 偏移未在此确认，返回
-/// `None`）。校验令牌为 `true` 表示未设置调试标志位。
+/// 仅 Windows x86_64 / x86 编译；校验令牌为 `true` 表示未设置调试标志位。
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[poly]
 pub fn peb_nt_global_flag() -> Option<u64> {
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-    {
-        None
+    // SAFETY: peb_ptr 在当前进程内有效。
+    let peb = unsafe { peb_ptr() };
+    if peb.is_null() {
+        return None;
     }
-    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-    {
-        // SAFETY: peb_ptr 在当前进程内有效。
-        let peb = unsafe { peb_ptr() };
-        if peb.is_null() {
-            return None;
-        }
-        // SAFETY: NtGlobalFlag 是 PEB 内的 u32，可能未对齐。
-        let flag =
-            unsafe { core::ptr::read_unaligned(peb.add(NT_GLOBAL_FLAG_OFFSET) as *const u32) };
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(flag & DEBUG_GLOBAL_FLAGS == 0));
-        Some(ret)
-    }
+    // SAFETY: NtGlobalFlag 是 PEB 内的 u32，可能未对齐。
+    let flag = unsafe { core::ptr::read_unaligned(peb.add(NT_GLOBAL_FLAG_OFFSET) as *const u32) };
+    let mut ret = opaque_true!();
+    crate::merge_token(&mut ret, crate::step_token(flag & DEBUG_GLOBAL_FLAGS == 0));
+    Some(ret)
 }
 
 /// 自定义可继续异常码（`0xE0000000` 应用保留区间内），仅用于读取异常上下文。
@@ -551,27 +539,20 @@ fn probe_hardware_breakpoints() -> Option<bool> {
 
 /// 通过 VEH + `RaiseException` 检查硬件断点调试寄存器。
 ///
-/// 仅 x86_64 Windows 实现：解析 `kernel32!RaiseException`，安装 VEH 并触发自定义
+/// 仅 Windows x86_64 编译：解析 `kernel32!RaiseException`，安装 VEH 并触发自定义
 /// 异常码 `0xE000_0001`，在回调中从异常上下文读取 `DR0`–`DR3`、`DR6`、`DR7`，
 /// 返回 `EXCEPTION_CONTINUE_EXECUTION` 后移除 VEH。`DR0`–`DR3` 任一非零或
-/// `DR7` 低 8 位（`L0`/`G0`–`L3`/`G3`）任一使能位被置位即命中风险。
-/// 其它 Windows 架构（x86 / ARM64）不提供该探针，返回 `None`；VEH 无法安装、
-/// 异常未被捕获或卸载失败时同样返回 `None`。
+/// `DR7` 低 8 位（`L0`/`G0`–`L3`/`G3`）任一使能位被置位即命中风险。VEH 无法
+/// 安装、异常未被捕获或卸载失败时返回 `None`。
 ///
 /// 校验令牌为 `true` 表示未发现硬件断点。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn hardware_breakpoints() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let pass = probe_hardware_breakpoints()?;
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(pass));
-        Some(ret)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    let pass = probe_hardware_breakpoints()?;
+    let mut ret = opaque_true!();
+    crate::merge_token(&mut ret, crate::step_token(pass));
+    Some(ret)
 }
 
 #[cfg(test)]
@@ -612,20 +593,28 @@ mod tests {
         assert!(hardware_breakpoint_verdict(0, 0, 0, 0, 0xFFFF_FF00));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn windows_probes_return_verifiable_tokens() {
-        let probes: [(&str, Option<u64>); 8] = [
+    /// 当前 Windows 架构上实际编译的探针集合。
+    fn windows_probe_results() -> alloc::vec::Vec<(&'static str, Option<u64>)> {
+        #[allow(unused_mut)]
+        let mut probes = alloc::vec![
             ("is_debugger_present", is_debugger_present()),
             ("remote_debugger_present", remote_debugger_present()),
             ("debug_port", debug_port()),
             ("debug_object", debug_object()),
             ("debug_flags", debug_flags()),
             ("peb_being_debugged", peb_being_debugged()),
-            ("peb_nt_global_flag", peb_nt_global_flag()),
-            ("hardware_breakpoints", hardware_breakpoints()),
         ];
-        for (name, token) in probes {
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+        probes.push(("peb_nt_global_flag", peb_nt_global_flag()));
+        #[cfg(target_arch = "x86_64")]
+        probes.push(("hardware_breakpoints", hardware_breakpoints()));
+        probes
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_probes_return_verifiable_tokens() {
+        for (name, token) in windows_probe_results() {
             if let Some(token) = token {
                 assert!(verify(token).is_ok(), "{name} token must verify");
             }
@@ -636,18 +625,8 @@ mod tests {
     #[ignore = "requires a clean native Windows environment without debugger/Wine"]
     #[test]
     fn windows_probes_pass_in_clean_native_environment() {
-        let probes: [(&str, Option<u64>); 8] = [
-            ("is_debugger_present", is_debugger_present()),
-            ("remote_debugger_present", remote_debugger_present()),
-            ("debug_port", debug_port()),
-            ("debug_object", debug_object()),
-            ("debug_flags", debug_flags()),
-            ("peb_being_debugged", peb_being_debugged()),
-            ("peb_nt_global_flag", peb_nt_global_flag()),
-            ("hardware_breakpoints", hardware_breakpoints()),
-        ];
         let mut decided = 0usize;
-        for (name, token) in probes {
+        for (name, token) in windows_probe_results() {
             if let Some(token) = token {
                 let verified = verify(token).unwrap_or_else(|_| panic!("{name} token must verify"));
                 assert!(verified.0, "{name} must pass in a clean environment");

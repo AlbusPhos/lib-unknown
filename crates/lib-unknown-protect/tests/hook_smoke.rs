@@ -47,10 +47,22 @@ type ProbeCase = (&'static str, fn() -> Option<u64>);
 
 #[test]
 fn independent_probes_return_none_or_valid_tokens() {
-    let probes: &[ProbeCase] = &[
+    let mut probes: Vec<ProbeCase> = Vec::new();
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ))]
+    probes.extend([
         (
             "hook.unix.maps",
-            lib_unknown_protect::detect::hook::unix::maps::maps,
+            lib_unknown_protect::detect::hook::unix::maps::maps as fn() -> Option<u64>,
         ),
         (
             "hook.unix.maps_suspicious",
@@ -100,9 +112,16 @@ fn independent_probes_return_none_or_valid_tokens() {
             "hook.android.plt_got",
             lib_unknown_protect::detect::hook::android::plt_got,
         ),
+    ]);
+
+    #[cfg(all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    probes.extend([
         (
             "hook.macos.text_permissions",
-            lib_unknown_protect::detect::hook::macos::text_permissions,
+            lib_unknown_protect::detect::hook::macos::text_permissions as fn() -> Option<u64>,
         ),
         (
             "hook.macos.dyld_images",
@@ -112,9 +131,16 @@ fn independent_probes_return_none_or_valid_tokens() {
             "hook.macos.csops_status",
             lib_unknown_protect::detect::hook::macos::csops_status,
         ),
+    ]);
+
+    #[cfg(all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    ))]
+    probes.extend([
         (
             "hook.windows.ntdll_stubs",
-            lib_unknown_protect::detect::hook::windows::exports::ntdll_stubs,
+            lib_unknown_protect::detect::hook::windows::exports::ntdll_stubs as fn() -> Option<u64>,
         ),
         (
             "hook.windows.export_prologue",
@@ -140,7 +166,8 @@ fn independent_probes_return_none_or_valid_tokens() {
             "hook.windows.text_integrity",
             lib_unknown_protect::detect::hook::windows::memory::text_integrity,
         ),
-    ];
+    ]);
+
     for (name, probe) in probes {
         if let Some(token) = probe() {
             assert!(
@@ -495,6 +522,16 @@ fn header_fixtures_parse_with_shared_binfmt_parsers() {
     assert!(macho.segments.is_empty());
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 #[test]
 fn maps_fixtures_drive_android_parsers() {
     use lib_unknown_protect::detect::hook::android::{
@@ -511,6 +548,16 @@ fn maps_fixtures_drive_android_parsers() {
     assert!(!has_maps_features(&clean, Some("/usr/bin/app")));
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 #[test]
 fn unix_baseline_requires_explicit_init_and_reset() {
     use lib_unknown_protect::detect::hook::unix::maps::{
@@ -519,14 +566,12 @@ fn unix_baseline_requires_explicit_init_and_reset() {
 
     let _ = reset_baseline();
     assert!(unexpected_libs().is_none());
-    if cfg!(any(target_os = "linux", target_os = "android")) {
-        if init_baseline().is_some() {
-            let token = unexpected_libs().expect("initialized baseline yields token");
-            assert!(verify(token).is_ok());
-        }
-        let _ = reset_baseline();
-        assert!(unexpected_libs().is_none());
+    if init_baseline().is_some() {
+        let token = unexpected_libs().expect("initialized baseline yields token");
+        assert!(verify(token).is_ok());
     }
+    let _ = reset_baseline();
+    assert!(unexpected_libs().is_none());
 }
 
 #[test]

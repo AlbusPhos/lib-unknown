@@ -121,25 +121,18 @@ fn lahf_lm_supported() -> bool {
 /// 恰好保留 `ADD` 建立的 `OF/SF/AF/PF`，本探针以此行为指纹判定，令牌为
 /// `true` 表示命中原生行为指纹，`false` 表示 `BT` 改写了这些未定义位（例如
 /// QEMU 丢弃 `AF` 会命中 `false`）。任何合法改写未定义位的模拟器或异构 CPU
-/// 都可能命中 `false`，存在误报边界。非 x86_64 平台返回 `None`；x86_64 上
-/// 入口先检查 `CPUID.80000001H:ECX[0]`（LAHF_LM），未声明 64 位 `LAHF/SAHF`
-/// 时返回 `None`。
+/// 都可能命中 `false`，存在误报边界。仅 x86_64 目标编译；入口先检查
+/// `CPUID.80000001H:ECX[0]`（LAHF_LM），未声明 64 位 `LAHF/SAHF` 时返回 `None`。
+#[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn bt_flags() -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if !lahf_lm_supported() {
-            return None;
-        }
-        let (lahf, overflow) = read_flags_after_add_bt();
-        Some(crate::step_token(matches_native_fingerprint(
-            lahf, overflow,
-        )))
+    if !lahf_lm_supported() {
+        return None;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
+    let (lahf, overflow) = read_flags_after_add_bt();
+    Some(crate::step_token(matches_native_fingerprint(
+        lahf, overflow,
+    )))
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -187,15 +180,5 @@ mod tests {
     fn probe_returns_verifiable_token() {
         let token = bt_flags().expect("BT probe should return a token on x86_64");
         assert!(verify(token).is_ok());
-    }
-}
-
-#[cfg(all(test, not(target_arch = "x86_64")))]
-mod tests_non_x86_64 {
-    use super::*;
-
-    #[test]
-    fn probe_returns_none_off_x86_64() {
-        assert!(bt_flags().is_none());
     }
 }

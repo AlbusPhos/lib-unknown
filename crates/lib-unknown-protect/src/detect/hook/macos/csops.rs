@@ -7,7 +7,7 @@
 //!
 //! macOS 上优先通过裸系统调用号 `SYS_csops = 169` 查询自身进程，失败时回退
 //! 到 `resolve_now` 解析的 libSystem `csops`。调用失败或参数无法读取返回
-//! `None`（无法判定）。非 macOS 平台不编译系统调用，返回 `None`。
+//! `None`（无法判定）。本模块仅在 macOS x86_64/aarch64 编译。
 
 use lib_unknown_polymorphism::poly;
 

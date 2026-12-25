@@ -189,15 +189,7 @@ pub fn plt_got() -> Option<u64> {
 #[must_use]
 #[lib_unknown_polymorphism::poly]
 pub fn plt_got_with_policy(policy: NamespacePolicy) -> Option<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        runtime::plt_got(policy)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = policy;
-        None
-    }
+    runtime::plt_got(policy)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

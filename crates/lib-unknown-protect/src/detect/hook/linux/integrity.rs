@@ -662,94 +662,19 @@ mod imp {
 /// 将自身哨兵函数入口前 32 字节与磁盘映像比较。
 #[poly]
 pub fn prologue_self() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        imp::prologue_self_linux()
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    imp::prologue_self_linux()
 }
 
 /// 将 `write` / `read` / `open` / `close` 入口序言与磁盘映像比较。
 #[poly]
 pub fn prologue_libs() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        imp::prologue_libs_linux()
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    imp::prologue_libs_linux()
 }
 
 /// 比较当前进程可读文件型可执行段与磁盘镜像，屏蔽重定位字节。
 #[poly]
 pub fn text_integrity() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        imp::text_integrity_linux()
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    imp::text_integrity_linux()
 }
 
 #[cfg(test)]

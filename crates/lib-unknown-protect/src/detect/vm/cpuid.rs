@@ -112,24 +112,17 @@ const INTEL_BRAND_MARKER: &[u8] = b"Intel";
 ///   均返回 `pass=false`（命中/按风险编码）；无效或空 hypervisor 叶不会返回
 ///   `None` 或通过。
 ///
-/// 非 x86/x86_64 平台返回 `None`。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 pub fn hypervisor_signature() -> Option<u64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        let basic_max = cpuid_registers(0).0;
-        let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
-        let (max_leaf, vendor) = if present {
-            read_hypervisor_leaf()
-        } else {
-            (0, [0; VENDOR_LEN])
-        };
-        signature_verdict(present, max_leaf, vendor).map(crate::step_token)
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        None
-    }
+    let basic_max = cpuid_registers(0).0;
+    let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
+    let (max_leaf, vendor) = if present {
+        read_hypervisor_leaf()
+    } else {
+        (0, [0; VENDOR_LEN])
+    };
+    signature_verdict(present, max_leaf, vendor).map(crate::step_token)
 }
 
 /// 检查 CPUID hypervisor 位与 hypervisor 叶是否自洽。
@@ -143,20 +136,14 @@ pub fn hypervisor_signature() -> Option<u64> {
 ///   未知或无效串时 `pass=true`。
 ///
 /// 返回 `Some(token)` 时，令牌校验为 `true` 表示自洽（未发现风险），`false`
-/// 表示命中不一致；非 x86/x86_64 平台返回 `None`。
+/// 表示命中不一致。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 pub fn hypervisor_leaf_consistent() -> Option<u64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        let basic_max = cpuid_registers(0).0;
-        let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
-        let (max_leaf, vendor) = read_hypervisor_leaf();
-        consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        None
-    }
+    let basic_max = cpuid_registers(0).0;
+    let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
+    let (max_leaf, vendor) = read_hypervisor_leaf();
+    consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
 }
 
 /// 判定 CPUID hypervisor 厂商串与接口签名是否匹配 VirtualBox 组合。
@@ -174,25 +161,19 @@ fn vbox_hypervisor_identity_verdict(vendor: [u8; VENDOR_LEN], interface_eax: u32
 /// 读取 leaf `0x4000_0000` 的 12 字节厂商串与 leaf `0x4000_0001` 的 EAX：
 /// 厂商串去除尾部 NUL/空白后精确等于 `VBoxVBoxVBox` 且接口 EAX 为 `Hv#1`
 /// 时令牌校验为 `false`（命中风险）；其它情况返回可校验的通过令牌
-/// （`true`）。基础最大叶小于 1 或非 x86/x86_64 平台返回 `None`。
+/// （`true`）。基础最大叶小于 1 时返回 `None`。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 pub fn cpuid_vbox_hypervisor() -> Option<u64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if cpuid_registers(0).0 < BASIC_FEATURE_LEAF {
-            return None;
-        }
-        let (_, vendor) = read_hypervisor_leaf();
-        let (interface_eax, _, _, _) = cpuid_registers(HYPERVISOR_INTERFACE_LEAF);
-        Some(crate::step_token(!vbox_hypervisor_identity_verdict(
-            vendor,
-            interface_eax,
-        )))
+    if cpuid_registers(0).0 < BASIC_FEATURE_LEAF {
+        return None;
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        None
-    }
+    let (_, vendor) = read_hypervisor_leaf();
+    let (interface_eax, _, _, _) = cpuid_registers(HYPERVISOR_INTERFACE_LEAF);
+    Some(crate::step_token(!vbox_hypervisor_identity_verdict(
+        vendor,
+        interface_eax,
+    )))
 }
 
 /// 检查 CPUID 品牌串是否命中已知虚拟/模拟器标识。
@@ -204,22 +185,15 @@ pub fn cpuid_vbox_hypervisor() -> Option<u64> {
 /// `VIRTUALBOX`、`VMWARE`、`TCG`、`BHYVE`、`ACRN`、`MICROSOFT HV`）时令牌
 /// 校验为 `false`（命中风险），其他非空品牌串令牌校验为 `true`（未发现风险）。
 ///
-/// 非 x86/x86_64 平台返回 `None`。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 pub fn cpuid_virtual_brand() -> Option<u64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        let max_leaf = extended_max_leaf();
-        if max_leaf < BRAND_STRING_END_LEAF {
-            return None;
-        }
-        let brand = read_brand_string();
-        brand_verdict(&brand).map(crate::step_token)
+    let max_leaf = extended_max_leaf();
+    if max_leaf < BRAND_STRING_END_LEAF {
+        return None;
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        None
-    }
+    let brand = read_brand_string();
+    brand_verdict(&brand).map(crate::step_token)
 }
 
 /// 检查 CPUID 厂商、品牌串与虚拟化特性位是否自洽。
@@ -237,42 +211,35 @@ pub fn cpuid_virtual_brand() -> Option<u64> {
 /// 不可用）时返回 `None`；存在矛盾时令牌校验为 `false`（命中风险），未发现
 /// 矛盾时令牌校验为 `true`（未发现风险）。
 ///
-/// 本探针只检查 CPUID 身份自洽性，命中率不等于通用 VM 检测率。非
-/// x86/x86_64 平台返回 `None`。
+/// 本探针只检查 CPUID 身份自洽性，命中率不等于通用 VM 检测率。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[poly]
 pub fn cpuid_identity_consistent() -> Option<u64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        let (max_basic_leaf, ebx, ecx, edx) = cpuid_registers(0);
-        let vendor = vendor_from_basic_registers(ebx, edx, ecx);
-        if vendor != INTEL_VENDOR && vendor != AMD_VENDOR {
-            return None;
-        }
-        let vmx = if max_basic_leaf >= BASIC_FEATURE_LEAF {
-            let feature_ecx = cpuid_registers(BASIC_FEATURE_LEAF).2;
-            Some(feature_ecx & VMX_BIT != 0)
-        } else {
-            None
-        };
-        let max_extended_leaf = extended_max_leaf();
-        let svm = if max_extended_leaf >= EXTENDED_FEATURE_LEAF {
-            let feature_ecx = cpuid_registers(EXTENDED_FEATURE_LEAF).2;
-            Some(feature_ecx & SVM_BIT != 0)
-        } else {
-            None
-        };
-        let verdict = if max_extended_leaf >= BRAND_STRING_END_LEAF {
-            let brand = read_brand_string();
-            identity_consistency_verdict(vendor, Some(&brand[..]), vmx, svm)
-        } else {
-            identity_consistency_verdict(vendor, None, vmx, svm)
-        };
-        verdict.map(crate::step_token)
+    let (max_basic_leaf, ebx, ecx, edx) = cpuid_registers(0);
+    let vendor = vendor_from_basic_registers(ebx, edx, ecx);
+    if vendor != INTEL_VENDOR && vendor != AMD_VENDOR {
+        return None;
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
+    let vmx = if max_basic_leaf >= BASIC_FEATURE_LEAF {
+        let feature_ecx = cpuid_registers(BASIC_FEATURE_LEAF).2;
+        Some(feature_ecx & VMX_BIT != 0)
+    } else {
         None
-    }
+    };
+    let max_extended_leaf = extended_max_leaf();
+    let svm = if max_extended_leaf >= EXTENDED_FEATURE_LEAF {
+        let feature_ecx = cpuid_registers(EXTENDED_FEATURE_LEAF).2;
+        Some(feature_ecx & SVM_BIT != 0)
+    } else {
+        None
+    };
+    let verdict = if max_extended_leaf >= BRAND_STRING_END_LEAF {
+        let brand = read_brand_string();
+        identity_consistency_verdict(vendor, Some(&brand[..]), vmx, svm)
+    } else {
+        identity_consistency_verdict(vendor, None, vmx, svm)
+    };
+    verdict.map(crate::step_token)
 }
 
 /// 读取指定 CPUID 叶（子叶 0）的四个寄存器，返回 `(EAX, EBX, ECX, EDX)`。
@@ -965,15 +932,5 @@ mod tests {
         if let Some(token) = cpuid_identity_consistent() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }
-    }
-
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    #[test]
-    fn public_probes_return_none_off_x86() {
-        assert!(hypervisor_signature().is_none());
-        assert!(hypervisor_leaf_consistent().is_none());
-        assert!(cpuid_vbox_hypervisor().is_none());
-        assert!(cpuid_virtual_brand().is_none());
-        assert!(cpuid_identity_consistent().is_none());
     }
 }

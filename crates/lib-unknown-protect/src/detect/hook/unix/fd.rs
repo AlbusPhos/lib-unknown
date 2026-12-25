@@ -227,8 +227,8 @@ mod imp {
 /// 返回 `Some(token)`：校验为 `true` 表示未发现可疑 fd 目标（通过），`false`
 /// 表示命中风险或核心 `/proc/self/fd` 视图不可读、枚举出错、条目畸形/超限。
 /// 单个 fd 的 `readlink` 失败或目标可能被截断按不可判定计：其余 fd 已检查
-/// 且无风险时返回 `None`，不会返回通过令牌。非 Unix 或缺少 sys 支持的目标
-/// 平台返回 `None`。
+/// 且无风险时返回 `None`，不会返回通过令牌。仅 Linux / Android 受支持架构
+/// 编译。
 ///
 /// # Panics
 ///
@@ -236,32 +236,7 @@ mod imp {
 #[must_use]
 #[poly]
 pub fn fd() -> Option<u64> {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        imp::probe()
-    }
-    #[cfg(not(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    )))]
-    {
-        None
-    }
+    imp::probe()
 }
 
 #[cfg(test)]

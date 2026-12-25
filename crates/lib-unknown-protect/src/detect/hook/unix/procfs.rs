@@ -52,16 +52,6 @@ pub(crate) struct FileIdentity {
 }
 
 /// 目标平台是否支持 `lib-unknown-sys` 的 Unix 文件系统封装。
-#[cfg(all(
-    any(target_os = "linux", target_os = "android"),
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
-    )
-))]
 mod imp {
     use alloc::vec::Vec;
     use core::ffi::CStr;
@@ -265,65 +255,6 @@ mod imp {
         })();
         let _ = close(fd);
         result
-    }
-}
-
-#[cfg(not(all(
-    any(target_os = "linux", target_os = "android"),
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "loongarch64"
-    )
-)))]
-mod imp {
-    use alloc::vec::Vec;
-    use core::ffi::CStr;
-
-    use lib_unknown_polymorphism::poly;
-
-    #[poly]
-    pub(super) fn read_limited(path: &CStr, limit: usize) -> Option<super::BoundedRead> {
-        let _ = (path, limit);
-        None
-    }
-
-    #[poly]
-    pub(super) fn readlink_limited(path: &CStr, buf: &mut [u8]) -> Option<usize> {
-        let _ = (path, buf);
-        None
-    }
-
-    #[poly]
-    pub(super) fn read_regular_file_limited(path: &str, limit: usize) -> Option<Vec<u8>> {
-        let _ = (path, limit);
-        None
-    }
-
-    #[poly]
-    pub(super) fn read_regular_file_with_identity(
-        path: &str,
-        limit: usize,
-    ) -> Option<(Vec<u8>, super::FileIdentity)> {
-        let _ = (path, limit);
-        None
-    }
-
-    #[poly]
-    pub(super) fn read_fd_limited(fd: i32, limit: usize) -> super::BoundedRead {
-        let _ = (fd, limit);
-        super::BoundedRead {
-            bytes: Vec::new(),
-            status: super::ReadStatus::IoError,
-        }
-    }
-
-    #[poly]
-    pub(super) fn read_self_mem(addr: usize, out: &mut [u8]) -> Option<()> {
-        let _ = (addr, out);
-        None
     }
 }
 

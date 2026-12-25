@@ -2,7 +2,7 @@
 //!
 //! 真实探针仅在 AArch64 小端 Linux / Android 上运行，使用只读、低权限方式
 //! 读取 `/proc/device-tree/hypervisor/compatible` 与 `/proc/device-tree/compatible`，
-//! 不依赖外部命令、root 权限或额外依赖；其它平台返回 `None`。
+//! 不依赖外部命令、root 权限或额外依赖；仅在 AArch64 小端 Linux/Android 编译真实探针。
 //!
 //! - `/proc/device-tree/hypervisor/compatible` 去除尾部 NUL / ASCII 空白后
 //!   非空，说明内核对 hypervisor 节点有描述，视为命中风险。
