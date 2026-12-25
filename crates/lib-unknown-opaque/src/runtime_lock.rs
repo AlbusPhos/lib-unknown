@@ -506,17 +506,14 @@ impl RuntimeLock {
                 false
             },
             |cur_guard| {
-                SeqWriteGuard::begin(&self.rec, &self.poisoned).map_or_else(
-                    || false,
-                    |rec_guard| {
-                        // 先归档旧 cur 到 rec，再发布新 cur。
-                        self.rec.write_locked(old_cur);
-                        rec_guard.commit();
-                        self.cur.write_locked(next);
-                        cur_guard.commit();
-                        true
-                    },
-                )
+                SeqWriteGuard::begin(&self.rec, &self.poisoned).is_some_and(|rec_guard| {
+                    // 先归档旧 cur 到 rec，再发布新 cur。
+                    self.rec.write_locked(old_cur);
+                    rec_guard.commit();
+                    self.cur.write_locked(next);
+                    cur_guard.commit();
+                    true
+                })
             },
         )
     }

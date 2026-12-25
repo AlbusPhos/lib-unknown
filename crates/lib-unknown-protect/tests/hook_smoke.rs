@@ -232,6 +232,10 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
         confidence: Confidence,
     }
 
+    fn target(value: u64) -> Option<usize> {
+        usize::try_from(value).ok()
+    }
+
     let cases = [
         Expected {
             name: "subhook_14b",
@@ -239,7 +243,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
             arch: Arch::X86_64,
             shape: PatchShape::SubhookJmp64,
             patch_len: 14,
-            target: Some(0x0000_1000_0000_0000),
+            target: target(0x0000_1000_0000_0000),
             framework: Some(Framework::Subhook),
             confidence: Confidence::High,
         },
@@ -249,7 +253,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
             arch: Arch::X86_64,
             shape: PatchShape::FridaGumFull,
             patch_len: 16,
-            target: Some(0x0000_7F12_3456_7890),
+            target: target(0x0000_7F12_3456_7890),
             framework: Some(Framework::FridaGum),
             confidence: Confidence::High,
         },
@@ -259,7 +263,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
             arch: Arch::X86_64,
             shape: PatchShape::PolyHookInplace,
             patch_len: 23,
-            target: Some(0x0000_7F12_3456_78A0),
+            target: target(0x0000_7F12_3456_78A0),
             framework: Some(Framework::PolyHook),
             confidence: Confidence::High,
         },
@@ -269,7 +273,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
             arch: Arch::X86_64,
             shape: PatchShape::SafetyHookFf,
             patch_len: 14,
-            target: Some(0x0000_7F12_3456_78B0),
+            target: target(0x0000_7F12_3456_78B0),
             framework: Some(Framework::SafetyHook),
             confidence: Confidence::High,
         },
@@ -279,7 +283,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
             arch: Arch::X86_64,
             shape: PatchShape::SafetyHookFf,
             patch_len: 14,
-            target: Some(0x0000_7F12_3456_78C0),
+            target: target(0x0000_7F12_3456_78C0),
             framework: Some(Framework::SafetyHook),
             confidence: Confidence::High,
         },

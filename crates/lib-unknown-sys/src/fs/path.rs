@@ -87,6 +87,14 @@ mod owned {
         }
     }
 
+    impl core::str::FromStr for PathBuf {
+        type Err = io::Error;
+
+        fn from_str(text: &str) -> io::Result<Self> {
+            <Self as TryFrom<&str>>::try_from(text)
+        }
+    }
+
     impl TryFrom<&[u8]> for PathBuf {
         type Error = io::Error;
 
@@ -175,6 +183,14 @@ mod owned {
             }
             units.push(0);
             Ok(Self { units })
+        }
+    }
+
+    impl core::str::FromStr for PathBuf {
+        type Err = io::Error;
+
+        fn from_str(text: &str) -> io::Result<Self> {
+            <Self as TryFrom<&str>>::try_from(text)
         }
     }
 

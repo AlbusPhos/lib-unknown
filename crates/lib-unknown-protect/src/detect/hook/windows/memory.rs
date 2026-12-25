@@ -561,7 +561,7 @@ const _: [(); 28] = [(); size_of::<MemoryBasicInformation>()];
 #[cfg(windows)]
 type GetSystemInfoFn = unsafe extern "system" fn(*mut SystemInfo);
 
-/// `SYSTEM_INFO` 布局（Windows x86/x64 均为 48 字节）。
+/// `SYSTEM_INFO` 布局（Windows 64 位 48 字节，32 位 36 字节）。
 #[cfg(windows)]
 #[repr(C)]
 struct SystemInfo {
@@ -578,8 +578,10 @@ struct SystemInfo {
     processor_revision: u16,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, target_pointer_width = "64"))]
 const _: [(); 48] = [(); size_of::<SystemInfo>()];
+#[cfg(all(windows, target_pointer_width = "32"))]
+const _: [(); 36] = [(); size_of::<SystemInfo>()];
 
 #[cfg(windows)]
 #[poly]

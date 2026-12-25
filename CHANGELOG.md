@@ -54,6 +54,7 @@
 
 ### Fixed
 - 修正 `lib-unknown-protect` 的 `alloc` 弱转发为 `lib-unknown-errors?/alloc`（配合 `lib-unknown-rand?/alloc`、`lib-unknown-sys?/alloc`），避免启用 `alloc` 时意外激活未选择的可选依赖。
+- 修复 CI 平台/工具链兼容问题：`SYSTEM_INFO` 尺寸断言在 Windows 32 位改为 36 字节（64 位保持 48 字节），同步单 NUL 空 PCI 设备列表测试预期；为 `PathBuf` 补充 `FromStr` 实现并将 `runtime_lock` 内层 `map_or_else` 改为 `map_or`，兼容 Rust stable 新 Clippy lint。
 - 修复 `lib-unknown-protect` 在 MSRV 1.92 与严格 Clippy 检查下的问题（含 `undocumented_unsafe_blocks` 逐块 `// SAFETY:`、公开接口文档与 `# Safety` 契约），并同步 README 示例为显式 `fn main()` / 空 fallback 与新特性名。
 - Linux/Android `detect::hook` 修复与加固：
   - `unix::procfs` 修正有界读取在恰好等于上限时的截断判定，所有读取限制 EINTR 重试次数，文件读取使用 `O_NOFOLLOW` + `fstat` 身份校验并通过 `/proc/self/mem` 读取进程内存；`maps` / `fd` 核心视图失败、畸形或超条目/字节上限统一编码为风险，单条辅助错误不丢失已检查结论。

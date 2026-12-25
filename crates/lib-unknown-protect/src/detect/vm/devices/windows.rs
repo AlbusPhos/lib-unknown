@@ -365,7 +365,13 @@ mod tests {
     fn device_id_list_rejects_malformed_termination() {
         assert_eq!(device_id_list_has_virtual_pci(&[]), None);
         assert_eq!(device_id_list_has_virtual_pci(&[0]), Some(false));
-        assert_eq!(device_id_list_has_virtual_pci(&device_list(&[])), None);
+        // `device_list(&[])` 只生成单个 NUL，按兼容空列表返回 Some(false)。
+        assert_eq!(
+            device_id_list_has_virtual_pci(&device_list(&[])),
+            Some(false)
+        );
+        // 但单 NUL 后仍有非零数据仍属畸形。
+        assert_eq!(device_id_list_has_virtual_pci(&[0, 0, 1]), None);
         assert_eq!(
             device_id_list_has_virtual_pci(&wide(r"PCI\VEN_80EE&DEV_CAFE")),
             None

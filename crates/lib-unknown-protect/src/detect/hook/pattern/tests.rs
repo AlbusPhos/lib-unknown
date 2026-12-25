@@ -186,9 +186,10 @@ fn x86_prefix_recursion_and_push_ret_sign_are_bounded() {
     let x86_64 = classify_patch(&push_negative, Arch::X86_64);
     assert_eq!(x86_64.shape, PatchShape::PushRet);
     assert_eq!(x86_64.patch_len, 6);
-    if usize::BITS == 64 {
-        assert_eq!(x86_64.target, Some(0xffff_ffff_8000_0000usize));
-    }
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(x86_64.target, Some(0xffff_ffff_8000_0000usize));
+    #[cfg(target_pointer_width = "32")]
+    assert_eq!(x86_64.target, None);
     let x86 = classify_patch(&push_negative, Arch::X86);
     assert_eq!(x86.shape, PatchShape::PushRet);
     assert_eq!(x86.target, Some(0x8000_0000usize));
