@@ -45,6 +45,8 @@ protect-dbg = [
     "dep:lib-unknown-opaque",
     "dep:lib-unknown-sys",
     "lib-unknown-sys/env",
+    "lib-unknown-sys/fs",
+    "lib-unknown-sys/time",
     "lib-unknown-sys/veh",
 ]
 

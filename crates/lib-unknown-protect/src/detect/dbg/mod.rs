@@ -32,27 +32,24 @@
     )
 ))]
 use lib_unknown_hide::hide_bytes;
-#[cfg(any(
-    all(
-        unix,
-        any(
-            all(
-                any(target_os = "linux", target_os = "android"),
-                any(
-                    target_arch = "x86_64",
-                    target_arch = "x86",
-                    target_arch = "aarch64",
-                    target_arch = "riscv64",
-                    target_arch = "loongarch64"
-                )
-            ),
-            all(
-                target_os = "macos",
-                any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(all(
+    unix,
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
             )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
         )
-    ),
-    windows
+    )
 ))]
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
@@ -143,18 +140,19 @@ pub use windows::{
 
 /// 检查环境变量是否含注入痕迹。
 ///
-/// 在 Unix 上通过原生 `environ` 读取，不依赖标准库。变量值不是合法 UTF-8 时
+/// 仅在受支持的 Linux / Android 架构与 macOS 上通过原生 `environ` 读取，
+/// 不依赖标准库；Windows 与其它 Unix 返回 `None`。变量值不是合法 UTF-8 时
 /// 按「已设置」保守处理；空值按未启用（未注入）处理；读取失败（无法判定）的
-/// 变量不参与聚合。全部变量都无法判定时返回 `None`。
+/// 变量不参与组合。全部变量都无法判定时返回 `None`。
 ///
 /// 检查的变量包括 `LD_PRELOAD`、`LD_AUDIT`、`LD_DEBUG`、`FRIDA_SERVER`、
 /// `_JAVA_OPTIONS`、`QEMU_SET_ENV`；macOS 上额外检查 `DYLD_INSERT_LIBRARIES`。
 ///
 /// # 并发注意
 ///
-/// Unix 上 `lib_unknown_sys::env::var` 直接遍历进程的 `environ`，调用期间由其
-/// 他线程执行 `setenv` / `unsetenv` 属于数据竞争。调用方必须保证读取期间没有
-/// 其他线程修改环境变量（Windows 读取环境块快照，不受影响）。
+/// 受支持的 Unix 上 `lib_unknown_sys::env::var` 直接遍历进程的 `environ`，调用
+/// 期间由其他线程执行 `setenv` / `unsetenv` 属于数据竞争。调用方必须保证读取
+/// 期间没有其他线程修改环境变量。
 #[poly]
 pub fn env() -> Option<u64> {
     #[cfg(all(

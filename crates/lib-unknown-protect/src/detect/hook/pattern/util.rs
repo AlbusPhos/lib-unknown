@@ -16,6 +16,9 @@ pub(super) fn add_signed(base: usize, offset: i64) -> Option<usize> {
 /// 把 `bits` 位二补码值符号扩展到 `i64`。
 #[poly]
 pub(super) fn sign_extend(value: u64, bits: u32) -> i64 {
+    if bits == 0 {
+        return 0;
+    }
     if bits >= 64 {
         return value as i64;
     }

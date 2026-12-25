@@ -202,20 +202,28 @@ pub(super) fn decode_thumb_at(bytes: &[u8], addr: usize) -> Option<PatchInfo> {
         let hw1 = read_u16_le_at(bytes, 2)?;
         if (hw0 & 0xFF7F) == 0xF85F && (hw1 & 0xF000) == 0xF000 {
             let add = (hw0 >> 7) & 1 == 1;
-            let imm12 = (hw1 & 0x0FFF) as i64;
+            let imm = i64::from((hw1 & 0x0FFF) as u32) << 2;
             let base = addr.wrapping_add(4) & !0x3;
             let literal_addr = if add {
-                add_signed(base, imm12)
+                add_signed(base, imm)
             } else {
-                add_signed(base, -imm12)
+                add_signed(base, -imm)
             };
-            let target = literal_addr.and_then(|literal| {
-                let offset = literal.checked_sub(addr)?;
+            let offset = literal_addr
+                .and_then(|literal| literal.checked_sub(addr))
+                .filter(|&offset| offset >= 4 && offset % 4 == 0)?;
+            let target = if offset.checked_add(4).is_some_and(|end| end <= bytes.len()) {
                 read_u32_le_at(bytes, offset).and_then(|value| usize::try_from(value).ok())
-            });
+            } else {
+                None
+            };
+            let patch_len = match offset.checked_add(4) {
+                Some(end) if end <= bytes.len() && end <= usize::from(u8::MAX) => end as u8,
+                _ => 4,
+            };
             return Some(PatchInfo {
                 shape: PatchShape::RipIndirectJump,
-                patch_len: if bytes.len() >= 8 { 8 } else { 4 },
+                patch_len,
                 target,
                 confidence: Confidence::High,
                 framework: None,

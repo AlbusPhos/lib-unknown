@@ -123,9 +123,9 @@ fn x86_mov_imm_jump_and_call_register() {
     push_u64(&mut rax_call, imm);
     rax_call.extend_from_slice(&[0xFF, 0xD0]);
     let info = classify_patch(&rax_call, Arch::X86_64);
-    assert_eq!(info.shape, PatchShape::AbsRegJump);
-    assert_eq!(info.patch_len, 12);
-    assert_eq!(info.target, usize::try_from(imm).ok());
+    assert_eq!(info.shape, PatchShape::Unknown);
+    assert_eq!(info.patch_len, 0);
+    assert_eq!(info.target, None);
 
     let mut r10 = vec![0x49, 0xBA];
     push_u64(&mut r10, imm);
@@ -288,7 +288,7 @@ fn framework_secondary_evidence_and_conservative_matching() {
     assert_eq!(generic.shape, PatchShape::Rel32Jump);
 
     let mut e9_cc = e9.clone();
-    e9_cc.extend_from_slice(&[0xCC, 0xCC, 0xCC]);
+    e9_cc.extend_from_slice(&[0xCC, 0xCC, 0xCC, 0xCC]);
     let info = classify_patch(&e9_cc, Arch::X86_64);
     assert_eq!(info.framework, Some(Framework::Detours));
     assert_eq!(info.confidence, Confidence::High);
@@ -306,6 +306,13 @@ fn framework_secondary_evidence_and_conservative_matching() {
     let mut e9_nop = e9.clone();
     e9_nop.extend_from_slice(&[0x66, 0x90]);
     let matched = match_framework(&e9_nop, &FrameworkContext::default()).expect("polyhook match");
+    assert_eq!(matched.framework, Some(Framework::PolyHook));
+    assert_eq!(matched.confidence, Confidence::Medium);
+
+    let mut e9_nop_long = e9.clone();
+    e9_nop_long.extend_from_slice(&[0x0F, 0x1F, 0x40, 0x00]);
+    let matched =
+        match_framework(&e9_nop_long, &FrameworkContext::default()).expect("polyhook high match");
     assert_eq!(matched.framework, Some(Framework::PolyHook));
     assert_eq!(matched.confidence, Confidence::High);
 

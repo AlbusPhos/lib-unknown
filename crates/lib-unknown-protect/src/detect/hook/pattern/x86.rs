@@ -21,30 +21,42 @@ pub(super) fn classify_x86_at(bytes: &[u8], arch: Arch, addr: usize) -> Decoded 
             framework: None,
         });
     }
+    const MAX_PREFIX_SKIPS: usize = 4;
+    let mut prefix_len = 0usize;
+    if arch != Arch::X86 {
+        while prefix_len / 3 < MAX_PREFIX_SKIPS
+            && prefix_len + 3 <= bytes.len()
+            && bytes[prefix_len..prefix_len + 3] == [0x4C, 0x8B, 0xD1]
+        {
+            prefix_len += 3;
+        }
+    }
+    let body = &bytes[prefix_len..];
+    let mut decoded = classify_x86_body(body, arch, addr.saturating_add(prefix_len));
+    if prefix_len > 0 {
+        if decoded.info.shape == PatchShape::Unknown || decoded.info.shape == PatchShape::None {
+            return unknown_x86(bytes);
+        }
+        decoded.info.patch_len = decoded
+            .info
+            .patch_len
+            .saturating_add(u8::try_from(prefix_len).unwrap_or(u8::MAX));
+    }
+    decoded
+}
 
+#[poly]
+fn classify_x86_body(bytes: &[u8], arch: Arch, addr: usize) -> Decoded {
     if arch != Arch::X86
         && let Some(decoded) = match_unique_templates(bytes)
     {
         return decoded;
     }
 
-    if arch != Arch::X86 && bytes.len() >= 4 && bytes[0..3] == [0x4C, 0x8B, 0xD1] {
-        let inner = classify_x86_at(&bytes[3..], arch, addr.saturating_add(3));
-        if inner.info.shape != PatchShape::Unknown && inner.info.shape != PatchShape::None {
-            return Decoded {
-                info: PatchInfo {
-                    patch_len: inner.info.patch_len.saturating_add(3),
-                    ..inner.info
-                },
-                indirect_slot: inner.indirect_slot,
-            };
-        }
-    }
-
     match bytes[0] {
         0xE9 if bytes.len() >= 5 => relative_jump32(bytes, addr),
         0xEB if bytes.len() >= 2 => short_jump(bytes, addr),
-        0x68 if bytes.len() >= 6 => push_ret(bytes),
+        0x68 if bytes.len() >= 6 => push_ret(bytes, arch),
         0xCC => Decoded::from_info(PatchInfo {
             shape: PatchShape::Int3,
             patch_len: 1,
@@ -87,7 +99,7 @@ fn match_unique_templates(bytes: &[u8]) -> Option<Decoded> {
     }
 
     // frida-gum FULL 16B：FF 25 02 00 00 00 0F 0B <abs64>
-    if bytes.len() >= 8
+    if bytes.len() >= 16
         && bytes[0..6] == [0xFF, 0x25, 0x02, 0x00, 0x00, 0x00]
         && bytes[6..8] == [0x0F, 0x0B]
     {
@@ -186,17 +198,18 @@ fn relative_jump32(bytes: &[u8], addr: usize) -> Decoded {
     }
 
     let trailing = bytes.get(5..).unwrap_or(&[]);
-    let (confidence, framework) = if trailing.starts_with(&[0xCC, 0xCC]) {
+    let cc_len = trailing.iter().take_while(|&&byte| byte == 0xCC).count();
+    let (nop_bytes, has_multi_byte) = nop_padding_prefix(trailing);
+    let (confidence, framework) = if cc_len >= 4 {
         (Confidence::High, Some(Framework::Detours))
-    } else if trailing.starts_with(&[0xCC]) {
+    } else if cc_len >= 1 {
         (Confidence::Medium, Some(Framework::Detours))
+    } else if has_multi_byte && nop_bytes >= 4 {
+        (Confidence::High, Some(Framework::PolyHook))
+    } else if has_multi_byte {
+        (Confidence::Medium, Some(Framework::PolyHook))
     } else {
-        let (nop_bytes, has_multi_byte) = nop_padding_prefix(trailing);
-        if nop_bytes >= 2 && has_multi_byte {
-            (Confidence::High, Some(Framework::PolyHook))
-        } else {
-            (Confidence::Medium, None)
-        }
+        (Confidence::Medium, None)
     };
 
     Decoded::from_info(PatchInfo {
@@ -229,11 +242,18 @@ fn short_jump(bytes: &[u8], addr: usize) -> Decoded {
 
 /// 分类 `68 imm32 C3`（PUSH imm32; RET）。
 #[poly]
-fn push_ret(bytes: &[u8]) -> Decoded {
+fn push_ret(bytes: &[u8], arch: Arch) -> Decoded {
     if bytes.len() < 6 || bytes[5] != 0xC3 {
         return unknown_x86(bytes);
     }
-    let target = read_u32_le_at(bytes, 1).and_then(|value| usize::try_from(value).ok());
+    let target = read_u32_le_at(bytes, 1).and_then(|value| {
+        if arch == Arch::X86 {
+            usize::try_from(value).ok()
+        } else {
+            let signed = i64::from(value as i32);
+            usize::try_from(signed as u64).ok()
+        }
+    });
     Decoded::from_info(PatchInfo {
         shape: PatchShape::PushRet,
         patch_len: 6,
@@ -282,9 +302,12 @@ fn mov_imm64_jump_reg(bytes: &[u8], arch: Arch) -> Decoded {
     }
     let reg = (((bytes[0] & 1) as usize) << 3) | ((bytes[1] & 7) as usize);
     let rest = bytes.get(10..).unwrap_or(&[]);
-    let Some((_is_jmp, consumed)) = match_reg_branch(rest, reg, arch != Arch::X86) else {
+    let Some((is_jmp, consumed)) = match_reg_branch(rest, reg, arch != Arch::X86) else {
         return unknown_x86(bytes);
     };
+    if !is_jmp {
+        return unknown_x86(bytes);
+    }
     let target = read_u64_le_at(bytes, 2).and_then(|value| usize::try_from(value).ok());
     Decoded::from_info(PatchInfo {
         shape: PatchShape::AbsRegJump,
@@ -300,9 +323,12 @@ fn mov_imm64_jump_reg(bytes: &[u8], arch: Arch) -> Decoded {
 fn mov_imm32_jump_reg(bytes: &[u8], arch: Arch) -> Decoded {
     let reg = (bytes[0] & 7) as usize;
     let rest = bytes.get(5..).unwrap_or(&[]);
-    let Some((_is_jmp, consumed)) = match_reg_branch(rest, reg, arch != Arch::X86) else {
+    let Some((is_jmp, consumed)) = match_reg_branch(rest, reg, arch != Arch::X86) else {
         return unknown_x86(bytes);
     };
+    if !is_jmp {
+        return unknown_x86(bytes);
+    }
     let target = read_u32_le_at(bytes, 1).and_then(|value| usize::try_from(value).ok());
     Decoded::from_info(PatchInfo {
         shape: PatchShape::AbsRegJump,

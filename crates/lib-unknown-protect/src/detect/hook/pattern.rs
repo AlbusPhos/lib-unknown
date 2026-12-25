@@ -70,11 +70,13 @@ pub fn classify_patch_at(bytes: &[u8], arch: Arch, addr: usize) -> PatchInfo {
     decode_at(bytes, arch, addr).info
 }
 
-/// 对覆盖 `entry - 16 .. entry + 16` 的窗口做入口分类，识别 hot-patch。
+/// 对覆盖入口的窗口做入口分类，识别 hot-patch。
 ///
 /// `entry_offset` 为入口在 `window` 中的偏移，`target` 相对 `window` 起始
-/// 位置计算。对于 x86/x86_64，当入口为 `EB F9` 且入口上方 5 字节存在
-/// `E9 rel32` 时返回 `HotPatch`；否则退化为对入口窗口的分类。
+/// 位置计算。对于 x86/x86_64，当窗口至少包含入口上方 5 字节与入口后 2 字节、
+/// 入口为 `EB F9` 且入口上方 5 字节存在 `E9 rel32` 时返回 `HotPatch`
+/// （此时 `patch_len` 从 `entry - 5` 的 `E9` 起算，通常为 7）；否则退化为
+/// 对 `window[entry_offset..]` 的分类（`patch_len` 从入口起算）。
 ///
 /// # Panics
 ///
@@ -85,11 +87,11 @@ pub fn classify_patch_window(window: &[u8], entry_offset: usize, arch: Arch) -> 
     classify_patch_window_at(window, entry_offset, arch, 0)
 }
 
-/// 对覆盖 `entry - 16 .. entry + 16` 的窗口做入口分类，并按 `base_addr`
-/// 将目标地址绝对化。
+/// 对覆盖入口的窗口做入口分类，并按 `base_addr` 将目标地址绝对化。
 ///
 /// `entry_offset` 为入口在 `window` 中的偏移，`base_addr` 为 `window[0]`
-/// 的运行时地址。
+/// 的运行时地址。hot-patch 分支要求 `entry_offset >= 5` 且窗口包含入口后
+/// 2 字节；`patch_len` 起点语义同上。
 ///
 /// # Panics
 ///
@@ -107,6 +109,9 @@ pub fn classify_patch_window_at(
     }
     if matches!(arch, Arch::X86 | Arch::X86_64)
         && entry_offset >= 5
+        && entry_offset
+            .checked_add(2)
+            .is_some_and(|end| end <= window.len())
         && window.get(entry_offset) == Some(&0xEB)
         && window.get(entry_offset + 1) == Some(&0xF9)
         && window.get(entry_offset - 5) == Some(&0xE9)
@@ -164,26 +169,35 @@ pub(super) fn decode_at(bytes: &[u8], arch: Arch, addr: usize) -> Decoded {
     }
 }
 
-/// 上下文匹配使用的自动架构分类：未知架构时依次尝试 x86_64、ARM64、ARM、Thumb。
+/// 上下文匹配使用的自动架构分类：未知架构时尝试全部候选架构，仅当唯一架构
+/// 命中时采用；多个架构同时解码出非空形态时返回 `Unknown`。
 #[poly]
 pub(super) fn classify_auto(bytes: &[u8], arch: Arch) -> PatchInfo {
     if arch != Arch::Unknown {
         return classify_patch_at(bytes, arch, 0);
     }
     let x86_info = x86::classify_x86_at(bytes, Arch::X86_64, 0).info;
-    if x86_info.shape != PatchShape::Unknown && x86_info.shape != PatchShape::None {
-        return x86_info;
+    let mut matched: Option<PatchInfo> = None;
+    let candidates = [
+        Some(x86_info),
+        arm::decode_arm64_at(bytes, 0),
+        arm::decode_arm_at(bytes, 0),
+        arm::decode_thumb_at(bytes, 0),
+    ];
+    for info in candidates.into_iter().flatten() {
+        if info.shape == PatchShape::Unknown || info.shape == PatchShape::None {
+            continue;
+        }
+        if matched.is_some() {
+            return unknown_for(bytes);
+        }
+        matched = Some(info);
     }
-    if let Some(info) = arm::decode_arm64_at(bytes, 0) {
-        return info;
+    match matched {
+        Some(info) => info,
+        None if bytes.is_empty() => x86_info,
+        None => unknown_for(bytes),
     }
-    if let Some(info) = arm::decode_arm_at(bytes, 0) {
-        return info;
-    }
-    if let Some(info) = arm::decode_thumb_at(bytes, 0) {
-        return info;
-    }
-    x86_info
 }
 
 /// 生成未识别窗口的默认结果。

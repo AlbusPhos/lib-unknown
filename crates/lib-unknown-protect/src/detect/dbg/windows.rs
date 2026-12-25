@@ -17,8 +17,6 @@ use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::win::handle as win_handle;
 #[cfg(target_arch = "x86_64")]
 use lib_unknown_sys::os::win::veh::{self, ExceptionPointers, consts as veh_consts};
-use lib_unknown_sys::resolve::resolve;
-#[cfg(target_arch = "x86_64")]
 use lib_unknown_sys::resolve::resolve_now;
 
 type Handle = *mut c_void;
@@ -49,22 +47,32 @@ unsafe fn resolve_hidden<T: Copy>(name: &[u8]) -> Option<T> {
     debug_assert_eq!(size_of::<T>(), size_of::<*const ()>());
     let name = CStr::from_bytes_with_nul(name).ok()?;
     // SAFETY: 由调用方保证签名匹配；名称已校验为 NUL 结尾 C 字符串。
-    unsafe { resolve(name) }
+    unsafe { resolve_now(name) }
 }
 
 #[poly]
 fn api() -> Option<&'static Api> {
-    static API: OnceLock<Option<Api>> = OnceLock::new();
-    // SAFETY: 仅在已加载模块中解析稳定导出；函数签名由各字段类型保证。
-    API.call_once(|| unsafe {
-        Some(Api {
-            current_process: resolve_hidden(&hide_bytes!(b"GetCurrentProcess\0")),
-            is_debugger: resolve_hidden(&hide_bytes!(b"IsDebuggerPresent\0")),
-            remote_debugger: resolve_hidden(&hide_bytes!(b"CheckRemoteDebuggerPresent\0")),
-            nt_query: resolve_hidden(&hide_bytes!(b"NtQueryInformationProcess\0")),
-        })
-    })
-    .as_ref()
+    static API: OnceLock<Api> = OnceLock::new();
+    if let Some(api) = API.get() {
+        return Some(api);
+    }
+    // 仅从已加载模块解析（resolve_now），避免在 OnceLock 初始化中触发
+    // LoadLibrary/DllMain 与 spin 死锁；只有全部必需导出成功才缓存，失败可重试。
+    let current_process =
+        unsafe { resolve_hidden::<CurrentProcessFn>(&hide_bytes!(b"GetCurrentProcess\0")) }?;
+    let is_debugger = unsafe { resolve_hidden::<IsDbgFn>(&hide_bytes!(b"IsDebuggerPresent\0")) }?;
+    let remote_debugger =
+        unsafe { resolve_hidden::<RemoteDbgFn>(&hide_bytes!(b"CheckRemoteDebuggerPresent\0")) }?;
+    let nt_query =
+        unsafe { resolve_hidden::<NtQueryFn>(&hide_bytes!(b"NtQueryInformationProcess\0")) }?;
+    let api = Api {
+        current_process: Some(current_process),
+        is_debugger: Some(is_debugger),
+        remote_debugger: Some(remote_debugger),
+        nt_query: Some(nt_query),
+    };
+    let _ = API.set(api);
+    API.get()
 }
 
 /// 查询当前进程信息类，返回原始 NTSTATUS 与输出缓冲区。
@@ -189,12 +197,12 @@ pub fn debug_object() -> Option<u64> {
     let (status, handle) =
         unsafe { query_process_info_raw::<*mut c_void>(api, PROCESS_DEBUG_OBJECT_HANDLE)? };
     let handle_non_null = !handle.is_null();
-    if handle_non_null {
-        // SAFETY: 非空句柄由 NtQueryInformationProcess 在当前进程句柄表中打开，
-        // 所有权归调用方；CloseHandle 只关闭本探针的引用。
+    let owned_handle = status == 0 && handle_non_null;
+    if owned_handle {
+        // SAFETY: 仅在 STATUS_SUCCESS 且句柄非空时关闭由本探针打开的引用。
         let _ = win_handle::close(win_handle::Handle::from_raw(handle));
     }
-    let pass = debug_object_verdict(status, handle_non_null)?;
+    let pass = debug_object_verdict(status, owned_handle)?;
     let mut ret = opaque_true!();
     crate::merge_token(&mut ret, crate::step_token(pass));
     Some(ret)
@@ -338,6 +346,12 @@ static HW_BP_PROBE_BUSY: core::sync::atomic::AtomicBool =
 static HW_BP_PROBE_CAPTURED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 #[cfg(target_arch = "x86_64")]
+static HW_BP_PROBE_OWNER_THREAD: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+#[cfg(target_arch = "x86_64")]
+static HW_BP_GET_THREAD_ID: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
 static HW_BP_PROBE_DR0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 #[cfg(target_arch = "x86_64")]
 static HW_BP_PROBE_DR1: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -345,8 +359,6 @@ static HW_BP_PROBE_DR1: core::sync::atomic::AtomicU64 = core::sync::atomic::Atom
 static HW_BP_PROBE_DR2: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 #[cfg(target_arch = "x86_64")]
 static HW_BP_PROBE_DR3: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR6: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 #[cfg(target_arch = "x86_64")]
 static HW_BP_PROBE_DR7: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -366,6 +378,9 @@ struct CapturedDebugRegisters {
 /// 不解析符号；匹配异常返回 `EXCEPTION_CONTINUE_EXECUTION` 使调用点继续执行，
 /// 其余异常返回 `EXCEPTION_CONTINUE_SEARCH`。
 #[cfg(target_arch = "x86_64")]
+type GetCurrentThreadIdFn = unsafe extern "system" fn() -> u32;
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "system" fn hardware_breakpoint_veh(info: *mut ExceptionPointers) -> i32 {
     use core::sync::atomic::Ordering;
 
@@ -384,20 +399,31 @@ unsafe extern "system" fn hardware_breakpoint_veh(info: *mut ExceptionPointers) 
     {
         return veh_consts::EXCEPTION_CONTINUE_SEARCH;
     }
-    if info.context_record.is_null() {
+    // 仅接受本探针发起线程抛出的异常，避免吞掉其他线程/组件的同码异常。
+    let get_tid_ptr = HW_BP_GET_THREAD_ID.load(Ordering::Acquire);
+    if get_tid_ptr == 0 {
         return veh_consts::EXCEPTION_CONTINUE_SEARCH;
+    }
+    // SAFETY: 指针仅在探针激活期间由 resolve_now 得到的 GetCurrentThreadId 函数指针写入，
+    // 读取前 owner 与指针均已发布；类型匹配 system ABI。
+    let get_tid: GetCurrentThreadIdFn = unsafe { core::mem::transmute(get_tid_ptr) };
+    // SAFETY: GetCurrentThreadId 无参数、线程安全且不分配。
+    let current_tid = unsafe { get_tid() };
+    if current_tid != HW_BP_PROBE_OWNER_THREAD.load(Ordering::Acquire) {
+        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
+    }
+    if info.context_record.is_null() {
+        return veh_consts::EXCEPTION_CONTINUE_EXECUTION;
     }
     // SAFETY: 非空 `context_record` 在回调期间指向有效的 CONTEXT。
     let context = unsafe { &*info.context_record };
-    HW_BP_PROBE_DR0.store(context.dr0, Ordering::Relaxed);
-    HW_BP_PROBE_DR1.store(context.dr1, Ordering::Relaxed);
-    HW_BP_PROBE_DR2.store(context.dr2, Ordering::Relaxed);
-    HW_BP_PROBE_DR3.store(context.dr3, Ordering::Relaxed);
-    HW_BP_PROBE_DR6.store(context.dr6, Ordering::Relaxed);
-    HW_BP_PROBE_DR7.store(context.dr7, Ordering::Relaxed);
-    // 仅当 ContextFlags 标明调试寄存器有效时才信任这些字段；部分兼容层
-    // （如旧版 Wine）不填写调试寄存器且不设置该标志。
+    // 先验证 ContextFlags 再读取调试寄存器字段，避免读取未保存/未初始化的值。
     if context.context_flags & CONTEXT_DEBUG_REGISTERS == CONTEXT_DEBUG_REGISTERS {
+        HW_BP_PROBE_DR0.store(context.dr0, Ordering::Relaxed);
+        HW_BP_PROBE_DR1.store(context.dr1, Ordering::Relaxed);
+        HW_BP_PROBE_DR2.store(context.dr2, Ordering::Relaxed);
+        HW_BP_PROBE_DR3.store(context.dr3, Ordering::Relaxed);
+        HW_BP_PROBE_DR7.store(context.dr7, Ordering::Relaxed);
         HW_BP_PROBE_CAPTURED.store(true, Ordering::Release);
     }
     veh_consts::EXCEPTION_CONTINUE_EXECUTION
@@ -417,6 +443,35 @@ impl Drop for HardwareBreakpointProbeGuard {
     }
 }
 
+/// VEH 注册句柄的 RAII 守卫：任意返回/早退路径都尝试卸载，避免永久残留处理器。
+#[cfg(target_arch = "x86_64")]
+struct VehGuard {
+    handle: *mut c_void,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl VehGuard {
+    #[poly]
+    fn remove(mut self) -> bool {
+        // SAFETY: `handle` 来自成功的 add 调用且本函数只调用一次；调用后置空
+        // 避免 Drop 重复卸载。
+        let ok = unsafe { veh::remove_vectored_exception_handler(self.handle) }.is_ok();
+        self.handle = core::ptr::null_mut();
+        ok
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for VehGuard {
+    #[poly]
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `handle` 来自成功的 add 调用且尚未卸载。
+            let _ = unsafe { veh::remove_vectored_exception_handler(self.handle) };
+        }
+    }
+}
+
 /// 安装 VEH、触发自定义异常并读取捕获的调试寄存器。
 #[cfg(target_arch = "x86_64")]
 #[poly]
@@ -427,6 +482,10 @@ fn probe_hardware_breakpoints() -> Option<bool> {
     let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
     // SAFETY: `RaiseExceptionFn` 与 kernel32!RaiseException 的 system ABI 签名一致。
     let raise_exception: RaiseExceptionFn = unsafe { resolve_now(name) }?;
+    let tid_name = hide_bytes!(b"GetCurrentThreadId\0");
+    let tid_cstr = CStr::from_bytes_with_nul(&tid_name).ok()?;
+    // SAFETY: `GetCurrentThreadIdFn` 与 kernel32!GetCurrentThreadId 的 system ABI 一致。
+    let get_tid: GetCurrentThreadIdFn = unsafe { resolve_now(tid_cstr) }?;
 
     if HW_BP_PROBE_BUSY
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -441,13 +500,22 @@ fn probe_hardware_breakpoints() -> Option<bool> {
     HW_BP_PROBE_DR1.store(0, Ordering::Relaxed);
     HW_BP_PROBE_DR2.store(0, Ordering::Relaxed);
     HW_BP_PROBE_DR3.store(0, Ordering::Relaxed);
-    HW_BP_PROBE_DR6.store(0, Ordering::Relaxed);
     HW_BP_PROBE_DR7.store(0, Ordering::Relaxed);
+    // SAFETY: GetCurrentThreadId 无参数且线程安全。
+    let owner_tid = unsafe { get_tid() };
+    HW_BP_PROBE_OWNER_THREAD.store(owner_tid, Ordering::Relaxed);
+    HW_BP_GET_THREAD_ID.store(get_tid as usize, Ordering::Release);
 
     // SAFETY: 回调使用 system ABI、签名与 VectoredExceptionHandlerFn 一致，
     // 且只执行原子写与只读结构访问，满足 VEH 回调的异步安全约束。
-    let handle =
-        unsafe { veh::add_vectored_exception_handler(true, hardware_breakpoint_veh) }.ok()?;
+    let Ok(handle) =
+        (unsafe { veh::add_vectored_exception_handler(true, hardware_breakpoint_veh) })
+    else {
+        HW_BP_GET_THREAD_ID.store(0, Ordering::Release);
+        HW_BP_PROBE_OWNER_THREAD.store(0, Ordering::Relaxed);
+        return None;
+    };
+    let guard = VehGuard { handle };
 
     // SAFETY: 自定义异常码不带 EXCEPTION_NONCONTINUABLE，参数个数为 0 且参数
     // 指针为空；匹配异常的 VEH 回调返回 EXCEPTION_CONTINUE_EXECUTION，使本调用
@@ -456,8 +524,10 @@ fn probe_hardware_breakpoints() -> Option<bool> {
         raise_exception(HARDWARE_BREAKPOINT_EXCEPTION_CODE, 0, 0, core::ptr::null());
     }
 
-    // SAFETY: `handle` 来自上方成功注册且尚未移除的 VEH，异常已派发完毕。
-    if unsafe { veh::remove_vectored_exception_handler(handle) }.is_err() {
+    let removed = guard.remove();
+    HW_BP_GET_THREAD_ID.store(0, Ordering::Release);
+    HW_BP_PROBE_OWNER_THREAD.store(0, Ordering::Relaxed);
+    if !removed {
         return None;
     }
     if !HW_BP_PROBE_CAPTURED.swap(false, Ordering::Acquire) {
@@ -555,29 +625,35 @@ mod tests {
             ("peb_nt_global_flag", peb_nt_global_flag()),
             ("hardware_breakpoints", hardware_breakpoints()),
         ];
+        for (name, token) in probes {
+            if let Some(token) = token {
+                assert!(verify(token).is_ok(), "{name} token must verify");
+            }
+        }
+    }
 
+    #[cfg(windows)]
+    #[ignore = "requires a clean native Windows environment without debugger/Wine"]
+    #[test]
+    fn windows_probes_pass_in_clean_native_environment() {
+        let probes: [(&str, Option<u64>); 8] = [
+            ("is_debugger_present", is_debugger_present()),
+            ("remote_debugger_present", remote_debugger_present()),
+            ("debug_port", debug_port()),
+            ("debug_object", debug_object()),
+            ("debug_flags", debug_flags()),
+            ("peb_being_debugged", peb_being_debugged()),
+            ("peb_nt_global_flag", peb_nt_global_flag()),
+            ("hardware_breakpoints", hardware_breakpoints()),
+        ];
         let mut decided = 0usize;
         for (name, token) in probes {
             if let Some(token) = token {
-                match verify(token) {
-                    Ok(verified) => {
-                        assert!(verified.0, "{name} must pass in a clean environment")
-                    }
-                    Err(_) => panic!("{name} token must verify"),
-                }
+                let verified = verify(token).unwrap_or_else(|_| panic!("{name} token must verify"));
+                assert!(verified.0, "{name} must pass in a clean environment");
                 decided += 1;
             }
         }
-        assert!(decided > 0, "at least one Windows probe must be decidable");
-
-        let token = debug_object().expect("debug_object should be decidable on Windows");
-        match verify(token) {
-            Ok(verified) => assert!(verified.0, "debug_object must pass in a clean environment"),
-            Err(_) => panic!("debug_object token must verify"),
-        }
-        let token = is_debugger_present().expect("is_debugger_present should be decidable");
-        assert!(verify(token).expect("token must verify").0);
-        let token = peb_being_debugged().expect("peb_being_debugged should be decidable");
-        assert!(verify(token).expect("token must verify").0);
+        assert!(decided > 0);
     }
 }

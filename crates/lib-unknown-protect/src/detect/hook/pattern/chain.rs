@@ -111,7 +111,10 @@ fn is_followable(shape: PatchShape) -> bool {
 /// 按架构返回指针槽宽度（字节）。
 #[poly]
 fn pointer_width(arch: Arch) -> usize {
-    if arch == Arch::X86 { 4 } else { 8 }
+    match arch {
+        Arch::X86 | Arch::Arm | Arch::Thumb => 4,
+        Arch::X86_64 | Arch::Aarch64 | Arch::Unknown => 8,
+    }
 }
 
 /// 从 `reader` 读取 `width` 字节的绝对指针。

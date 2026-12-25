@@ -23,6 +23,7 @@ use lib_unknown_sys::os::unix::fs::open;
 use lib_unknown_sys::os::unix::process::{exit, fork, getpid, ptrace, wait4};
 use lib_unknown_sys::syscall::flags::{self, ptrace_req};
 use lib_unknown_sys::syscall::{constants, syscall0, syscall2};
+use lib_unknown_sys::time::{Duration, Instant};
 
 /// ptrace 探测的串行化锁：fork / wait 流程不可并发。
 ///
@@ -65,54 +66,98 @@ fn errno(error: &Error) -> isize {
     }
 }
 
+/// 有界读取的完成状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadStatus {
+    Complete,
+    LimitReached,
+    IoError,
+}
+
 /// 有界读取的结果。
 struct ReadOutcome {
     /// 实际读取到的字节。
     bytes: Vec<u8>,
-    /// 是否观察到 EOF；`false` 表示达到上限或读取中途出错，内容可能不完整。
-    complete: bool,
+    /// 读取完成状态。
+    status: ReadStatus,
+}
+
+impl ReadOutcome {
+    fn is_complete(&self) -> bool {
+        self.status == ReadStatus::Complete
+    }
 }
 
 /// 从文件路径读取至多 `limit` 字节。
-///
-/// `open` 使用 `O_CLOEXEC` 避免描述符泄漏到子进程；读取循环处理 `EINTR`。
-/// 返回 `Some(ReadOutcome)` 表示遇到 EOF 或取得部分数据：
-///
-/// - `complete == true`：到达上限前读到 EOF，内容完整（可为空）；
-/// - `complete == false`：达到 `limit` 上限或读取中途出错，内容可能不完整。
-///
-/// 打开失败或尚未读到任何数据即出错时返回 `None`；已有部分数据时即使随后
-/// 出错也返回该部分数据并标记 `complete == false`。
 #[poly]
 fn read_limited(path: &CStr, limit: usize) -> Option<ReadOutcome> {
+    if limit == 0 {
+        return None;
+    }
     let fd = open(path, flags::O_RDONLY | flags::O_CLOEXEC, 0).ok()?;
     let mut output = Vec::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 4096];
-    let mut complete = false;
-
-    loop {
-        if output.len() >= limit {
-            break;
-        }
+    let mut status = ReadStatus::IoError;
+    while output.len() < limit {
         let want = (limit - output.len()).min(chunk.len());
-        match read(fd, &mut chunk[..want]) {
-            Ok(0) => {
-                complete = true;
+        let mut retries = 0usize;
+        let read_result = loop {
+            match read(fd, &mut chunk[..want]) {
+                Ok(n) => break Some(n),
+                Err(error) if errno(&error) == EINTR && retries < 16 => {
+                    retries += 1;
+                    continue;
+                }
+                Err(_) => break None,
+            }
+        };
+        match read_result {
+            Some(0) => {
+                status = ReadStatus::Complete;
                 break;
             }
-            Ok(n) => output.extend_from_slice(&chunk[..n]),
-            Err(error) if errno(&error) == EINTR => continue,
-            Err(_) => break,
+            Some(n) if n <= want => output.extend_from_slice(&chunk[..n]),
+            Some(_) => {
+                status = ReadStatus::IoError;
+                break;
+            }
+            None => {
+                status = ReadStatus::IoError;
+                break;
+            }
         }
     }
-
+    if status != ReadStatus::Complete && output.len() == limit {
+        let mut probe = [0u8; 1];
+        let mut retries = 0usize;
+        loop {
+            match read(fd, &mut probe) {
+                Ok(0) => {
+                    status = ReadStatus::Complete;
+                    break;
+                }
+                Ok(_) => {
+                    status = ReadStatus::LimitReached;
+                    break;
+                }
+                Err(error) if errno(&error) == EINTR && retries < 16 => {
+                    retries += 1;
+                    continue;
+                }
+                Err(_) => {
+                    status = ReadStatus::IoError;
+                    break;
+                }
+            }
+        }
+    }
     let _ = close(fd);
-    if output.is_empty() && !complete {
+    if output.is_empty() && status != ReadStatus::Complete {
         None
     } else {
         Some(ReadOutcome {
             bytes: output,
-            complete,
+            status,
         })
     }
 }
@@ -151,73 +196,152 @@ fn status_number(contents: &[u8], prefix: &[u8]) -> StatusNumber {
     }
 }
 
-/// 读取 `/proc/self/status` 并解析指定字段。
-///
-/// 找到目标行并成功解析即可使用（即使整体内容因达到上限未读到 EOF）；
-/// 打开/读取失败、目标行缺失或数值非法时返回 `None`（无法判定）。
-#[poly]
-fn status_field(prefix: &[u8]) -> Option<u64> {
-    let path_bytes = hide_bytes!(b"/proc/self/status\0");
-    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-    let outcome = read_limited(path, 8192)?;
+/// 读取文件并解析指定字段。
+fn read_status_field(path: &CStr, prefix: &[u8], limit: usize) -> Option<u64> {
+    let outcome = read_limited(path, limit)?;
+    if !outcome.is_complete() {
+        return None;
+    }
     match status_number(&outcome.bytes, prefix) {
         StatusNumber::Value(value) => Some(value),
         StatusNumber::Missing | StatusNumber::Invalid => None,
     }
 }
 
-/// `TracerPid` 是否表示当前进程未被调试器跟踪。
-///
-/// 仅 `0` 表示未被跟踪；非零表示已有调试器附着，属于风险。
-#[poly]
-fn tracer_pid_is_clear(pid: u64) -> bool {
-    pid == 0
+/// 构造 `/proc/self/task/<tid>/<leaf>` 的 NUL 结尾路径。
+fn task_file_path(tid: &[u8], leaf: &[u8]) -> Option<Vec<u8>> {
+    if tid.is_empty() || tid.len() > 20 || leaf.is_empty() {
+        return None;
+    }
+    let mut path = Vec::with_capacity(32 + tid.len() + leaf.len());
+    path.extend_from_slice(b"/proc/self/task/");
+    path.extend_from_slice(tid);
+    path.push(b'/');
+    path.extend_from_slice(leaf);
+    path.push(0);
+    Some(path)
 }
 
-/// 检查 `/proc/self/status` 的 `TracerPid` 是否非零。
+/// 扫描进程内所有线程的 `TracerPid`：`Some(true)` 表示至少一个线程被跟踪，
+/// `Some(false)` 表示全部未跟踪，`None` 表示核心视图不可用/超限/畸形。
+#[poly]
+fn any_thread_traced() -> Option<bool> {
+    const MAX_TASKS: usize = 4096;
+    let status_path = hide_bytes!(b"/proc/self/status\0");
+    let status_c = CStr::from_bytes_with_nul(&status_path).ok()?;
+    let leader_pid = read_status_field(status_c, &hide_bytes!(b"TracerPid:"), 32 * 1024)?;
+    let mut traced = leader_pid != 0;
+    let Ok(mut entries) = lib_unknown_sys::fs::read_dir(c"/proc/self/task") else {
+        return None;
+    };
+    let mut count = 0usize;
+    while let Some(entry) = entries.next() {
+        let Ok(entry) = entry else {
+            return None;
+        };
+        count += 1;
+        if count > MAX_TASKS {
+            return None;
+        }
+        let tid = entry.file_name().to_bytes();
+        if tid.is_empty() || !tid.iter().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let path = task_file_path(tid, b"status")?;
+        let c_path = CStr::from_bytes_with_nul(&path).ok()?;
+        // 任务在 readdir 与读取之间退出属于正常竞态；读取成功时按严格语义解析。
+        let Some(outcome) = read_limited(c_path, 32 * 1024) else {
+            continue;
+        };
+        if !outcome.is_complete() {
+            return None;
+        }
+        match status_number(&outcome.bytes, &hide_bytes!(b"TracerPid:")) {
+            StatusNumber::Value(pid) => {
+                if pid != 0 {
+                    traced = true;
+                }
+            }
+            StatusNumber::Missing | StatusNumber::Invalid => return None,
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(traced)
+}
+
+/// 检查进程内所有线程的 `TracerPid` 是否均为 0。
 ///
-/// 校验令牌为 `true` 表示 `TracerPid == 0`（未被跟踪），`false` 表示发现调试器。
-/// `TracerPid` 行缺失、读取失败或数值格式异常时返回 `None`（无法判定），不会
-/// 按未跟踪处理。
+/// 校验令牌为 `true` 表示未发现调试器跟踪，`false` 表示至少一个线程被跟踪
+/// 或核心 `/proc` 视图不可用/畸形/超限（按风险编码）。
 #[poly]
 pub fn tracer_pid() -> Option<u64> {
-    let pid = status_field(&hide_bytes!(b"TracerPid:"))?;
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(tracer_pid_is_clear(pid)));
-    Some(ret)
+    match any_thread_traced() {
+        Some(false) => Some(crate::step_token(true)),
+        Some(true) | None => Some(crate::step_token(false)),
+    }
 }
 
 /// 读取 `/proc/self/status` 的 `Threads:` 线程计数。
-///
-/// 行缺失、读取失败或解析失败时返回 `None`（无法确认单线程）。
 #[poly]
 fn thread_count() -> Option<usize> {
-    let threads = status_field(&hide_bytes!(b"Threads:"))?;
+    let status_path = hide_bytes!(b"/proc/self/status\0");
+    let status_c = CStr::from_bytes_with_nul(&status_path).ok()?;
+    let threads = read_status_field(status_c, &hide_bytes!(b"Threads:"), 32 * 1024)?;
+    if threads == 0 {
+        return None;
+    }
     usize::try_from(threads).ok()
 }
 
-/// 检查 `/proc/self/wchan` 是否为 `ptrace_stop`。
+/// 扫描 `/proc/self/task/*/wchan` 是否出现 `ptrace_stop`。
 ///
-/// 要求完整读取（达到上限或读取失败时返回 `None`，避免截断内容误判）；内容
-/// 去除首尾 NUL 与 ASCII 空白后为空时同样返回 `None`。
-/// 校验令牌为 `true` 表示通过，`false` 表示进程停留在 `ptrace_stop`。
+/// 单个线程被 ptrace 停止时自身无法运行，但其 `/proc/self/task/<tid>/wchan`
+/// 会显示 `ptrace_stop`；本探针逐线程扫描。校验令牌为 `true` 表示未发现，
+/// `false` 表示发现 `ptrace_stop` 或核心视图不可用/超限/畸形（按风险编码）。
 #[poly]
 pub fn wchan() -> Option<u64> {
-    let path_bytes = hide_bytes!(b"/proc/self/wchan\0");
-    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-    let outcome = read_limited(path, 128)?;
-    if !outcome.complete {
-        return None;
+    const MAX_TASKS: usize = 4096;
+    let mut entries = lib_unknown_sys::fs::read_dir(c"/proc/self/task").ok()?;
+    let mut count = 0usize;
+    let mut risky = false;
+    while let Some(entry) = entries.next() {
+        let Ok(entry) = entry else {
+            return Some(crate::step_token(false));
+        };
+        count += 1;
+        if count > MAX_TASKS {
+            return Some(crate::step_token(false));
+        }
+        let tid = entry.file_name().to_bytes();
+        if tid.is_empty() || !tid.iter().all(|byte| byte.is_ascii_digit()) {
+            return Some(crate::step_token(false));
+        }
+        let Some(path) = task_file_path(tid, b"wchan") else {
+            return Some(crate::step_token(false));
+        };
+        let Some(c_path) = CStr::from_bytes_with_nul(&path).ok() else {
+            return Some(crate::step_token(false));
+        };
+        // 任务退出竞态：跳过该条目；仍读到至少一个线程才能给通过。
+        let Some(outcome) = read_limited(c_path, 128) else {
+            continue;
+        };
+        if !outcome.is_complete() {
+            return Some(crate::step_token(false));
+        }
+        let text = String::from_utf8_lossy(&outcome.bytes);
+        let wchan = text.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
+        if wchan.as_bytes() == b"ptrace_stop" {
+            risky = true;
+            break;
+        }
     }
-    let text = String::from_utf8_lossy(&outcome.bytes);
-    let wchan = text.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
-    if wchan.is_empty() {
-        return None;
+    if count == 0 {
+        return Some(crate::step_token(false));
     }
-    let target = hide_bytes!(b"ptrace_stop");
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(wchan.as_bytes() != &target[..]));
-    Some(ret)
+    Some(crate::step_token(!risky))
 }
 
 /// 忽略 ASCII 大小写判断 `haystack` 是否包含 `needle`。
@@ -297,9 +421,11 @@ fn map_line_is_suspicious(line: &[u8]) -> bool {
 pub fn suspicious_dylibs() -> Option<u64> {
     let path_bytes = hide_bytes!(b"/proc/self/maps\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-    let outcome = read_limited(path, 512 * 1024)?;
-    if !outcome.complete {
-        return None;
+    let Some(outcome) = read_limited(path, 512 * 1024) else {
+        return Some(crate::step_token(false));
+    };
+    if !outcome.is_complete() || outcome.bytes.is_empty() {
+        return Some(crate::step_token(false));
     }
     let suspicious = outcome
         .bytes
@@ -376,14 +502,16 @@ fn seize_exit_outcome(exit_code: i32) -> Option<bool> {
 pub fn ptrace_traceme() -> Option<u64> {
     let _guard = CHECK_LOCK.try_lock()?;
 
-    // 已附着调试器优先按 TracerPid 判为风险；读取或解析失败则无法判定。
-    let tracer_pid = status_field(&hide_bytes!(b"TracerPid:"))?;
-    if !tracer_pid_is_clear(tracer_pid) {
-        return Some(crate::step_token(false));
+    // 已附着调试器（任意线程 TracerPid != 0）优先判为风险；核心视图不可用
+    // 按风险编码。
+    match any_thread_traced() {
+        Some(false) => {}
+        Some(true) | None => return Some(crate::step_token(false)),
     }
 
-    // 无效 PID 的 PEEKTEXT 在未被跟踪时应返回 ESRCH；异常成功说明环境异常，
-    // 其它错误（EPERM / ENOSYS / seccomp / 权限限制等）不能误报为风险。
+    // 无效 PID 的 PEEKTEXT 在未被跟踪时应返回 ESRCH；异常成功说明 ptrace
+    // ABI/系统调用被 hook，其它错误（ENOSYS/EPERM 等）返回 None（Yama 只
+    // 限制对真实进程的 SEIZE，不影响该步）。
     // SAFETY: 仅使用无效 PID 探测 ptrace 状态，不读写目标内存。
     match unsafe { ptrace(ptrace_req::PTRACE_PEEKTEXT, -1, 0, 0) } {
         Err(error) if errno(&error) == ESRCH => {}
@@ -391,8 +519,8 @@ pub fn ptrace_traceme() -> Option<u64> {
         Ok(_) => return Some(crate::step_token(false)),
     }
 
-    // 多线程进程中 fork 只复制调用线程；无法确认单线程时不做判定。
-    if thread_count()? > 1 {
+    // 多线程进程中 fork 只复制调用线程；无法确认恰好单线程时不做判定。
+    if thread_count()? != 1 {
         return None;
     }
 
@@ -410,10 +538,18 @@ pub fn ptrace_traceme() -> Option<u64> {
         }
     }
 
+    let wait_start = Instant::now();
+    let wait_limit = Duration::from_millis(200);
     let mut status: i32 = 0;
     let mut reaped = false;
     let mut needs_reap = true;
     for _ in 0..WAIT_ATTEMPTS {
+        if Instant::now()
+            .checked_duration_since(wait_start)
+            .is_some_and(|elapsed| elapsed >= wait_limit)
+        {
+            break;
+        }
         // SAFETY: status 指向本栈帧上的有效 i32。
         match unsafe {
             wait4(
@@ -454,17 +590,29 @@ pub fn ptrace_traceme() -> Option<u64> {
             // SAFETY: KILL 为合法调用号；child_pid 是本进程 fork 出的子进程，
             // SIGKILL 是合法信号。
             let _ = unsafe { syscall2(constants::KILL, child_pid as usize, SIGKILL) };
+            let reap_start = Instant::now();
+            let reap_limit = Duration::from_millis(100);
             loop {
+                if Instant::now()
+                    .checked_duration_since(reap_start)
+                    .is_some_and(|elapsed| elapsed >= reap_limit)
+                {
+                    break;
+                }
                 let mut reap_status: i32 = 0;
                 // SAFETY: reap_status 指向本栈帧上的有效 i32。
                 match unsafe {
                     wait4(
                         child_pid,
                         &mut reap_status as *mut i32,
-                        0,
+                        WNOHANG,
                         core::ptr::null_mut(),
                     )
                 } {
+                    Ok(0) => {
+                        // SAFETY: SCHED_YIELD 为合法调用号，无参数。
+                        let _ = unsafe { syscall0(constants::SCHED_YIELD) };
+                    }
                     Ok(_) => break,
                     Err(error) if errno(&error) == EINTR => continue,
                     Err(_) => break,
@@ -617,13 +765,6 @@ mod tests {
     }
 
     #[test]
-    fn tracer_pid_zero_is_clear() {
-        assert!(tracer_pid_is_clear(0));
-        assert!(!tracer_pid_is_clear(1));
-        assert!(!tracer_pid_is_clear(1234));
-    }
-
-    #[test]
     fn map_basename_extracts_path_or_last_token() {
         assert_eq!(
             map_basename(b"/usr/lib/libfrida-gum.so"),
@@ -693,22 +834,22 @@ mod tests {
         let empty = TempFile::new("empty", b"");
         let outcome = read_limited(&empty.c_path(), 8).expect("empty file reads");
         assert_eq!(outcome.bytes, b"");
-        assert!(outcome.complete);
+        assert!(outcome.is_complete());
 
         let small = TempFile::new("small", b"abc");
         let outcome = read_limited(&small.c_path(), 8).expect("small file reads");
         assert_eq!(outcome.bytes, b"abc");
-        assert!(outcome.complete);
+        assert!(outcome.is_complete());
 
         let exact = TempFile::new("exact", b"abcd");
         let outcome = read_limited(&exact.c_path(), 4).expect("exact-limit file reads");
         assert_eq!(outcome.bytes, b"abcd");
-        assert!(!outcome.complete);
+        assert!(outcome.is_complete());
 
         let long = TempFile::new("long", b"abcdef");
         let outcome = read_limited(&long.c_path(), 4).expect("long file reads prefix");
         assert_eq!(outcome.bytes, b"abcd");
-        assert!(!outcome.complete);
+        assert!(!outcome.is_complete());
 
         let missing = missing_c_path();
         assert!(read_limited(&missing, 8).is_none());
