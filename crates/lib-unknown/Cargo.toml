@@ -27,6 +27,7 @@ lib-unknown-encoding = { workspace = true, optional = true }
 lib-unknown-compiletest = { workspace = true, optional = true }
 lib-unknown-opaque = { workspace = true, optional = true }
 lib-unknown-protect = { workspace = true, optional = true }
+lib-unknown-binfmt = { workspace = true, optional = true }
 
 [features]
 default = [
@@ -51,12 +52,18 @@ alloc = [
     "lib-unknown-encoding?/alloc",
     "lib-unknown-sys?/alloc",
     "lib-unknown-protect?/alloc",
+    "lib-unknown-binfmt?/alloc",
 ]
 
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 opaque-runtime-lock = ["opaque", "lib-unknown-opaque/runtime-lock"]
 protect = ["dep:lib-unknown-protect", "lib-unknown-protect/protect"]
+
+binfmt-elf = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-elf"]
+binfmt-pe = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-pe"]
+binfmt-macho = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-macho"]
+binfmt = ["binfmt-elf", "binfmt-pe", "binfmt-macho"]
 
 rand-seed = [
     "dep:lib-unknown-rand",

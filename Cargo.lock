@@ -18,6 +18,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "lib-unknown"
 version = "0.9.1"
 dependencies = [
+ "lib-unknown-binfmt",
  "lib-unknown-compiletest",
  "lib-unknown-crypto",
  "lib-unknown-encoding",
@@ -31,6 +32,13 @@ dependencies = [
  "lib-unknown-rand",
  "lib-unknown-sys",
  "lib-unknown-types",
+]
+
+[[package]]
+name = "lib-unknown-binfmt"
+version = "0.9.1"
+dependencies = [
+ "lib-unknown-polymorphism",
 ]
 
 [[package]]

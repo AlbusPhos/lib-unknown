@@ -173,6 +173,8 @@ assert_eq!(&decoded[..m], b"hi");
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241` 与无 `std` 定容开放寻址 `SHashMap` |
+| [`binfmt`] | [`lib-unknown-binfmt`](https://docs.rs/lib-unknown-binfmt) | ✅ | **二进制格式解析**：安全的 `no_std` ELF32/64、PE32/PE32+、Mach-O64 解析（头/段/节/符号/导入导出/重定位/Export Trie），零分配 Reader 核心与可选 `alloc` 拥有型接口，供 `sys` 与 `protect` 共用 |
+| [`binfmt`] | [`lib-unknown-binfmt`](https://docs.rs/lib-unknown-binfmt) | ✅ | **二进制格式解析**：安全的 `no_std` ELF32/64、PE32/PE32+、Mach-O64 解析（头/段/节/符号/导入导出/重定位/Export Trie），零分配 Reader 核心与可选 `alloc` 拥有型接口，供 `sys` 与 `protect` 共用 |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
 | [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect-dbg`（Linux/Android 反调试探针；Windows 独立反调试探针；其它 Unix 仅环境变量探针；其它目标 `None`）；可选 `protect-sandbox`（时钟漂移）、`protect-vm`（CPUID hypervisor/品牌/自洽性、x87/BT/SIMD/LSE 指令语义、DMI 云指纹、PCI、ACPI、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器）与 `protect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd/DBI、Linux 序言/快照/smaps/GOT、Windows ntdll/导出/EAT/IAT/私有页/全 `.text`、macOS Mach-O/断点字/dyld/csops、Android 命名页/maps/trampoline/PLT-GOT；`protect-hook-advanced` 另含端口/线程数/时延基线）为默认关闭的 opt-in 高危对抗特性；探针直接返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`None` 表示无法判定）；始终 `no_std` |
@@ -193,7 +195,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`protect`]: https://docs.rs/lib-unknown/latest/lib_unknown/protect/index.html
 [`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
 
-> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（即 `protect-dbg`；`protect-sandbox`、`protect-vm`、`protect-hook`、`protect-hook-advanced` 为默认关闭的 opt-in 特性），`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
+> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（即 `protect-dbg`；`protect-sandbox`、`protect-vm`、`protect-hook`、`protect-hook-advanced` 为默认关闭的 opt-in 特性），`binfmt` 默认启用全部格式解析，`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
 ---
 
@@ -261,6 +263,14 @@ assert_eq!(&decoded[..m], b"hi");
 | `hash-core` | ✅ | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core` | `Hasher2612181` 轻量哈希与 `BuildHasher` 便捷接口 |
 | `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`） |
 | `hash-hashmap` | ✅ | `hash-core`, `lib-unknown-hash/hash-hashmap` | 无 `std` 定容 `SHashMap` |
+| `binfmt` | ✅ | `binfmt-elf`, `binfmt-pe`, `binfmt-macho` | ELF / PE / Mach-O 二进制解析原语 |
+| `binfmt-elf` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-elf` | ELF32/ELF64 小端解析与运行时内存符号解析 |
+| `binfmt-pe` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-pe` | PE32/PE32+ 头、导出、导入与重定位解析 |
+| `binfmt-macho` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
+| `binfmt` | ✅ | `binfmt-elf`, `binfmt-pe`, `binfmt-macho` | ELF / PE / Mach-O 二进制解析原语 |
+| `binfmt-elf` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-elf` | ELF32/ELF64 小端解析与运行时内存符号解析 |
+| `binfmt-pe` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-pe` | PE32/PE32+ 头、导出、导入与重定位解析 |
+| `binfmt-macho` | ✅ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
 | `lock` | ✅ | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
 | `encoding` | ✅ | `encoding-e2612181`, `encoding-hex`, `encoding-base64` | hex / base64 / E2612181 编解码 |
 | `encoding-hex` | ✅ | — | 十六进制编解码 |

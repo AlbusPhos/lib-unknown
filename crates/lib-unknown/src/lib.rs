@@ -30,6 +30,15 @@ pub use lib_unknown_opaque::{cfg_if, cfg_match};
 pub use lib_unknown_protect as protect;
 
 #[cfg(any(
+    feature = "binfmt",
+    feature = "binfmt-elf",
+    feature = "binfmt-pe",
+    feature = "binfmt-macho"
+))]
+/// 安全的 ELF / PE / Mach-O 二进制解析原语。详见 [`binfmt`]。
+pub use lib_unknown_binfmt as binfmt;
+
+#[cfg(any(
     feature = "rand",
     feature = "rand-seed",
     feature = "rand-core",
@@ -110,5 +119,14 @@ mod tests {
     #[test]
     fn protect_detect_dbg_check_is_callable() {
         let _ = crate::protect::detect::dbg::check(0);
+    }
+}
+
+#[cfg(all(test, feature = "binfmt"))]
+mod binfmt_tests {
+    #[test]
+    fn binfmt_is_exported() {
+        let _ = crate::binfmt::Arch::Unknown;
+        let _ = crate::binfmt::SliceReader::new(&[]);
     }
 }

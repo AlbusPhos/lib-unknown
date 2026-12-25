@@ -1,0 +1,32 @@
+[package]
+name = "lib-unknown-binfmt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Safe no_std executable binary format parsers (ELF, PE, Mach-O) for lib-unknown."
+documentation = "https://docs.rs/lib-unknown-binfmt"
+readme = "README.md"
+keywords = ["no-std", "elf", "pe", "macho", "parser"]
+categories = ["no-std", "parser-implementations"]
+
+[dependencies]
+lib-unknown-polymorphism = { workspace = true }
+
+[features]
+default = ["binfmt"]
+binfmt-elf = []
+binfmt-pe = []
+binfmt-macho = []
+binfmt = ["binfmt-elf", "binfmt-pe", "binfmt-macho"]
+alloc = []
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
