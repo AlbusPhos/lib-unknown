@@ -79,15 +79,6 @@ pub(crate) struct SmapsRegion {
     pub(crate) anonymous_kb: u64,
 }
 
-/// 有界读取的结果。
-#[derive(Clone, Debug)]
-pub(crate) struct ProcRead {
-    /// 实际读取到的字节。
-    pub(crate) bytes: Vec<u8>,
-    /// 是否在达到上限前读到 EOF；`false` 表示内容可能不完整。
-    pub(crate) complete: bool,
-}
-
 /// `/proc/self/maps` 的有界读取上限。
 const MAPS_READ_LIMIT: usize = 1024 * 1024;
 /// `/proc/self/smaps` 的有界读取上限。
@@ -123,9 +114,11 @@ pub(crate) fn errno_of(error: &Error) -> isize {
 /// 委托 `unix::procfs` 的有界读取原语；返回值语义与 [`ProcRead`] 一致。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly]
-pub(crate) fn read_proc_limited(path: &CStr, limit: usize) -> Option<ProcRead> {
-    let (bytes, complete) = crate::detect::hook::unix::procfs::read_limited(path, limit)?;
-    Some(ProcRead { bytes, complete })
+pub(crate) fn read_proc_limited(
+    path: &CStr,
+    limit: usize,
+) -> Option<crate::detect::hook::unix::procfs::BoundedRead> {
+    crate::detect::hook::unix::procfs::read_limited(path, limit)
 }
 
 /// 去除行尾的 `\r`。
@@ -313,7 +306,7 @@ pub(crate) fn read_self_maps() -> Option<Vec<MapEntry>> {
     let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/maps\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
     let outcome = read_proc_limited(path, MAPS_READ_LIMIT)?;
-    if !outcome.complete {
+    if !outcome.is_complete() {
         return None;
     }
     parse_maps(&outcome.bytes)
@@ -339,13 +332,7 @@ pub(crate) fn read_process_memory(addr: usize, out: &mut [u8], maps: &[MapEntry]
         return Some(());
     }
     find_readable_region(maps, addr, out.len())?;
-    for (index, slot) in out.iter_mut().enumerate() {
-        // SAFETY: `find_readable_region` 已确认 `[addr, addr + out.len())` 完整
-        // 位于 `/proc/self/maps` 报告的可读映射内，`index < out.len()` 保证地址
-        // 落在该区间；volatile 读取 1 字节无需对齐。
-        *slot = unsafe { core::ptr::read_volatile(addr.wrapping_add(index) as *const u8) };
-    }
-    Some(())
+    crate::detect::hook::unix::procfs::read_self_mem(addr, out)
 }
 
 /// `smaps` 需要解析的字段种类。
@@ -506,37 +493,79 @@ fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-/// 判断可执行映射路径是否属于应保守跳过的匿名 / 特殊 / 合法 JIT 映射。
+/// 自身可执行文件的映射身份（用于按 dev/inode 绑定 self_exe 豁免）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelfExeIdentity {
+    path: Vec<u8>,
+    dev_major: u32,
+    dev_minor: u32,
+    inode: u64,
+}
+
+/// 从已解析的 smaps 条目中确定 `self_exe` 路径对应的唯一映射身份。
+///
+/// 同一路径出现多个不同 (dev, inode) 时视为歧义，不提供豁免。
 #[poly]
-fn benign_exec_path(path: &[u8]) -> bool {
-    if path.is_empty() || path.first() == Some(&b'[') {
-        return true;
+fn self_exe_identity(regions: &[SmapsRegion], self_exe: Option<&[u8]>) -> Option<SelfExeIdentity> {
+    let path = self_exe?;
+    let mut found: Option<SelfExeIdentity> = None;
+    for region in regions {
+        if region.map.path.as_deref() != Some(path) {
+            continue;
+        }
+        let candidate = SelfExeIdentity {
+            path: path.to_vec(),
+            dev_major: region.map.dev_major,
+            dev_minor: region.map.dev_minor,
+            inode: region.map.inode,
+        };
+        match &found {
+            None => found = Some(candidate),
+            Some(existing) if existing == &candidate => {}
+            Some(_) => return None,
+        }
     }
-    let basename = match path.iter().rposition(|&byte| byte == b'/') {
-        Some(index) => &path[index + 1..],
-        None => path,
-    };
-    contains_ignore_ascii_case(basename, b"jit") || contains_ignore_ascii_case(basename, b"dalvik")
+    found
+}
+
+/// 判断映射路径是否为精确的合法 JIT / ART 名单成员。
+#[poly]
+fn is_exact_jit_path(path: &[u8]) -> bool {
+    let stripped = path.strip_suffix(b" (deleted)").unwrap_or(path);
+    let normalized = stripped.strip_prefix(b"/").unwrap_or(stripped);
+    normalized == b"memfd:jit-cache"
+        || path == b"[anon:dalvik-jit-code-cache]"
+        || path == b"[anon:dalvik-zygote-jit-code-cache]"
 }
 
 /// 判断单个 `smaps` 块是否属于可疑的可执行映射。
 #[poly]
-fn exec_region_suspicious(region: &SmapsRegion, self_exe: Option<&[u8]>) -> bool {
+fn exec_region_suspicious(region: &SmapsRegion, self_exe: Option<&SelfExeIdentity>) -> bool {
     if !region.map.perms.exec {
         return false;
     }
     let path = region.map.path_bytes();
-    if benign_exec_path(path) {
-        return false;
-    }
     if region.map.perms.write {
         return true;
     }
+    let exact_jit = is_exact_jit_path(path);
+    let special_kernel_page = matches!(path, b"[vdso]" | b"[vsyscall]");
     if region.anonymous_kb > 0 {
+        if exact_jit || special_kernel_page {
+            return false;
+        }
         return true;
     }
     if region.private_dirty_kb > 0 {
-        let is_self_exe = self_exe.is_some() && region.map.path.as_deref() == self_exe;
+        if exact_jit || special_kernel_page {
+            return false;
+        }
+        let is_self_exe = self_exe.is_some_and(|identity| {
+            region.map.path.as_deref() == Some(identity.path.as_slice())
+                && region.map.dev_major == identity.dev_major
+                && region.map.dev_minor == identity.dev_minor
+                && region.map.inode == identity.inode
+        });
         return !is_self_exe;
     }
     false
@@ -545,9 +574,10 @@ fn exec_region_suspicious(region: &SmapsRegion, self_exe: Option<&[u8]>) -> bool
 /// 判断解析出的 `smaps` 映射集合是否未发现可疑可执行映射。
 #[poly]
 pub(crate) fn smaps_regions_are_clean(regions: &[SmapsRegion], self_exe: Option<&[u8]>) -> bool {
+    let identity = self_exe_identity(regions, self_exe);
     !regions
         .iter()
-        .any(|region| exec_region_suspicious(region, self_exe))
+        .any(|region| exec_region_suspicious(region, identity.as_ref()))
 }
 
 /// 检查可执行映射是否残留私有脏页 / CoW 或具有可写可执行权限。
@@ -557,11 +587,15 @@ pub fn page_private() -> Option<u64> {
     {
         let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/smaps\0");
         let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-        let outcome = read_proc_limited(path, SMAPS_READ_LIMIT)?;
-        if !outcome.complete {
-            return None;
+        let Some(outcome) = read_proc_limited(path, SMAPS_READ_LIMIT) else {
+            return Some(crate::step_token(false));
+        };
+        if !outcome.is_complete() {
+            return Some(crate::step_token(false));
         }
-        let regions = parse_smaps(&outcome.bytes)?;
+        let Some(regions) = parse_smaps(&outcome.bytes) else {
+            return Some(crate::step_token(false));
+        };
         let self_exe = current_exe_path();
         Some(crate::step_token(smaps_regions_are_clean(
             &regions,
@@ -672,18 +706,13 @@ mod tests {
     }
 
     #[test]
-    fn legitimate_jit_and_special_mappings_are_ignored() {
+    fn exact_jit_and_special_mappings_are_ignored_but_broad_names_are_not() {
         let mut bytes = Vec::new();
         let dirty =
             clean_body().replace("Anonymous:             0 kB", "Anonymous:            32 kB");
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 rwxp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
-            &dirty,
-        );
-        append_block(
-            &mut bytes,
-            "7f0000001000-7f0000002000 rwxp 00000000 00:00 0 [anon:jit-cache]",
+            "7f0000000000-7f0000001000 r-xp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
             &dirty,
         );
         append_block(
@@ -696,13 +725,24 @@ mod tests {
             "7f0000003000-7f0000004000 r-xp 00000000 00:00 0 [vdso]",
             &dirty,
         );
-        append_block(
-            &mut bytes,
-            "7f0000004000-7f0000005000 r-xp 00000000 00:00 0 [anon:benign-code]",
-            &dirty,
-        );
         let regions = parse_smaps(&bytes).expect("jit smaps parses");
         assert!(smaps_regions_are_clean(&regions, None));
+
+        for header in [
+            "7f0000001000-7f0000002000 rwxp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
+            "7f0000002000-7f0000002500 r-xp 00000000 00:00 0 [anon:jit-cache]",
+            "7f0000003000-7f0000004000 r-xp 00000000 00:00 0 /anon:benign-code]",
+            "7f0000004000-7f0000005000 r-xp 00000000 00:00 0 /tmp/libfoo-jit.so",
+            "7f0000005000-7f0000006000 rwxp 00000000 08:01 1 /tmp/libfoo.so",
+        ] {
+            let mut one = Vec::new();
+            append_block(&mut one, header, &dirty);
+            let regions = parse_smaps(&one).expect("smaps parses");
+            assert!(
+                !smaps_regions_are_clean(&regions, None),
+                "expected suspicious mapping: {header}"
+            );
+        }
     }
 
     #[test]

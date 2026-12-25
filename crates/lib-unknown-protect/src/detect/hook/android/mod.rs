@@ -18,12 +18,11 @@ pub use plt::{
 #[must_use]
 #[lib_unknown_polymorphism::poly]
 pub fn named_pages() -> Option<u64> {
-    let scanned = maps::read_self_maps()?;
+    let Some(scanned) = maps::read_self_maps() else {
+        return maps::core_failure();
+    };
     if maps::has_named_pages(&scanned.regions) {
         return Some(crate::step_token(false));
-    }
-    if !scanned.complete {
-        return None;
     }
     Some(crate::step_token(true))
 }
@@ -32,12 +31,11 @@ pub fn named_pages() -> Option<u64> {
 #[must_use]
 #[lib_unknown_polymorphism::poly]
 pub fn maps_features() -> Option<u64> {
-    let scanned = maps::read_self_maps()?;
+    let Some(scanned) = maps::read_self_maps() else {
+        return maps::core_failure();
+    };
     if maps::has_maps_features(&scanned.regions, scanned.own_exe.as_deref()) {
         return Some(crate::step_token(false));
-    }
-    if !scanned.complete {
-        return None;
     }
     Some(crate::step_token(true))
 }

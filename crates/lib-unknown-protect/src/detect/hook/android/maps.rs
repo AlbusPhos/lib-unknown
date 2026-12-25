@@ -342,11 +342,11 @@ fn known_framework_keyword(base: &[u8]) -> bool {
     contains_keyword(base, &keywords) || contains_keyword(base, &[&hide_bytes!(b"xhook")[..]])
 }
 
-/// 是否为 `memfd:jit-cache` 的 basename。
+/// 是否为精确的 `memfd:jit-cache` basename（大小写不敏感，不含前缀别名）。
 #[lib_unknown_polymorphism::poly]
 fn is_jit_cache(base: &[u8]) -> bool {
-    let prefix = hide_bytes!(b"memfd:jit-cache");
-    base.len() >= prefix.len() && base[..prefix.len()].eq_ignore_ascii_case(&prefix)
+    let exact = hide_bytes!(b"memfd:jit-cache");
+    base.eq_ignore_ascii_case(&exact)
 }
 
 /// 是否为 `memfd:` 的 basename。
@@ -366,11 +366,14 @@ fn is_frida_helper(base: &[u8]) -> bool {
             .any(|window| window.eq_ignore_ascii_case(&needle))
 }
 
-/// 是否命中 `[anon:dalvik-*]` JIT 豁免前缀。
+/// 是否为精确的 ART / Dalvik JIT 匿名映射名单成员。
 #[lib_unknown_polymorphism::poly]
-fn is_dalvik_anon(path: &str) -> bool {
-    let prefix = hide_bytes!(b"[anon:dalvik-");
-    path.as_bytes().starts_with(&prefix)
+fn is_dalvik_jit_allowlisted(path: &str) -> bool {
+    let allowed: [&[u8]; 2] = [
+        b"[anon:dalvik-jit-code-cache]",
+        b"[anon:dalvik-zygote-jit-code-cache]",
+    ];
+    allowed.contains(&path.as_bytes())
 }
 
 /// 是否为 `/dev/ashmem` 或 `/dev/zero` 伪文件映射。
@@ -396,9 +399,6 @@ pub fn classify_maps_region(region: &MemoryRegion, own_exe: Option<&str>) -> Opt
     if named_page_of(stripped).is_some() {
         return Some(MapsRisk::NamedPage);
     }
-    if is_dalvik_anon(stripped) {
-        return None;
-    }
 
     let base = basename(stripped);
     if is_memfd(base.as_bytes()) {
@@ -410,11 +410,18 @@ pub fn classify_maps_region(region: &MemoryRegion, own_exe: Option<&str>) -> Opt
         if is_frida_helper(base.as_bytes()) {
             return Some(MapsRisk::MemfdFridaHelper);
         }
-        return Some(MapsRisk::Memfd);
+        // 普通 memfd 仅可执行映射判风险；非执行的共享内存映射可合法存在。
+        return region.perms.exec.then_some(MapsRisk::Memfd);
     }
 
+    // 框架关键词优先于任何 JIT 豁免，避免以 `[anon:dalvik-*]` 命名绕过。
     if known_framework_keyword(base.as_bytes()) {
         return Some(MapsRisk::KnownFramework);
+    }
+
+    // 仅精确 ART/Dalvik JIT 名称豁免；任意 `[anon:dalvik-*]` 前缀不再豁免。
+    if is_dalvik_jit_allowlisted(stripped) {
+        return None;
     }
 
     let anonymous =
@@ -423,7 +430,8 @@ pub fn classify_maps_region(region: &MemoryRegion, own_exe: Option<&str>) -> Opt
         return is_rwx(region.perms).then_some(MapsRisk::AnonymousRwx);
     }
 
-    if deleted {
+    // 仅可执行的 deleted 文件映射判风险；普通数据文件更新残留不误报。
+    if deleted && region.perms.exec {
         return Some(MapsRisk::DeletedFile);
     }
     None
@@ -441,32 +449,56 @@ pub fn has_maps_features(regions: &[MemoryRegion], own_exe: Option<&str>) -> boo
 pub(super) struct ScannedMaps {
     /// 解析出的映射条目。
     pub(super) regions: Vec<MemoryRegion>,
-    /// `/proc/self/maps` 是否完整读到 EOF。
-    pub(super) complete: bool,
     /// 自身可执行文件路径（`/proc/self/exe`）。
     pub(super) own_exe: Option<String>,
 }
 
-/// 读取并解析自身 `/proc/self/maps`；仅 Linux / Android 目标执行。
+/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时的统一编码：
+/// Linux / Android 受支持架构上按风险令牌，其它目标返回 `None`。
+pub(super) fn core_failure() -> Option<u64> {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        Some(crate::step_token(false))
+    }
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    )))]
+    {
+        None
+    }
+}
+
+/// 读取并解析自身 `/proc/self/maps`；读取不完整、畸形或为空时返回 `None`。
 #[lib_unknown_polymorphism::poly]
 pub(super) fn read_self_maps() -> Option<ScannedMaps> {
     let hidden = hide_bytes!(b"/proc/self/maps\0");
     let path = CStr::from_bytes_with_nul(&hidden).ok()?;
     let read = sys::read_limited(path, MAPS_LIMIT)?;
-    if read.bytes.is_empty() {
+    if read.status != sys::ReadStatus::Complete || read.bytes.is_empty() {
         return None;
     }
-    let usable = if read.complete {
-        &read.bytes[..]
-    } else {
-        // 截断时丢弃可能不完整的最后一行，仅解析此前完整记录。
-        let last_newline = read.bytes.iter().rposition(|&byte| byte == b'\n')?;
-        &read.bytes[..=last_newline]
-    };
-    let regions = parse_maps(usable)?;
+    let regions = parse_maps(&read.bytes)?;
+    if regions.is_empty() {
+        return None;
+    }
     Some(ScannedMaps {
         regions,
-        complete: read.complete,
         own_exe: sys::self_exe_path(),
     })
 }
@@ -490,27 +522,6 @@ pub(super) fn readable_range(regions: &[MemoryRegion], addr: usize, size: usize)
     regions
         .iter()
         .any(|region| region.perms.read && region.start <= addr && end <= region.end)
-}
-
-/// 检查 `[addr, addr + size)` 是否落在指定路径的映射内（可选择要求可执行）。
-#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
-#[lib_unknown_polymorphism::poly]
-pub(super) fn range_in_path(
-    regions: &[MemoryRegion],
-    path: &str,
-    addr: usize,
-    size: usize,
-    require_exec: bool,
-) -> bool {
-    let Some(end) = addr.checked_add(size) else {
-        return false;
-    };
-    regions.iter().any(|region| {
-        region.path.as_deref() == Some(path)
-            && (!require_exec || region.perms.exec)
-            && region.start <= addr
-            && end <= region.end
-    })
 }
 
 #[cfg(test)]
@@ -700,6 +711,17 @@ mod tests {
         );
         let dalvik = region(Some("[anon:dalvik-jit-code-cache]"), "rwxp", 0x1000, 0x2000);
         assert_eq!(classify_maps_region(&dalvik, None), None);
+        // 非精确 dalvik 前缀名称不再豁免。
+        let fake_dalvik = region(Some("[anon:dalvik-main space]"), "rwxp", 0x1000, 0x2000);
+        assert_eq!(
+            classify_maps_region(&fake_dalvik, None),
+            Some(MapsRisk::AnonymousRwx)
+        );
+        let frida_dalvik = region(Some("[anon:dalvik-frida]"), "rwxp", 0x1000, 0x2000);
+        assert_eq!(
+            classify_maps_region(&frida_dalvik, None),
+            Some(MapsRisk::KnownFramework)
+        );
         let rw = region(None, "rw-p", 0x1000, 0x2000);
         assert_eq!(classify_maps_region(&rw, None), None);
     }
@@ -745,11 +767,17 @@ mod tests {
             Some(MapsRisk::MemfdFridaHelper)
         );
 
+        // 非可执行普通 memfd 共享内存不判风险；可执行的才判风险。
         let other_memfd = region(Some("/memfd:payload"), "rw-p", 0x1000, 0x2000);
+        assert_eq!(classify_maps_region(&other_memfd, None), None);
+        let exec_memfd = region(Some("/memfd:payload"), "r-xp", 0x1000, 0x2000);
         assert_eq!(
-            classify_maps_region(&other_memfd, None),
+            classify_maps_region(&exec_memfd, None),
             Some(MapsRisk::Memfd)
         );
+        // 前缀别名不再获得 JIT 豁免。
+        let alias = region(Some("/memfd:jit-cache-evil"), "r-xp", 0x1000, 0x2000);
+        assert_eq!(classify_maps_region(&alias, None), Some(MapsRisk::Memfd));
     }
 
     #[test]
@@ -764,6 +792,13 @@ mod tests {
             classify_maps_region(&deleted, None),
             Some(MapsRisk::DeletedFile)
         );
+        let deleted_data = region(
+            Some("/data/local/tmp/libpayload.so (deleted)"),
+            "rw-p",
+            0x1000,
+            0x2000,
+        );
+        assert_eq!(classify_maps_region(&deleted_data, None), None);
         let ashmem = region(Some("/dev/ashmem/foo (deleted)"), "rw-s", 0x1000, 0x2000);
         assert_eq!(classify_maps_region(&ashmem, None), None);
         let exec_ashmem = region(Some("/dev/ashmem/foo (deleted)"), "rwxs", 0x1000, 0x2000);

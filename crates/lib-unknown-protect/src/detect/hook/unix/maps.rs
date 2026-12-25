@@ -11,7 +11,7 @@ use lib_unknown_lock::Mutex;
 use lib_unknown_polymorphism::poly;
 
 use super::super::contracts::{MemoryRegion, Perms, RegionKind};
-use super::procfs::read_limited;
+use super::procfs::{ReadStatus, read_limited};
 
 /// 读取 `/proc/self/maps` 时允许的最大字节数。
 const MAPS_LIMIT: usize = 512 * 1024;
@@ -22,16 +22,22 @@ const JIT_CACHE_SUSPICIOUS_BYTES: usize = 8 * 1024 * 1024;
 /// 启动模块基线（可执行文件映射路径，已排序去重）。
 static MODULE_BASELINE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// 解析 `/proc/self/maps` 内容，忽略无法识别的畸形行。
+/// 严格解析 `/proc/self/maps` 内容：空行跳过，任一非空行畸形或没有有效映射时返回 `None`。
 #[poly]
-pub(crate) fn parse_maps(bytes: &[u8]) -> Vec<MemoryRegion> {
+pub(crate) fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
     let mut regions = Vec::new();
-    for line in bytes.split(|&byte| byte == b'\n') {
-        if let Some(region) = parse_maps_line(line) {
-            regions.push(region);
+    for raw_line in bytes.split(|&byte| byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
         }
+        regions.push(parse_maps_line(line)?);
     }
-    regions
+    if regions.is_empty() {
+        None
+    } else {
+        Some(regions)
+    }
 }
 
 /// 解析单行 `/proc/self/maps`；格式非法返回 `None`。
@@ -197,19 +203,50 @@ fn parse_perms(text: &[u8]) -> Option<Perms> {
 }
 
 /// 读取并解析当前进程的 `/proc/self/maps`。
+///
+/// 读取失败、达到上限未完整读到 EOF 或解析失败均返回 `None`；调用方应按
+/// 当前平台将其映射为风险令牌（Linux / Android 核心进程视图不可用）或
+/// `None`（其它平台）。
 #[poly]
 pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
     let path_bytes = hide_bytes!(b"/proc/self/maps\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-    let (bytes, complete) = read_limited(path, MAPS_LIMIT)?;
-    if !complete {
+    let outcome = read_limited(path, MAPS_LIMIT)?;
+    if outcome.status != ReadStatus::Complete {
         return None;
     }
-    let regions = parse_maps(&bytes);
-    if regions.is_empty() {
+    parse_maps(&outcome.bytes)
+}
+
+/// 在受支持的 Linux / Android 目标上，核心 `/proc/self/maps` 视图不可读/畸形/
+/// 超限时按风险编码；其它目标返回 `None`。
+#[poly]
+pub(crate) fn core_maps_failure() -> Option<u64> {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        Some(crate::step_token(false))
+    }
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    )))]
+    {
         None
-    } else {
-        Some(regions)
     }
 }
 
@@ -256,10 +293,15 @@ fn is_memfd_jit_cache(path: &str) -> bool {
     normalized_named_path(path) == "memfd:jit-cache"
 }
 
-/// 路径是否为 Android Dalvik / ART 的 JIT 匿名映射。
+/// 路径是否为 Android Dalvik / ART 的精确 JIT 匿名映射名称。
 #[poly]
 fn is_dalvik_jit_path(path: &str) -> bool {
-    strip_deleted_suffix(path).starts_with("[anon:dalvik-")
+    let name = strip_deleted_suffix(path);
+    let allowed: [&[u8]; 2] = [
+        b"[anon:dalvik-jit-code-cache]",
+        b"[anon:dalvik-zygote-jit-code-cache]",
+    ];
+    allowed.contains(&name.as_bytes())
 }
 
 /// 路径是否代表匿名映射：无路径、`[...]` 特殊页、`anon_inode:`、`/dev/zero`
@@ -473,7 +515,9 @@ fn is_module_image_name(path: &str) -> bool {
 #[must_use]
 #[poly]
 pub fn maps() -> Option<u64> {
-    let regions = read_self_maps()?;
+    let Some(regions) = read_self_maps() else {
+        return core_maps_failure();
+    };
     let suspicious = regions_have_suspicious_mapping(&regions);
     Some(crate::step_token(!suspicious))
 }
@@ -489,7 +533,9 @@ pub fn maps_suspicious() -> Option<u64> {
 #[must_use]
 #[poly]
 pub fn anonymous_rwx() -> Option<u64> {
-    let regions = read_self_maps()?;
+    let Some(regions) = read_self_maps() else {
+        return core_maps_failure();
+    };
     let found = regions_have_anonymous_rwx(&regions);
     Some(crate::step_token(!found))
 }
@@ -558,9 +604,12 @@ pub fn reset_baseline() -> Option<()> {
 #[must_use]
 #[poly]
 pub fn unexpected_libs() -> Option<u64> {
-    let current = capture_modules(&read_self_maps()?);
     let guard = MODULE_BASELINE.try_lock()?;
     let baseline = guard.as_ref()?;
+    let Some(regions) = read_self_maps() else {
+        return core_maps_failure();
+    };
+    let current = capture_modules(&regions);
     let unexpected = unexpected_modules(baseline, &current);
     Some(crate::step_token(unexpected.is_empty()))
 }
@@ -571,7 +620,7 @@ mod tests {
     use lib_unknown_opaque::verify;
 
     fn parse_one(line: &str) -> MemoryRegion {
-        let mut regions = parse_maps(line.as_bytes());
+        let mut regions = parse_maps(line.as_bytes()).expect("valid maps line");
         assert_eq!(regions.len(), 1, "expected one region from {line:?}");
         regions.remove(0)
     }
@@ -589,7 +638,7 @@ mod tests {
                      7f0000000000-7f0000001000 r--p 00000000 08:01 1236 /tmp/my app/libdata.so\n\
                      7f0000001000-7f0000002000 r-xp 00000000 08:01 1237 /tmp/libfrida-agent.so (deleted)\n\
                      7f0000002000-7f0000003000 rwxp 00000000 00:00 0 \n";
-        let regions = parse_maps(text);
+        let regions = parse_maps(text).expect("valid maps");
         assert_eq!(regions.len(), 5);
 
         assert_eq!(regions[0].start, 0x0040_0000);
@@ -617,7 +666,7 @@ mod tests {
         let text = b"55f6f1e0d000-55f6f1e0f000 r-xp 00000000 00:1e 5525629                    /usr/bin/app\n\
                      7f0000000000-7f0000001000 rw-p 00000000 00:00 0                          [stack]\n\
                      7f0000001000-7f0000002000 rw-p 00000000 00:00 0\n";
-        let regions = parse_maps(text);
+        let regions = parse_maps(text).expect("valid maps");
         assert_eq!(regions.len(), 3);
         assert_eq!(regions[0].path.as_deref(), Some("/usr/bin/app"));
         assert_eq!(regions[1].path.as_deref(), Some("[stack]"));
@@ -625,17 +674,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_maps_skips_malformed_lines() {
-        let text = b"bad line\n\
-                     00400000-00401000 rwxq 00000000 08:01 1 /x\n\
-                     zzzzzzzz-00401000 r-xp 00000000 08:01 1 /x\n\
-                     00400000-00400000 r-xp 00000000 08:01 1 /x\n\
-                     00400000-00401000 r-xp 00000000 0801 1 /x\n\
-                     00400000-00401000 r-xp 00000000 08:01 abc /x\n\
-                     \n\
-                     00400000-00401000 r--p 00000000 08:01 2 /ok.so\n\
-                     00401000-00402000 rw-p 00000000 00:00 0 [heap]\n";
-        let regions = parse_maps(text);
+    fn parse_maps_rejects_malformed_lines() {
+        let malformed = [
+            &b"bad line\n"[..],
+            &b"00400000-00401000 rwxq 00000000 08:01 1 /x\n"[..],
+            &b"zzzzzzzz-00401000 r-xp 00000000 08:01 1 /x\n"[..],
+            &b"00400000-00400000 r-xp 00000000 08:01 1 /x\n"[..],
+            &b"00400000-00401000 r-xp 00000000 0801 1 /x\n"[..],
+            &b"00400000-00401000 r-xp 00000000 08:01 abc /x\n"[..],
+            &b"00400000-00401000 r--p 00000000 08:01 2 /ok.so\nbad line\n"[..],
+        ];
+        for text in malformed {
+            assert!(parse_maps(text).is_none());
+        }
+        let text = b"00400000-00401000 r--p 00000000 08:01 2 /ok.so\n\n00401000-00402000 rw-p 00000000 00:00 0 [heap]\n";
+        let regions = parse_maps(text).expect("blank lines allowed");
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].path.as_deref(), Some("/ok.so"));
         assert_eq!(regions[1].path.as_deref(), Some("[heap]"));
@@ -648,14 +701,14 @@ mod tests {
             "00400000-00401000 r-xp 00000000 08:01 1 {long_path}\n\
              00401000-00402000 rw-p 00000000 08:01 2 /tmp/\u{fffd}bad\n"
         );
-        let regions = parse_maps(text.as_bytes());
+        let regions = parse_maps(text.as_bytes()).expect("valid maps");
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].path.as_deref(), Some(long_path.as_str()));
 
         let mut invalid = b"00400000-00401000 r-xp 00000000 08:01 1 /tmp/".to_vec();
         invalid.push(0xff);
         invalid.extend_from_slice(b"bad\n");
-        let regions = parse_maps(&invalid);
+        let regions = parse_maps(&invalid).expect("non-UTF8 path still parses");
         assert_eq!(regions.len(), 1);
         assert!(regions[0].path.as_deref().unwrap().ends_with("bad"));
     }
@@ -696,7 +749,8 @@ mod tests {
 
         let directory_regions = parse_maps(
             b"7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /home/frida_user/app/libnormal.so\n",
-        );
+        )
+        .expect("valid maps");
         assert!(!regions_have_suspicious_mapping(&directory_regions));
     }
 
@@ -721,9 +775,14 @@ mod tests {
         assert!(is_anonymous_rwx_mapping(&plain_rwx));
         assert!(regions_have_anonymous_rwx(&[plain_rwx]));
 
-        let dalvik = region_with("rwxp", Some("[anon:dalvik-main space]"));
+        let dalvik = region_with("rwxp", Some("[anon:dalvik-jit-code-cache]"));
         assert!(!is_anonymous_rwx_mapping(&dalvik));
         assert!(!suspicious_mapping(&dalvik));
+
+        // 非精确名单的 dalvik 前缀映射不再豁免匿名 RWX。
+        let fake_dalvik = region_with("rwxp", Some("[anon:dalvik-main space]"));
+        assert!(is_anonymous_rwx_mapping(&fake_dalvik));
+        assert!(!suspicious_mapping(&fake_dalvik));
 
         let shared_rwx = region_with("rwxs", None);
         assert!(!is_anonymous_rwx_mapping(&shared_rwx));
@@ -779,7 +838,7 @@ mod tests {
 8000-9000 r-xp 00000000 08:01 5 /tmp/libgone.so (deleted)\n\
 9000-a000 rwxp 00000000 08:01 6 /usr/lib/libwritable.so\n\
 a000-b000 --xp 00000000 00:00 0\n";
-        let regions = parse_maps(text);
+        let regions = parse_maps(text).expect("valid maps");
         assert_eq!(regions.len(), 10);
         assert_eq!(classify_region(&regions, 0x1000), RegionKind::ModuleImage);
         assert_eq!(
@@ -811,7 +870,7 @@ a000-b000 --xp 00000000 00:00 0\n";
 4000-5000 r-xp 00000000 08:01 4 /usr/lib/libapp.so\n\
 5000-6000 rw-p 00000000 00:00 0 [heap]\n\
 6000-7000 r-xp 00000000 00:01 5 memfd:memfdcode\n";
-        let regions = parse_maps(text);
+        let regions = parse_maps(text).expect("valid maps");
         let modules = capture_modules(&regions);
         assert_eq!(
             modules,

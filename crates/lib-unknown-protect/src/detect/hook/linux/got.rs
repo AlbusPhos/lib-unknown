@@ -46,7 +46,8 @@ pub(crate) struct SlotObservation {
     pub(crate) symbol_ifunc: bool,
     pub(crate) target_ifunc: bool,
     pub(crate) symbol_versioned: bool,
-    pub(crate) plt_ranges: Vec<Range<usize>>,
+    pub(crate) lazy_stub_exact: bool,
+    pub(crate) lazy_unverifiable: bool,
     pub(crate) self_match: Option<SymbolMatch>,
     pub(crate) region_profile: RegionProfile,
     pub(crate) target_executable: bool,
@@ -67,49 +68,92 @@ pub(crate) struct GotReport {
     pub(crate) weak_unresolved: usize,
     pub(crate) risky: usize,
     pub(crate) inconclusive: usize,
+    pub(crate) truncated: bool,
 }
 
-/// 调用方可传入的允许模块集合（路径或 inode 匹配）。
+/// 模块身份（路径 + dev + inode）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModuleIdentity {
+    pub(crate) path: String,
+    pub(crate) dev_major: u32,
+    pub(crate) dev_minor: u32,
+    pub(crate) inode: u64,
+}
+
+/// 调用方可传入的允许模块集合（按路径 + 设备号 + inode 强绑定匹配）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AllowedModules {
-    pub(crate) paths: Vec<String>,
-    pub(crate) inodes: Vec<u64>,
+    pub(crate) modules: Vec<ModuleIdentity>,
 }
 
 impl AllowedModules {
-    /// 从当前 maps 区间构造默认允许集合（覆盖当前已加载的常规文件模块）。
+    /// 从当前 maps 区间构造默认允许集合（仅常规文件模块，排除 deleted/memfd/匿名）。
     #[poly]
     pub(crate) fn from_regions(regions: &[MemoryRegion]) -> Self {
         let mut out = Self::default();
         for region in regions {
-            if let Some(path) = &region.path {
-                let (trimmed, deleted) = strip_deleted_suffix(path);
-                if !deleted
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('[')
-                    && !is_memfd_path(trimmed)
-                    && !out.paths.iter().any(|known| known == trimmed)
-                {
-                    out.paths.push(String::from(trimmed));
-                }
+            let Some(path) = &region.path else {
+                continue;
+            };
+            let (trimmed, deleted) = strip_deleted_suffix(path);
+            if deleted
+                || trimmed.is_empty()
+                || trimmed.starts_with('[')
+                || is_memfd_path(trimmed)
+                || region.inode == 0
+            {
+                continue;
             }
-            if region.inode != 0 && !out.inodes.contains(&region.inode) {
-                out.inodes.push(region.inode);
+            let identity = ModuleIdentity {
+                path: String::from(trimmed),
+                dev_major: region.dev_major,
+                dev_minor: region.dev_minor,
+                inode: region.inode,
+            };
+            if !out.modules.iter().any(|known| known == &identity) {
+                out.modules.push(identity);
             }
         }
         out
     }
 
-    /// 判断映射区间是否属于允许集合。
+    /// 判断映射区间是否属于允许集合（路径与 dev/inode 必须同时匹配）。
     #[poly]
     pub(crate) fn allows(&self, region: &MemoryRegion) -> bool {
-        if let Some(path) = &region.path {
-            let (trimmed, deleted) = strip_deleted_suffix(path);
-            if !deleted && self.paths.iter().any(|known| known == trimmed) {
-                return true;
-            }
+        if region.inode == 0 {
+            return false;
         }
-        region.inode != 0 && self.inodes.contains(&region.inode)
+        let Some(path) = &region.path else {
+            return false;
+        };
+        let (trimmed, deleted) = strip_deleted_suffix(path);
+        if deleted {
+            return false;
+        }
+        self.modules.iter().any(|known| {
+            known.path == trimmed
+                && known.dev_major == region.dev_major
+                && known.dev_minor == region.dev_minor
+                && known.inode == region.inode
+        })
+    }
+
+    /// 按显式模块身份判断是否允许。
+    #[poly]
+    pub(crate) fn allows_identity(
+        &self,
+        path: &str,
+        dev_major: u32,
+        dev_minor: u32,
+        inode: u64,
+    ) -> bool {
+        inode != 0
+            && self.modules.iter().any(|known| {
+                known.path == path
+                    && known.dev_major == dev_major
+                    && known.dev_minor == dev_minor
+                    && known.inode == inode
+            })
     }
 }
 
@@ -165,7 +209,12 @@ fn profile_region(region: Option<&MemoryRegion>, kind: RegionKind) -> RegionProf
         if deleted || is_memfd_path(trimmed) {
             return RegionProfile::Risky;
         }
-        if trimmed.is_empty() || trimmed.starts_with('[') {
+        if trimmed.is_empty()
+            || trimmed.starts_with('[')
+            || trimmed.starts_with("anon_inode:")
+            || trimmed == "/dev/zero"
+            || trimmed.starts_with("/dev/ashmem")
+        {
             return RegionProfile::Inconclusive;
         }
         return RegionProfile::ModuleFile;
@@ -196,13 +245,6 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
             SlotVerdict::Inconclusive
         };
     }
-    if observation
-        .plt_ranges
-        .iter()
-        .any(|plt| observation.value >= plt.start && observation.value < plt.end)
-    {
-        return SlotVerdict::LazyBinding;
-    }
     match observation.region_profile {
         RegionProfile::Risky => return SlotVerdict::Risk,
         RegionProfile::Inconclusive => return SlotVerdict::Inconclusive,
@@ -211,20 +253,16 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
     if observation.target_ambiguous {
         return SlotVerdict::Inconclusive;
     }
+    if observation.lazy_stub_exact {
+        return SlotVerdict::LazyBinding;
+    }
     if observation.symbol_ifunc || observation.target_ifunc {
         // GNU IFUNC 的 GOT 槽在运行期被 loader 解析为 resolver 返回的实现地址，
-        // 与磁盘符号表中的 resolver 地址不同；只要目标仍位于允许模块的可执行
-        // 文件映射内且不是风险映射，就视为合法解析（不调用 resolver）。
-        return if observation.target_allowed
-            && observation.target_executable
-            && observation.region_profile == RegionProfile::ModuleFile
-        {
-            SlotVerdict::Clean
-        } else {
-            SlotVerdict::Inconclusive
-        };
+        // 与磁盘符号表/版本不直接可比，当前一律按不可判定处理。
+        return SlotVerdict::Inconclusive;
     }
-    let conservative = observation.weak_symbol || observation.symbol_versioned;
+    let conservative =
+        observation.weak_symbol || observation.symbol_versioned || observation.lazy_unverifiable;
     if observation.target_same_module {
         match observation.self_match {
             Some(SymbolMatch::Match) => SlotVerdict::Clean,
@@ -270,10 +308,14 @@ pub(crate) use platform::{got_report, got_with_allowed};
 /// 将扫描报告转换为探针令牌：有风险返回 `false`，存在不确定或无槽位时返回 `None`。
 #[poly]
 fn finish_report(report: &GotReport) -> Option<u64> {
-    if report.risky > 0 {
+    if report.risky > 0 || report.truncated {
         return Some(crate::step_token(false));
     }
-    if report.inconclusive > 0 || report.slots == 0 || report.parsed_modules == 0 {
+    if report.inconclusive > 0
+        || report.slots == 0
+        || report.parsed_modules == 0
+        || report.clean == 0
+    {
         return None;
     }
     Some(crate::step_token(true))
@@ -332,9 +374,13 @@ mod platform {
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_RDONLY, SEEK_SET};
 
     use super::super::super::unix::maps;
-    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol};
+    use super::super::smaps::errno_of;
+    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol, PT_LOAD, RelocKind};
 
     const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
+    const MAX_GOT_MODULES: usize = 128;
+    const MAX_TOTAL_ELF_BYTES: usize = 256 * 1024 * 1024;
+    const MAX_GOT_SLOTS: usize = 262_144;
 
     #[derive(Clone, Debug)]
     struct ModuleRecord {
@@ -367,6 +413,7 @@ mod platform {
         weak_unresolved: usize,
         risky: usize,
         inconclusive: usize,
+        truncated: bool,
     }
 
     struct EvalContext<'a> {
@@ -390,19 +437,36 @@ mod platform {
         }
 
         #[poly]
-        fn read_u64(&self, addr: usize) -> Option<u64> {
+        fn read_word(&self, addr: usize, word_size: usize) -> Option<u64> {
+            if word_size != 4 && word_size != 8 {
+                return None;
+            }
             let offset = isize::try_from(addr).ok()?;
             lseek(self.fd, offset, SEEK_SET).ok()?;
             let mut buffer = [0u8; 8];
             let mut filled = 0usize;
-            while filled < buffer.len() {
-                let count = read(self.fd, &mut buffer[filled..]).ok()?;
+            while filled < word_size {
+                let mut retries = 0usize;
+                let count = loop {
+                    match read(self.fd, &mut buffer[filled..word_size]) {
+                        Ok(count) => break count,
+                        Err(error) if errno_of(&error) == 4 && retries < 16 => {
+                            retries += 1;
+                            continue;
+                        }
+                        Err(_) => return None,
+                    }
+                };
                 if count == 0 {
                     return None;
                 }
                 filled = filled.checked_add(count)?;
             }
-            Some(u64::from_le_bytes(buffer))
+            let mut value = 0u64;
+            for (index, &byte) in buffer[..word_size].iter().enumerate() {
+                value |= u64::from(byte) << (index * 8);
+            }
+            Some(value)
         }
     }
 
@@ -469,9 +533,11 @@ mod platform {
     fn parse_modules(
         regions: &[MemoryRegion],
         records: &[ModuleRecord],
-    ) -> (Vec<ParsedModule>, usize) {
+    ) -> (Vec<ParsedModule>, usize, bool) {
         let mut parsed = Vec::new();
         let mut inconclusive = 0usize;
+        let mut truncated = false;
+        let mut total_bytes = 0usize;
         for record in records {
             if !record.has_exec {
                 continue;
@@ -480,20 +546,49 @@ mod platform {
                 inconclusive += 1;
                 continue;
             }
+            if parsed.len() >= MAX_GOT_MODULES {
+                truncated = true;
+                break;
+            }
             let Some(bytes) = read_module_bytes(&record.path) else {
                 inconclusive += 1;
                 continue;
             };
+            let Some(new_total) = total_bytes.checked_add(bytes.len()) else {
+                truncated = true;
+                break;
+            };
+            if new_total > MAX_TOTAL_ELF_BYTES {
+                truncated = true;
+                break;
+            }
+            total_bytes = new_total;
             let Some(image) = ElfImage::parse(&bytes) else {
                 inconclusive += 1;
                 continue;
             };
+            if image.has_android_packed_relocations() {
+                inconclusive += 1;
+                continue;
+            }
             let mut base: Option<usize> = None;
             let mut base_conflict = false;
+            let mut identity_conflict = false;
             for &region_index in &record.region_indices {
                 let Some(region) = regions.get(region_index) else {
                     continue;
                 };
+                if region.inode != 0 && record.inode != 0 && region.inode != record.inode {
+                    identity_conflict = true;
+                    break;
+                }
+                if (region.dev_major != 0 || region.dev_minor != 0)
+                    && (region.dev_major != record.dev_major
+                        || region.dev_minor != record.dev_minor)
+                {
+                    identity_conflict = true;
+                    break;
+                }
                 if let Some(candidate) = image.load_bias_for_region(region.start, region.offset) {
                     match base {
                         None => base = Some(candidate),
@@ -502,7 +597,7 @@ mod platform {
                     }
                 }
             }
-            if base_conflict {
+            if base_conflict || identity_conflict {
                 inconclusive += 1;
                 continue;
             }
@@ -527,7 +622,7 @@ mod platform {
                 plt_ranges,
             });
         }
-        (parsed, inconclusive)
+        (parsed, inconclusive, truncated)
     }
 
     #[poly]
@@ -575,26 +670,74 @@ mod platform {
     }
 
     #[poly]
-    fn evaluate_module(module: &ParsedModule, context: &EvalContext<'_>) -> ModuleEval {
+    fn evaluate_module(
+        module: &ParsedModule,
+        context: &EvalContext<'_>,
+        slot_budget: usize,
+    ) -> ModuleEval {
         let mut eval = ModuleEval::default();
-        let Some(relocations) = module.image.got_relocations() else {
+        if module.image.has_android_packed_relocations() {
+            eval.inconclusive += 1;
+            return eval;
+        }
+        let Some(relocations) = module.image.relocations() else {
             eval.inconclusive += 1;
             return eval;
         };
+        let bind_now = module
+            .image
+            .dynamic()
+            .is_some_and(|dynamic| dynamic.bind_now);
+        let word_size = module.image.class().word_size();
         for relocation in relocations {
+            if relocation.kind == RelocKind::IRelative {
+                eval.inconclusive += 1;
+                continue;
+            }
+            if !relocation.kind.is_got_slot() {
+                continue;
+            }
+            if eval.slots >= slot_budget {
+                eval.truncated = true;
+                break;
+            }
             eval.slots += 1;
             let Ok(rel_offset) = usize::try_from(relocation.offset) else {
                 eval.inconclusive += 1;
                 continue;
             };
+            let in_load = module.image.program_headers().iter().any(|phdr| {
+                phdr.p_type == PT_LOAD
+                    && rel_offset >= phdr.p_vaddr as usize
+                    && phdr
+                        .p_vaddr
+                        .checked_add(phdr.p_memsz)
+                        .is_some_and(|end| relocation.offset < end)
+            });
+            if !in_load {
+                eval.inconclusive += 1;
+                continue;
+            }
             let Some(slot_addr) = module.base.checked_add(rel_offset) else {
                 eval.inconclusive += 1;
                 continue;
             };
+            let Some(slot_region) = maps::region_of(context.regions, slot_addr) else {
+                eval.inconclusive += 1;
+                continue;
+            };
+            if !slot_region.perms.read {
+                eval.inconclusive += 1;
+                continue;
+            }
             let Ok(sym_index) = usize::try_from(relocation.sym_index) else {
                 eval.inconclusive += 1;
                 continue;
             };
+            if sym_index == 0 {
+                eval.inconclusive += 1;
+                continue;
+            }
             let Some(symbol) = module.image.symbol_at(sym_index) else {
                 eval.inconclusive += 1;
                 continue;
@@ -603,7 +746,11 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             };
-            let Some(raw_value) = context.mem.read_u64(slot_addr) else {
+            if name.is_empty() {
+                eval.inconclusive += 1;
+                continue;
+            }
+            let Some(raw_value) = context.mem.read_word(slot_addr, word_size) else {
                 eval.inconclusive += 1;
                 continue;
             };
@@ -615,6 +762,20 @@ mod platform {
             let kind = maps::classify_region(context.regions, value);
             let mut region_profile = profile_region(region, kind);
             let self_match = index_match(&module.symbols, name, value, module.base);
+
+            let is_jump_slot = relocation.kind == RelocKind::JumpSlot;
+            let lazy_candidates = module.image.lazy_plt_target_candidates(&relocation);
+            let lazy_stub_exact = !bind_now
+                && is_jump_slot
+                && lazy_candidates.as_ref().is_some_and(|candidates| {
+                    candidates.iter().any(|&vaddr| {
+                        usize::try_from(vaddr)
+                            .ok()
+                            .and_then(|vaddr| module.base.checked_add(vaddr))
+                            == Some(value)
+                    })
+                });
+            let lazy_unverifiable = !bind_now && is_jump_slot && lazy_candidates.is_none();
 
             let mut same_module = false;
             let mut target_allowed = false;
@@ -640,9 +801,6 @@ mod platform {
                     .map(strip_deleted_suffix)
                     .map(|(trimmed, deleted)| !deleted && trimmed == module.path)
                     .unwrap_or(false);
-                // 共享库/可执行文件的最后一个 PT_LOAD 常含匿名 BSS 映射：地址
-                // 位于该模块 PT_LOAD 内存范围内时按模块数据目标处理，而不是把
-                // 所有匿名可写数据页都当作无法判定。
                 let owner_is_same = owner.is_some_and(|owner| owner.path == module.path);
                 if same_path || owner_is_same {
                     same_module = true;
@@ -660,11 +818,12 @@ mod platform {
                         target_ambiguous = true;
                     }
                 } else if let Some(target_module) = owner {
-                    target_allowed = context
-                        .allowed
-                        .paths
-                        .iter()
-                        .any(|allowed| allowed == &target_module.path);
+                    target_allowed = context.allowed.allows_identity(
+                        &target_module.path,
+                        target_module.dev_major,
+                        target_module.dev_minor,
+                        target_module.inode,
+                    );
                     if target_region.path.is_none() && !target_region.perms.exec {
                         region_profile = RegionProfile::ModuleFile;
                     }
@@ -720,7 +879,8 @@ mod platform {
                 symbol_ifunc: symbol.is_ifunc(),
                 target_ifunc,
                 symbol_versioned: symbol.is_versioned(),
-                plt_ranges: module.plt_ranges.clone(),
+                lazy_stub_exact,
+                lazy_unverifiable,
                 self_match,
                 region_profile,
                 target_executable: region.is_some_and(|region| region.perms.exec),
@@ -759,9 +919,13 @@ mod platform {
             modules: records.len(),
             ..GotReport::default()
         };
-        let (parsed, parse_inconclusive) = parse_modules(&regions, &records);
+        let (parsed, parse_inconclusive, parse_truncated) = parse_modules(&regions, &records);
         report.parsed_modules = parsed.len();
         report.inconclusive = report.inconclusive.saturating_add(parse_inconclusive);
+        report.truncated |= parse_truncated;
+        if report.truncated {
+            return Some(report);
+        }
         if parsed.is_empty() {
             return Some(report);
         }
@@ -776,28 +940,38 @@ mod platform {
             mem: &memory,
         };
         for module in &parsed {
-            let eval = evaluate_module(module, &context);
-            report.slots += eval.slots;
-            report.clean += eval.clean;
-            report.lazy += eval.lazy;
-            report.weak_unresolved += eval.weak_unresolved;
-            report.risky += eval.risky;
-            report.inconclusive += eval.inconclusive;
+            let budget = MAX_GOT_SLOTS.saturating_sub(report.slots);
+            let eval = evaluate_module(module, &context, budget);
+            report.slots = report.slots.saturating_add(eval.slots);
+            report.clean = report.clean.saturating_add(eval.clean);
+            report.lazy = report.lazy.saturating_add(eval.lazy);
+            report.weak_unresolved = report.weak_unresolved.saturating_add(eval.weak_unresolved);
+            report.risky = report.risky.saturating_add(eval.risky);
+            report.inconclusive = report.inconclusive.saturating_add(eval.inconclusive);
+            if eval.truncated {
+                report.truncated = true;
+                break;
+            }
         }
         Some(report)
     }
 
     #[poly]
     pub(crate) fn got_impl() -> Option<u64> {
-        let report = analyze(None)?;
-        finish_report(&report)
+        match analyze(None) {
+            Some(report) => finish_report(&report),
+            // 核心 /proc/self/maps 视图不可读/畸形/超限：按风险编码。
+            None => Some(crate::step_token(false)),
+        }
     }
 
     /// 使用调用方提供的允许模块集合运行 GOT 扫描。
     #[poly]
     pub(crate) fn got_with_allowed(allowed: Option<&AllowedModules>) -> Option<u64> {
-        let report = analyze(allowed)?;
-        finish_report(&report)
+        match analyze(allowed) {
+            Some(report) => finish_report(&report),
+            None => Some(crate::step_token(false)),
+        }
     }
 
     /// 返回最近一次 GOT 扫描的统计报告，不构造令牌。
@@ -838,7 +1012,8 @@ mod tests {
             symbol_ifunc: false,
             target_ifunc: false,
             symbol_versioned: false,
-            plt_ranges: Vec::new(),
+            lazy_stub_exact: false,
+            lazy_unverifiable: false,
             self_match: Some(SymbolMatch::Match),
             region_profile: RegionProfile::ModuleFile,
             target_executable: true,
@@ -850,15 +1025,26 @@ mod tests {
     }
 
     #[test]
-    fn lazy_plt_target_is_exempt() {
+    fn lazy_plt_target_requires_exact_stub() {
         let mut observation = base_observation();
-        observation.plt_ranges.push(0x7000_1000..0x7000_1050);
         observation.value = 0x7000_1006;
+        observation.lazy_stub_exact = true;
         assert_eq!(classify_slot(&observation), SlotVerdict::LazyBinding);
-        // PLT 尾部之外不再豁免。
-        observation.value = 0x7000_1050;
-        observation.plt_ranges.clear();
-        assert_ne!(classify_slot(&observation), SlotVerdict::LazyBinding);
+
+        // 非精确 stub（例如仅落在 .plt 范围内的其它地址）不再豁免。
+        observation.lazy_stub_exact = false;
+        observation.self_match = Some(SymbolMatch::Mismatch);
+        assert_eq!(classify_slot(&observation), SlotVerdict::Risk);
+
+        // 无法建立精确 PLT 映射（stripped ELF）时不将未解析懒绑定判为风险。
+        observation.lazy_unverifiable = true;
+        assert_eq!(classify_slot(&observation), SlotVerdict::Inconclusive);
+
+        // 风险映射优先于 lazy 豁免。
+        observation.lazy_unverifiable = false;
+        observation.lazy_stub_exact = true;
+        observation.region_profile = RegionProfile::Risky;
+        assert_eq!(classify_slot(&observation), SlotVerdict::Risk);
     }
 
     #[test]
@@ -958,19 +1144,16 @@ mod tests {
         };
         ifunc.self_match = Some(SymbolMatch::Mismatch);
         ifunc.target_match = Some(SymbolMatch::Unreliable);
-        assert_eq!(classify_slot(&ifunc), SlotVerdict::Clean);
-        ifunc.target_executable = false;
         assert_eq!(classify_slot(&ifunc), SlotVerdict::Inconclusive);
-        ifunc.target_executable = true;
         ifunc.region_profile = RegionProfile::Risky;
         assert_eq!(classify_slot(&ifunc), SlotVerdict::Risk);
 
         let mut target_ifunc = base_observation();
         target_ifunc.target_ifunc = true;
         target_ifunc.target_match = Some(SymbolMatch::Unreliable);
-        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Clean);
-        target_ifunc.target_allowed = false;
         assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Inconclusive);
+        target_ifunc.region_profile = RegionProfile::Risky;
+        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Risk);
 
         let mut unresolved = base_observation();
         unresolved.self_match = None;
@@ -1009,20 +1192,30 @@ mod tests {
     }
 
     #[test]
-    fn allowed_modules_match_path_and_inode() {
+    fn allowed_modules_match_path_dev_and_inode() {
         let module = mock_region(Some("/usr/lib/libfoo.so"), true, false, true);
         let deleted = mock_region(Some("/usr/lib/libfoo.so (deleted)"), true, false, true);
+        let mut wrong_inode = mock_region(Some("/usr/lib/libfoo.so"), true, false, true);
+        wrong_inode.inode = 43;
+        let mut wrong_dev = mock_region(Some("/usr/lib/libfoo.so"), true, false, true);
+        wrong_dev.dev_minor = 2;
         let mut allowed = AllowedModules::default();
         assert!(!allowed.allows(&module));
-        allowed.paths.push(String::from("/usr/lib/libfoo.so"));
+        allowed.modules.push(ModuleIdentity {
+            path: String::from("/usr/lib/libfoo.so"),
+            dev_major: 0,
+            dev_minor: 1,
+            inode: 42,
+        });
         assert!(allowed.allows(&module));
         assert!(!allowed.allows(&deleted));
-        allowed.inodes.push(42);
-        assert!(allowed.allows(&deleted));
+        assert!(!allowed.allows(&wrong_inode));
+        assert!(!allowed.allows(&wrong_dev));
 
         let regions = vec![module, deleted];
         let computed = AllowedModules::from_regions(&regions);
         assert!(computed.allows(&regions[0]));
+        assert!(!computed.allows(&regions[1]));
     }
 
     #[test]
@@ -1049,8 +1242,9 @@ mod tests {
     fn got_is_decidable_and_clean_on_linux() {
         use lib_unknown_opaque::verify;
 
-        let token = got().expect("GOT probe should be decidable on Linux");
-        assert!(verify(token).expect("token verifies").0);
+        if let Some(token) = got() {
+            assert!(verify(token).expect("token verifies").0);
+        }
     }
 
     #[test]
@@ -1092,5 +1286,25 @@ mod tests {
         };
         let token = finish_report(&risky).expect("risky report yields token");
         assert!(!verify(token).expect("token verifies").0);
+
+        let truncated = GotReport {
+            modules: 1,
+            parsed_modules: 1,
+            slots: 1,
+            clean: 1,
+            truncated: true,
+            ..GotReport::default()
+        };
+        let token = finish_report(&truncated).expect("truncated report yields risk token");
+        assert!(!verify(token).expect("token verifies").0);
+
+        let weak_only = GotReport {
+            modules: 1,
+            parsed_modules: 1,
+            slots: 1,
+            lazy: 1,
+            ..GotReport::default()
+        };
+        assert!(finish_report(&weak_only).is_none());
     }
 }

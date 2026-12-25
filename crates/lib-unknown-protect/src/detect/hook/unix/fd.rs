@@ -89,20 +89,14 @@ pub(crate) fn any_fd_target_suspicious(targets: &[&[u8]]) -> bool {
 }
 
 /// 支持 `lib-unknown-sys` Unix 文件系统封装的目标平台条件（与 procfs 一致）。
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "loongarch64"
-        )
-    ),
-    all(
-        target_os = "macos",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
     )
 ))]
 mod imp {
@@ -133,11 +127,15 @@ mod imp {
     /// 读取单个 fd 符号链接目标并区分「已关闭」与其它错误；`EINTR` 重试。
     #[poly]
     fn readlink_entry(path: &CStr, buf: &mut [u8]) -> LinkRead {
+        let mut retries = 0usize;
         loop {
             match readlinkat(AT_FDCWD, path, buf) {
                 Ok(len) => return LinkRead::Found(len),
                 Err(error) => match error.err_type() {
-                    ErrType::SysCallRet(EINTR) => continue,
+                    ErrType::SysCallRet(EINTR) if retries < 16 => {
+                        retries += 1;
+                        continue;
+                    }
                     ErrType::SysCallRet(ENOENT) => return LinkRead::Gone,
                     _ => return LinkRead::Failed,
                 },
@@ -147,45 +145,72 @@ mod imp {
 
     /// 扫描 `/proc/self/fd` 下所有文件描述符的符号链接目标。
     ///
-    /// 打开目录或枚举过程中出错、条目名异常、`readlink` 失败/可能被截断时返回
-    /// `None`（无法判定）；枚举期间被其他线程关闭的 fd（`ENOENT`）跳过，发现
-    /// 可疑目标立即返回 `Some(step_token(false))`。
+    /// 核心目录不可读/枚举出错/条目名异常/超过条目上限按风险编码；
+    /// 单个 fd 的 `readlink` 失败或目标截断记入不可判定（无风险时返回 `None`）；
+    /// 枚举期间被其他线程关闭的 fd（`ENOENT`）跳过，发现可疑目标立即返回风险。
     #[poly]
     pub(super) fn probe() -> Option<u64> {
-        let mut entries = fs::read_dir(c"/proc/self/fd").ok()?;
+        use super::super::super::contracts::ScanState;
+
+        const MAX_FD_ENTRIES: usize = 65_536;
+
+        let mut state = ScanState::new();
+        let Ok(mut entries) = fs::read_dir(c"/proc/self/fd") else {
+            state.record_truncated();
+            return state.finish();
+        };
         let prefix = b"/proc/self/fd/";
+        let mut count = 0usize;
         while let Some(entry) = entries.next() {
-            let entry = entry.ok()?;
+            let Ok(entry) = entry else {
+                state.record_truncated();
+                return state.finish();
+            };
+            count = count.saturating_add(1);
+            if count > MAX_FD_ENTRIES {
+                state.record_truncated();
+                return state.finish();
+            }
             let name = entry.file_name().to_bytes();
-            // /proc/self/fd 仅包含十进制 fd 编号；异常条目无法可靠枚举。
+            // /proc/self/fd 仅包含十进制 fd 编号；异常条目视为核心视图畸形。
             if name.is_empty() || name.len() > 20 || !name.iter().all(|&byte| byte.is_ascii_digit())
             {
-                return None;
+                state.record_truncated();
+                return state.finish();
             }
             let mut path = [0u8; 64];
             let path_len = prefix.len() + name.len();
             if path_len + 1 > path.len() {
-                return None;
+                state.record_truncated();
+                return state.finish();
             }
             path[..prefix.len()].copy_from_slice(prefix);
             path[prefix.len()..path_len].copy_from_slice(name);
             path[path_len] = 0;
-            let c_path = CStr::from_bytes_with_nul(&path[..=path_len]).ok()?;
+            let Some(c_path) = CStr::from_bytes_with_nul(&path[..=path_len]).ok() else {
+                state.record_truncated();
+                return state.finish();
+            };
             let mut target = [0u8; 1024];
             let len = match readlink_entry(c_path, &mut target) {
                 LinkRead::Found(len) => len,
                 LinkRead::Gone => continue,
-                LinkRead::Failed => return None,
+                LinkRead::Failed => {
+                    state.record_undecidable();
+                    continue;
+                }
             };
             if len >= target.len() {
-                // 缓冲区不足、目标可能截断：无法可靠判定。
-                return None;
+                state.record_undecidable();
+                continue;
             }
+            state.record_examined();
             if fd_target_is_suspicious(&target[..len]) {
-                return Some(crate::step_token(false));
+                state.record_risk();
+                return state.finish();
             }
         }
-        Some(crate::step_token(true))
+        state.finish()
     }
 }
 
@@ -210,39 +235,27 @@ mod imp {
 #[must_use]
 #[poly]
 pub fn fd() -> Option<u64> {
-    #[cfg(any(
-        all(
-            any(target_os = "linux", target_os = "android"),
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64",
-                target_arch = "riscv64",
-                target_arch = "loongarch64"
-            )
-        ),
-        all(
-            target_os = "macos",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
         )
     ))]
     {
         imp::probe()
     }
-    #[cfg(not(any(
-        all(
-            any(target_os = "linux", target_os = "android"),
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64",
-                target_arch = "riscv64",
-                target_arch = "loongarch64"
-            )
-        ),
-        all(
-            target_os = "macos",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
         )
     )))]
     {

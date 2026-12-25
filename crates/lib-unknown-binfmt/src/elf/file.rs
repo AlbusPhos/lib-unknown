@@ -134,6 +134,8 @@ pub struct DynamicInfo {
     pub versym: Option<usize>,
     /// `DT_PLTGOT` 虚拟地址。
     pub pltgot: Option<u64>,
+    /// 动态段是否包含 Android 打包重定位标签（`DT_ANDROID_REL/RELA/RELR`）。
+    pub has_android_packed_relocations: bool,
 }
 
 /// 动态符号条目。
@@ -282,6 +284,8 @@ pub struct Relocation {
     pub addend: Option<i64>,
     /// 来源表。
     pub source: RelocSource,
+    /// 在源重定位表中的索引（仅 `Jmprel` 源有效）。
+    pub plt_index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -450,6 +454,15 @@ impl ElfImage {
     #[poly]
     pub fn dynamic(&self) -> Option<&DynamicInfo> {
         self.dynamic.as_ref()
+    }
+
+    /// 动态段是否使用 Android 打包重定位（当前未展开解析）。
+    #[must_use]
+    #[poly]
+    pub fn has_android_packed_relocations(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|info| info.has_android_packed_relocations)
     }
 
     /// 返回原始字节。
@@ -833,6 +846,7 @@ impl ElfImage {
                 sym_index,
                 addend,
                 source,
+                plt_index: (source == RelocSource::Jmprel).then_some(index as u32),
             });
         }
         Some(())
@@ -869,6 +883,7 @@ impl ElfImage {
                     sym_index: 0,
                     addend: None,
                     source: RelocSource::Relr,
+                    plt_index: None,
                 });
                 cursor = Some(entry.checked_add(word as u64)?);
             } else {
@@ -890,6 +905,7 @@ impl ElfImage {
                         sym_index: 0,
                         addend: None,
                         source: RelocSource::Relr,
+                        plt_index: None,
                     });
                 }
                 cursor = Some(start.checked_add((max_bits as u64).checked_mul(word as u64)?)?);
@@ -997,6 +1013,51 @@ impl ElfImage {
         self.plt_ranges()
             .iter()
             .any(|range| addr >= range.start && addr < range.end)
+    }
+
+    /// 返回指定 `Jmprel` 惰性槽在未解析时可能指向的精确 PLT stub 虚拟地址候选。
+    ///
+    /// 仅对受支持布局（x86_64 / x86 的 `.pltsection` 布局）返回候选；缺少节头
+    /// 或非受支持架构返回 `None`（调用方应回退为不可判定而不是风险）。
+    #[must_use]
+    #[poly]
+    pub fn lazy_plt_target_candidates(&self, relocation: &Relocation) -> Option<Vec<u64>> {
+        if relocation.source != RelocSource::Jmprel || relocation.kind != RelocKind::JumpSlot {
+            return None;
+        }
+        let index = u64::from(relocation.plt_index?);
+        let machine = self.header.machine;
+        if machine != EM_X86_64 && machine != EM_386 {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        if let Some(section) = self.section_by_name(b".plt.sec") {
+            let entry = if section.sh_entsize >= 4 {
+                section.sh_entsize
+            } else {
+                16
+            };
+            let offset = index.checked_mul(entry)?;
+            let start = section.sh_addr.checked_add(offset)?;
+            candidates.push(start);
+            candidates.push(start.checked_add(4)?);
+        }
+        if let Some(section) = self.section_by_name(b".plt") {
+            let entry = if section.sh_entsize >= 4 {
+                section.sh_entsize
+            } else {
+                16
+            };
+            let offset = index.checked_add(1)?.checked_mul(entry)?;
+            let start = section.sh_addr.checked_add(offset)?;
+            candidates.push(start);
+            candidates.push(start.checked_add(6)?);
+        }
+        if candidates.is_empty() {
+            None
+        } else {
+            Some(candidates)
+        }
     }
 
     #[poly]
@@ -1293,6 +1354,9 @@ fn parse_dynamic(image: &ElfImage) -> Option<DynamicInfo> {
             DT_VERSYM => versym_val = val,
             DT_FLAGS => info.flags = val,
             DT_FLAGS_1 => info.flags_1 = val,
+            DT_ANDROID_REL | DT_ANDROID_RELA | DT_ANDROID_RELR => {
+                info.has_android_packed_relocations = true;
+            }
             _ => {}
         }
     }

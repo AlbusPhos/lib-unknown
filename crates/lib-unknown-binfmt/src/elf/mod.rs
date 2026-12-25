@@ -135,6 +135,12 @@ pub const DT_GNU_HASH: i64 = 0x6fff_fef5;
 pub const DT_VERSYM: i64 = 0x6fff_fff0;
 /// 动态段标签：标志位（扩展）。
 pub const DT_FLAGS_1: i64 = 0x6fff_fffb;
+/// Android 打包 REL 重定位表标签。
+pub const DT_ANDROID_REL: i64 = 0x6000_000f;
+/// Android 打包 RELA 重定位表标签。
+pub const DT_ANDROID_RELA: i64 = 0x6000_0011;
+/// Android 打包 RELR 重定位表标签。
+pub const DT_ANDROID_RELR: i64 = 0x6fff_e000;
 
 /// 动态条目最大解析数量。
 pub const MAX_DYNAMIC_ENTRIES: usize = 4096;
