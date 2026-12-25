@@ -1,36 +1,8 @@
-//! Windows ntdll stub 与导出序言完整性探针。
-//!
-//! 探针对已加载系统 DLL 的导出函数入口（前 24 字节）与磁盘上的同一 PE 文件
-//! 做字节级比较，而不是仅依赖 `4C 8B D1 B8` 等固定 syscall stub 常量作为
-//! 唯一判据；因此 Win11 的 stub 变体与非 syscall 的 `Nt*` / `Zw*` 导出同样
-//! 能与自身基线比对。比较前会依据磁盘 PE 的基址重定位表屏蔽加载器修正过的
-//! 字节，避免 x86 绝对地址重定位造成误报。
-//!
-//! 公开探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为 `true`
-//! 表示绪言与基线一致、无风险，`false` 表示命中差异；`None` 表示非 Windows
-//! 目标、无法取得基线、读取失败或没有可比较的导出。差异地址通过
-//! `pe::nearest_export_in` 归属到最近的导出名称，供内部诊断使用。
-//!
-//! ## 全 `.text` diff 扩展点
-//!
-//! 本模块只比较导出函数入口，避免与 Agent 6 的 `windows/memory.rs` 职责重叠。
-//! Agent 6 如需实现全 `.text` diff，可复用本模块的纯逻辑：
-//!
-//! 1. 用 `pe::parse_pe` 解析磁盘 PE，取 `pe::section_by_name` 得到的
-//!    `.text` 节 `raw_offset` / `raw_size` / `virtual_address`；
-//! 2. 按节大小分块，用 `pe::read_process_memory` 读取 `module.base +
-//!    virtual_address` 处的内存字节，再与磁盘 `raw_offset` 起的字节比较；
-//! 3. 复用 `diff_prologue` / `check_prologue` 的差异计数与分类逻辑，并用
-//!    `attribute_address` 把每个差异 RVA 归属到最近导出；比较时同样调用
-//!    `pe::relocation_offsets` 屏蔽重定位字节。
-//!
-//! KnownDlls 干净基线可在后续替换 `read_disk_image` 的基线提供者（当前使用
-//! 模块完整路径对应的磁盘文件作为干净副本回退）。
+//! Windows ntdll stub、导出序言与调试 API 完整性探针。
 
 #![allow(dead_code)]
 
 use lib_unknown_hide::hide_bytes;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 
 use super::super::pattern::{Arch, PatchShape, classify_patch};
@@ -47,6 +19,46 @@ const MAX_MODULES: usize = 16;
 const MAX_EXPORTS_PER_MODULE: usize = 1024;
 /// 单次 `export_prologue` 最多比较的导出总数。
 const MAX_TOTAL_EXPORTS: usize = 4096;
+
+/// `dbg_api_integrity` 固定清单：ntdll 调试/进程查询相关导出。
+const NTDLL_DBG_APIS: &[&str] = &[
+    "NtQueryInformationProcess",
+    "NtSetInformationThread",
+    "NtQuerySystemInformation",
+    "NtQueryObject",
+    "NtClose",
+    "NtCreateDebugObject",
+    "NtDebugActiveProcess",
+    "NtRemoveProcessDebug",
+    "NtSetInformationProcess",
+    "NtGetContextThread",
+    "NtSetContextThread",
+    "NtContinue",
+    "NtYieldExecution",
+    "NtQueryVirtualMemory",
+];
+
+/// `dbg_api_integrity` 固定清单：kernel32 调试相关导出。
+const KERNEL32_DBG_APIS: &[&str] = &[
+    "IsDebuggerPresent",
+    "CheckRemoteDebuggerPresent",
+    "DebugBreak",
+    "OutputDebugStringA",
+    "OutputDebugStringW",
+    "GetThreadContext",
+    "SetThreadContext",
+];
+
+/// `dbg_api_integrity` 固定清单：kernelbase 调试相关导出。
+const KERNELBASE_DBG_APIS: &[&str] = &[
+    "IsDebuggerPresent",
+    "CheckRemoteDebuggerPresent",
+    "DebugBreak",
+    "OutputDebugStringA",
+    "OutputDebugStringW",
+    "GetThreadContext",
+    "SetThreadContext",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PrologueDiff {
@@ -70,9 +82,6 @@ struct PrologueCheck {
 }
 
 /// 比较内存与磁盘序言字节，忽略 `masked` 标记的重定位字节偏移。
-///
-/// 返回 `None` 表示至少一侧为空、没有可比较字节；否则返回差异计数与首个
-/// 差异偏移。
 #[poly]
 fn diff_prologue(mem: &[u8], disk: &[u8], masked: &[usize]) -> Option<PrologueDiff> {
     let compared = mem.len().min(disk.len());
@@ -103,10 +112,6 @@ fn classify_prologue_shape(bytes: &[u8], arch: Arch) -> PatchShape {
 }
 
 /// 综合字节比较与 patch 形态分类评估一个导出序言。
-///
-/// 字节完全一致返回 `Clean`；存在差异时优先采用 `classify_patch` 的形态结果，
-/// 若分类器返回 `Unknown` / `None`（例如 foundation 占位实现）则归类为
-/// `Changed`。两种非 `Clean` 结果均视为风险。
 #[poly]
 fn check_prologue(mem: &[u8], disk: &[u8], masked: &[usize], arch: Arch) -> Option<PrologueCheck> {
     let diff = diff_prologue(mem, disk, masked)?;
@@ -190,6 +195,15 @@ fn ends_with_dll(name: &str) -> bool {
 }
 
 #[poly]
+fn module_matches_name(module_name: &str, target: &[u8]) -> bool {
+    let base = module_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(module_name);
+    base.as_bytes().eq_ignore_ascii_case(target)
+}
+
+#[poly]
 fn is_nt_or_zw_export(name: &str) -> bool {
     let bytes = name.as_bytes();
     let nt = hide_bytes!(b"Nt");
@@ -228,9 +242,22 @@ fn current_arch() -> Arch {
 
 #[poly]
 fn token_for(pass: bool) -> Option<u64> {
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(pass));
-    Some(ret)
+    Some(crate::step_token(pass))
+}
+
+#[cfg(windows)]
+#[poly]
+fn disk_baseline_matches(module: &pe::LoadedModule, disk: &pe::PeImage) -> Option<bool> {
+    if module.size < 0x40 {
+        return None;
+    }
+    let header_len = module.size.min(0x2000);
+    let mut header = alloc::vec![0u8; header_len];
+    if pe::read_process_memory(module.base, &mut header) != Some(header_len) {
+        return None;
+    }
+    let memory_headers = pe::parse_pe_headers(&header)?;
+    Some(pe::version_gate_matches(&memory_headers, &disk.headers()))
 }
 
 #[cfg(windows)]
@@ -275,12 +302,17 @@ fn ntdll_stubs_windows() -> Option<u64> {
 
     let dll_name = hide_bytes!(b"ntdll.dll");
     let module = pe::module_by_name(&dll_name[..])?;
+    if !is_trusted_system_path(&module.path) {
+        return None;
+    }
     let disk_raw = pe::read_disk_image(&module.path)?;
     let disk = pe::parse_pe(&disk_raw)?;
+    if disk_baseline_matches(&module, &disk) != Some(true) {
+        return None;
+    }
     let arch = current_arch();
     let mut seen_rvas = BTreeSet::new();
     let mut compared = 0usize;
-    let mut undecidable = false;
     let mut risky = false;
 
     for export in &disk.exports {
@@ -296,22 +328,19 @@ fn ntdll_stubs_windows() -> Option<u64> {
         if !seen_rvas.insert(export.rva) {
             continue;
         }
-        match compare_export_prologue(&module, &disk, export, arch) {
-            Some(pass) => {
-                compared += 1;
-                if !pass {
-                    risky = true;
-                    break;
-                }
+        if let Some(pass) = compare_export_prologue(&module, &disk, export, arch) {
+            compared += 1;
+            if !pass {
+                risky = true;
+                break;
             }
-            None => undecidable = true,
         }
     }
 
     if risky {
         return token_for(false);
     }
-    if undecidable || compared == 0 {
+    if compared == 0 {
         return None;
     }
     token_for(true)
@@ -322,8 +351,6 @@ fn ntdll_stubs_windows() -> Option<u64> {
 fn export_prologue_windows() -> Option<u64> {
     let modules = pe::enumerate_modules()?;
     let arch = current_arch();
-    let mut baseline_failed = false;
-    let mut undecidable = false;
     let mut compared = 0usize;
     let mut scanned_modules = 0usize;
     let mut risky = false;
@@ -340,13 +367,14 @@ fn export_prologue_windows() -> Option<u64> {
         }
         scanned_modules += 1;
         let Some(disk_raw) = pe::read_disk_image(&module.path) else {
-            baseline_failed = true;
             continue;
         };
         let Some(disk) = pe::parse_pe(&disk_raw) else {
-            baseline_failed = true;
             continue;
         };
+        if disk_baseline_matches(module, &disk) != Some(true) {
+            continue;
+        }
         let mut module_compared = 0usize;
         for export in &disk.exports {
             if export.forwarded || export.rva == 0 {
@@ -359,15 +387,12 @@ fn export_prologue_windows() -> Option<u64> {
                 break;
             }
             module_compared += 1;
-            match compare_export_prologue(module, &disk, export, arch) {
-                Some(pass) => {
-                    compared += 1;
-                    if !pass {
-                        risky = true;
-                        break;
-                    }
+            if let Some(pass) = compare_export_prologue(module, &disk, export, arch) {
+                compared += 1;
+                if !pass {
+                    risky = true;
+                    break;
                 }
-                None => undecidable = true,
             }
         }
         if risky || compared >= MAX_TOTAL_EXPORTS {
@@ -378,26 +403,72 @@ fn export_prologue_windows() -> Option<u64> {
     if risky {
         return token_for(false);
     }
-    if baseline_failed || undecidable || compared == 0 {
+    if compared == 0 {
+        return None;
+    }
+    token_for(true)
+}
+
+/// 固定清单调试相关 API 序言完整性探针。
+#[cfg(windows)]
+#[poly]
+fn dbg_api_integrity_windows() -> Option<u64> {
+    let modules = pe::enumerate_modules()?;
+    let arch = current_arch();
+    let targets: [(&[u8], &[&str]); 3] = [
+        (b"ntdll.dll", NTDLL_DBG_APIS),
+        (b"kernel32.dll", KERNEL32_DBG_APIS),
+        (b"kernelbase.dll", KERNELBASE_DBG_APIS),
+    ];
+    let mut compared = 0usize;
+    let mut risky = false;
+    for (module_name, apis) in targets {
+        let Some(module) = modules.iter().find(|module| {
+            is_trusted_system_path(&module.path)
+                && ((ends_with_dll(&module.name) && module_matches_name(&module.name, module_name))
+                    || (ends_with_dll(&module.path)
+                        && module_matches_name(&module.path, module_name)))
+        }) else {
+            continue;
+        };
+        let Some(disk_raw) = pe::read_disk_image(&module.path) else {
+            continue;
+        };
+        let Some(disk) = pe::parse_pe(&disk_raw) else {
+            continue;
+        };
+        if disk_baseline_matches(module, &disk) != Some(true) {
+            continue;
+        }
+        for api in apis {
+            let Some(export) = pe::export_by_name(&disk, api.as_bytes()) else {
+                continue;
+            };
+            if export.forwarded || export.rva == 0 {
+                continue;
+            }
+            if let Some(pass) = compare_export_prologue(module, &disk, &export, arch) {
+                compared += 1;
+                if !pass {
+                    risky = true;
+                    break;
+                }
+            }
+        }
+        if risky {
+            break;
+        }
+    }
+    if risky {
+        return token_for(false);
+    }
+    if compared == 0 {
         return None;
     }
     token_for(true)
 }
 
 /// 检测 ntdll `Nt*` / `Zw*` 导出入口是否与磁盘基线一致。
-///
-/// 对 ntdll 中所有非转发、位于可执行节区的 `Nt*` / `Zw*` 导出按 RVA 去重，
-/// 读取内存前 24 字节与磁盘同一文件对应字节比较（屏蔽重定位字节并调用
-/// `pattern::classify_patch` 契约辅助分类）。不要求入口符合单一的经典
-/// syscall stub 常量序列，因此兼容 Win11 stub 变体与非 syscall 的 Nt 导出。
-///
-/// 返回 `Some(token)`：校验为 `true` 表示全部可比较导出与基线一致，`false`
-/// 表示发现差异；无法取得 ntdll 磁盘基线、读取失败、存在无法判定的导出或
-/// 没有可比较导出时返回 `None`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[must_use]
 #[poly]
 pub fn ntdll_stubs() -> Option<u64> {
@@ -411,27 +482,27 @@ pub fn ntdll_stubs() -> Option<u64> {
     }
 }
 
-/// 检测已加载系统 DLL 的导出函数入口是否与磁盘基线一致。
-///
-/// 扫描受信任系统目录（`System32` / `SysWOW64` / `WinSxS` / `SystemRoot`）
-/// 中的已加载 DLL，对每个非转发且位于可执行节区的导出读取内存前 24 字节，
-/// 与磁盘 PE 文件对应文件偏移处字节逐字节比较；比较时屏蔽基址重定位字节，
-/// 差异地址通过最近导出名称做内部诊断归属。扫描模块数、每模块导出数与
-/// 总导出数都有固定上限。
-///
-/// 返回 `Some(token)`：校验为 `true` 表示未发现差异，`false` 表示发现差异；
-/// 非 Windows 目标、无法读取/解析任一被扫描模块的磁盘基线、读取失败、存在
-/// 无法判定的导出或没有可比较导出时返回 `None`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 比较已加载系统 DLL 导出入口前 24 字节与磁盘基线。
 #[must_use]
 #[poly]
 pub fn export_prologue() -> Option<u64> {
     #[cfg(windows)]
     {
         export_prologue_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 比较固定调试 API 清单的导出序言与磁盘基线。
+#[must_use]
+#[poly]
+pub fn dbg_api_integrity() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        dbg_api_integrity_windows()
     }
     #[cfg(not(windows))]
     {
@@ -591,5 +662,6 @@ mod tests {
     fn public_probes_return_none_off_windows() {
         assert!(ntdll_stubs().is_none());
         assert!(export_prologue().is_none());
+        assert!(dbg_api_integrity().is_none());
     }
 }

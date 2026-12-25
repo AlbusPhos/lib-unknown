@@ -1,30 +1,4 @@
-//! Windows 私有可执行页扫描与全 `.text` 磁盘↔内存 diff 探针。
-//!
-//! 本模块提供两个独立探针：
-//!
-//! - [`private_exec_pages()`]：通过 `VirtualQuery` 枚举当前进程内存区域，
-//!   筛选已提交的 `MEM_PRIVATE` 可执行页（RX / RWX）。命中已知 CLR / JIT /
-//!   浏览器引擎宿主时，对不小于 64 KiB 的私有可执行区域按合法 JIT 代码堆
-//!   保守豁免（RX 与 RWX 均豁免）；其余私有 RX/RWX 区域视为可疑，并调用
-//!   [`crate::detect::hook::pattern::classify_patch`] 记录入口 patch 形态。区域分类与
-//!   豁免均基于启发式，阈值和宿主模块列表见实现常量。
-//! - [`text_integrity()`]：枚举已加载模块，对每个可执行节比较磁盘文件与内存
-//!   映像。先做 PE 版本闸门（`TimeDateStamp` / `SizeOfImage` / PE 位数），
-//!   再按数据目录、延迟加载、TLS、GuardCF 函数表与 PE 基址重定位项建立
-//!   loader 写入豁免范围，最后流式比较并按连续区间聚类输出内部 `TextFinding`。
-//!
-//! 两个探针返回 `Option<u64>`：`Some(token)` 校验为 `true` 表示通过、
-//! `false` 表示命中风险，`None` 表示无法判定（非 Windows 目标、无法枚举
-//! 区域/模块或所有模块都缺少可用基线），调用方不得把 `None` 当作通过。
-//!
-//! 硬件断点（DRx）检测不在此处重复实现；需要覆盖调试寄存器时，由调用方
-//! 与反调试探针 `detect::dbg::windows::hardware_breakpoints` 的令牌组合
-//! （在同时启用 `protect-dbg` 与 `protect-hook` 时可用）。
-//!
-//! 限制：`.pdata` 指令边界回溯未实现（作为可选增强）；GuardCF / XFG 仅豁免
-//! 由 PE 头与 `IMAGE_LOAD_CONFIG_DIRECTORY` 中 `GuardCFFunctionTable` 推导
-//! 的范围及 LoadConfig 目录本身；重定位项按类型宽度跳过，未知类型按 8 字节
-//! 保守跳过。无重定位目录且映像基址与首选基址不同的模块按无基线跳过。
+//! Windows 私有可执行页与可执行节完整性探针。
 
 #![allow(dead_code)]
 
@@ -41,8 +15,6 @@ use core::ffi::c_void;
 use core::mem::size_of;
 #[cfg(windows)]
 use lib_unknown_hide::hide_bytes;
-#[cfg(windows)]
-use lib_unknown_opaque::opaque_true;
 
 use super::super::contracts::Arch;
 #[cfg(windows)]
@@ -51,14 +23,13 @@ use super::super::contracts::PatchShape;
 use super::super::pattern;
 #[cfg(windows)]
 use super::pe::{self, LoadedModule};
-use super::tables::{
-    DataDirectory, PeHeaders, SectionHeader, ascii_lowercase, data_directory, module_basename,
-    read_u32_at, read_u64_at,
-};
 #[cfg(windows)]
 use super::tables::{DiskImage, read_process_memory, read_process_memory_exact, resolve_win_fn};
-#[cfg(windows)]
-use super::tables::{parse_pe_headers, version_gate_matches};
+use super::tables::{ascii_lowercase, data_directory, module_basename, read_u32_at, read_u64_at};
+#[cfg_attr(not(windows), allow(unused_imports))]
+use lib_unknown_binfmt::pe::{
+    DataDirectory, PeHeaders, PeSection, parse_pe_headers, version_gate_matches,
+};
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_PRIVATE: u32 = 0x20000;
@@ -358,7 +329,7 @@ fn guard_cf_range(blob: &[u8], is_64: bool) -> Option<RvaRange> {
     let (table_offset, count_offset, flags_offset) = if is_64 {
         (128usize, 136usize, 144usize)
     } else {
-        (76usize, 80usize, 84usize)
+        (80usize, 84usize, 88usize)
     };
     let table_rva = if is_64 {
         read_u64_at(blob, table_offset)?
@@ -423,23 +394,16 @@ fn collect_loader_ranges(
         }
     }
     if let Some(blob) = load_config
-        && let Some(range) = guard_cf_range(blob, headers.is_64)
+        && let Some(range) = guard_cf_range(blob, headers.is_pe32_plus)
     {
         ranges.push(range);
     }
     merge_ranges(&ranges)
 }
 
-/// 取节名去除 NUL 填充后的字节切片。
-#[poly]
-fn section_name_bytes(name: &[u8; 8]) -> &[u8] {
-    let len = name.iter().position(|&byte| byte == 0).unwrap_or(8);
-    &name[..len]
-}
-
 /// 计算节中可比较的字节长度（磁盘原始数据与虚拟大小的交集）。
 #[poly]
-fn section_compare_len(section: &SectionHeader) -> u32 {
+fn section_compare_len(section: &PeSection) -> u32 {
     let virtual_size = if section.virtual_size == 0 {
         section.raw_size
     } else {
@@ -599,7 +563,9 @@ struct PrivateExecScan {
 fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
     // SAFETY: 系统导出 `VirtualQuery` 与函数指针类型签名一致。
     let virtual_query: VirtualQueryFn = unsafe { resolve_win_fn(&hide_bytes!(b"VirtualQuery\0")) }?;
-    let mut cursor = 0usize;
+    // Windows 低 64 KiB 为保留区，VirtualQuery(0) 在部分版本直接失败；从用户态
+    // 最低常规地址开始，随后按区域大小遍历完整地址空间。
+    let mut cursor = 0x1_0000usize;
     let max_address = usize::MAX >> 1;
     let mut failures = 0usize;
     let mut scanned_regions = 0usize;
@@ -698,17 +664,7 @@ fn jit_host_present() -> bool {
     })
 }
 
-/// 扫描当前进程私有可执行页（RX / RWX），结合 CLR/JIT 宿主启发式过滤。
-///
-/// 返回 `Some(token)` 时，校验令牌为 `true` 表示未发现可疑私有可执行区域，
-/// `false` 表示存在未被 JIT 豁免规则覆盖的私有 RX/RWX 区域；非 Windows 目标、
-/// `VirtualQuery` 不可用或无法获得任何区域信息时返回 `None`。可疑区域的入口
-/// 字节会尝试经 [`crate::detect::hook::pattern::classify_patch`] 记录 patch 形态，分类为
-/// `Unknown` 不影响该区域仍被报告为风险。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 扫描私有可执行页（RX / RWX），对已知 JIT 宿主保守豁免。
 #[poly]
 pub fn private_exec_pages() -> Option<u64> {
     #[cfg(not(windows))]
@@ -719,9 +675,7 @@ pub fn private_exec_pages() -> Option<u64> {
     {
         let scan = scan_private_regions(jit_host_present())?;
         let risk = !scan.findings.is_empty();
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(!risk));
-        Some(ret)
+        Some(crate::step_token(!risk))
     }
 }
 
@@ -791,7 +745,7 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
         if section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0 {
             continue;
         }
-        if is_loader_section_name(section_name_bytes(&section.name)) {
+        if is_loader_section_name(section.name_bytes()) {
             continue;
         }
         let cmp_len = section_compare_len(section);
@@ -802,7 +756,7 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
         let mut offset = 0u32;
         while offset < cmp_len {
             let chunk_len = ((cmp_len - offset) as usize).min(TEXT_CHUNK_SIZE);
-            let disk_offset = section.raw_pointer as u64 + offset as u64;
+            let disk_offset = section.raw_offset as u64 + offset as u64;
             let mut disk_buffer = vec![0u8; chunk_len];
             if disk.read_at(disk_offset, &mut disk_buffer).is_none() {
                 read_failed = true;
@@ -848,15 +802,6 @@ fn check_text_module(module: &LoadedModule) -> TextModuleOutcome {
 }
 
 /// 比较已加载模块的可执行节磁盘基线与此进程内存映像。
-///
-/// 返回 `Some(token)` 时，校验令牌为 `true` 表示所有可判定模块的可执行节
-/// 在 loader 写入豁免范围之外与磁盘一致，`false` 表示存在未豁免差异；
-/// 非 Windows 目标、无法枚举模块、版本闸门不匹配或读取失败且没有任何可判定
-/// 模块时返回 `None`。差异按连续 / 邻近区间聚类，`.pdata` 回溯未实现。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[poly]
 pub fn text_integrity() -> Option<u64> {
     #[cfg(not(windows))]
@@ -885,9 +830,7 @@ pub fn text_integrity() -> Option<u64> {
         if !risk && decided == 0 {
             return None;
         }
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(!risk));
-        Some(ret)
+        Some(crate::step_token(!risk))
     }
 }
 
@@ -913,12 +856,13 @@ mod tests {
             all_dirs[index] = dir;
         }
         PeHeaders {
-            is_64: true,
+            is_pe32_plus: true,
             time_date_stamp: 1,
             size_of_image: 0x10000,
             size_of_headers: 0x400,
             image_base: 0x1_4000_0000,
-            dirs: all_dirs,
+            entry_point: 0,
+            directories: all_dirs,
             sections: Vec::new(),
         }
     }
@@ -1150,6 +1094,22 @@ mod tests {
         bad[136..144].copy_from_slice(&u64::MAX.to_le_bytes());
         bad[144..148].copy_from_slice(&0u32.to_le_bytes());
         assert!(guard_cf_range(&bad, true).is_none());
+    }
+
+    #[test]
+    fn guard_cf_range_uses_pe32_load_config_offsets() {
+        let mut load_config = vec![0u8; 128];
+        load_config[80..84].copy_from_slice(&0x6000u32.to_le_bytes());
+        load_config[84..88].copy_from_slice(&8u32.to_le_bytes());
+        load_config[88..92].copy_from_slice(&(2u32 << 28).to_le_bytes());
+        let guard = guard_cf_range(&load_config, false).unwrap();
+        assert_eq!(
+            guard,
+            RvaRange {
+                start: 0x6000,
+                end: 0x6030
+            }
+        );
     }
 
     #[test]

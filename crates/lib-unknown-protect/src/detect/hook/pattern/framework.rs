@@ -202,6 +202,7 @@ fn is_minhook_relay(target_bytes: &[u8]) -> bool {
 /// 统计 `0xCC` 填充强度：0 无、1 单个、2 至少两个。
 #[poly]
 fn cc_padding_strength(trailing: &[u8], padding: &[u8]) -> u8 {
+    #[poly]
     fn strength(slice: &[u8]) -> u8 {
         if slice.starts_with(&[0xCC, 0xCC]) {
             2

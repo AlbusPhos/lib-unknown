@@ -31,6 +31,8 @@ const MAX_RELOCATIONS: usize = 262_144;
 pub struct PeSection {
     /// 节名（NUL 去除后的有损 UTF-8）。
     pub name: String,
+    /// 节名原始 8 字节。
+    pub name_raw: [u8; 8],
     /// 节在镜像中的 RVA。
     pub virtual_address: u32,
     /// 节虚拟大小。
@@ -41,6 +43,119 @@ pub struct PeSection {
     pub raw_size: u32,
     /// 节特性位。
     pub characteristics: u32,
+}
+
+impl PeSection {
+    /// 返回去除尾部 NUL 填充后的原始节名切片。
+    #[must_use]
+    #[poly]
+    pub fn name_bytes(&self) -> &[u8] {
+        let len = self
+            .name_raw
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(self.name_raw.len());
+        &self.name_raw[..len]
+    }
+}
+
+/// PE 数据目录项（RVA + 大小）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DataDirectory {
+    /// 目录 RVA。
+    pub rva: u32,
+    /// 目录大小。
+    pub size: u32,
+}
+
+impl DataDirectory {
+    /// 目录存在（RVA 与大小均非零）时返回 `(rva, size)`。
+    #[must_use]
+    #[poly]
+    pub const fn as_pair(self) -> Option<(u32, u32)> {
+        if self.rva == 0 || self.size == 0 {
+            None
+        } else {
+            Some((self.rva, self.size))
+        }
+    }
+}
+
+/// 轻量 PE 头与节表视图（用于内存中头部读取与版本闸门）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeHeaders {
+    /// 是否为 PE32+。
+    pub is_pe32_plus: bool,
+    /// COFF 时间戳。
+    pub time_date_stamp: u32,
+    /// 映像大小。
+    pub size_of_image: u32,
+    /// 头大小。
+    pub size_of_headers: u32,
+    /// 映像首选基址。
+    pub image_base: u64,
+    /// 入口点 RVA。
+    pub entry_point: u32,
+    /// 16 个数据目录项（缺失项为零）。
+    pub directories: [DataDirectory; 16],
+    /// 节表。
+    pub sections: Vec<PeSection>,
+}
+
+impl PeHeaders {
+    /// 返回指定数据目录项；索引越界返回零项。
+    #[must_use]
+    #[poly]
+    pub fn data_directory(&self, index: usize) -> DataDirectory {
+        self.directories.get(index).copied().unwrap_or_default()
+    }
+
+    /// 按名称查找节区（名称按 ASCII 精确比较，例如 `b".text"`）。
+    #[must_use]
+    #[poly]
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&PeSection> {
+        self.sections
+            .iter()
+            .find(|section| section.name.as_bytes() == name)
+    }
+
+    /// 将 RVA 映射为文件绝对偏移与从该位置起连续可用的字节数。
+    ///
+    /// 头部区域（`rva < SizeOfHeaders`）映射为同值偏移；节区按
+    /// `PointerToRawData + (rva - VirtualAddress)` 映射，超出该节
+    /// `SizeOfRawData` 时返回 `None`。
+    #[must_use]
+    #[poly]
+    pub fn rva_to_file_span(&self, rva: u32) -> Option<(u64, usize)> {
+        if rva < self.size_of_headers {
+            let available = self.size_of_headers.checked_sub(rva)? as usize;
+            return Some((u64::from(rva), available));
+        }
+        for section in &self.sections {
+            let mapped_size = section.virtual_size.max(section.raw_size);
+            let end = section.virtual_address.checked_add(mapped_size)?;
+            if rva < section.virtual_address || rva >= end {
+                continue;
+            }
+            let delta = rva - section.virtual_address;
+            if delta >= section.raw_size {
+                return None;
+            }
+            let file_offset = section.raw_offset.checked_add(delta)?;
+            let available = (section.raw_size - delta) as usize;
+            return Some((u64::from(file_offset), available));
+        }
+        None
+    }
+}
+
+/// 版本闸门：内存与磁盘镜像的时间戳、映像大小与 PE 位数必须一致。
+#[must_use]
+#[poly]
+pub fn version_gate_matches(memory: &PeHeaders, disk: &PeHeaders) -> bool {
+    memory.time_date_stamp == disk.time_date_stamp
+        && memory.size_of_image == disk.size_of_image
+        && memory.is_pe32_plus == disk.is_pe32_plus
 }
 
 /// 单条基址重定位目标范围。
@@ -84,10 +199,14 @@ pub struct PeImage {
     pub entry_point: u32,
     /// 节表。
     pub sections: Vec<PeSection>,
+    /// 16 个数据目录项（缺失项为零）。
+    pub directories: [DataDirectory; 16],
     /// 导出列表。
     pub exports: Vec<ExportInfo>,
     /// 导入列表。
     pub imports: Vec<ImportInfo>,
+    /// 导入表解析是否遇到截断/超限（基线不完整时应视为不可判定）。
+    pub imports_truncated: bool,
     /// 重定位目标列表。
     pub relocations: Vec<Relocation>,
     /// 导出目录 `(RVA, Size)`。
@@ -96,6 +215,24 @@ pub struct PeImage {
     pub import_directory: Option<(u32, u32)>,
     /// 重定位目录 `(RVA, Size)`。
     pub reloc_directory: Option<(u32, u32)>,
+}
+
+impl PeImage {
+    /// 返回由当前镜像字段构造的轻量 PE 头视图。
+    #[must_use]
+    #[poly]
+    pub fn headers(&self) -> PeHeaders {
+        PeHeaders {
+            is_pe32_plus: self.is_pe32_plus,
+            time_date_stamp: self.time_date_stamp,
+            size_of_image: self.size_of_image,
+            size_of_headers: self.size_of_headers,
+            image_base: self.image_base,
+            entry_point: self.entry_point,
+            directories: self.directories,
+            sections: self.sections.clone(),
+        }
+    }
 }
 
 /// 单个导出条目。
@@ -111,13 +248,13 @@ pub struct ExportInfo {
     pub forwarded: bool,
 }
 
-/// 解析 PE32 / PE32+ 镜像字节。
+/// 解析 PE 头与节表（不解析导出/导入/重定位子表）。
 ///
-/// 只接受位于内存中的完整文件镜像字节（按文件布局）；不执行任何系统调用，
-/// 不 panic。头部、节表或导出目录损坏时返回 `None`，导出 / 导入 / 重定位子表
-/// 中的单个非法条目会被跳过而不是使整张镜像解析失败。
+/// 仅接受 PE32（`0x10b`）与 PE32+（`0x20b`）小端镜像；头部或节表截断、损坏
+/// 时返回 `None`。
+#[must_use]
 #[poly]
-pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
+pub fn parse_pe_headers(image: &[u8]) -> Option<PeHeaders> {
     if image.len() < 0x40 {
         return None;
     }
@@ -179,10 +316,16 @@ pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
     let num_rva = read_u32_at(image, opt.checked_add(num_rva_off)?)? as usize;
     let available_dirs = opt_size.saturating_sub(dirs_off) / 8;
     let dir_count = num_rva.min(available_dirs).min(16);
-
-    let export_directory = read_data_directory(image, opt, dirs_off, dir_count, 0);
-    let import_directory = read_data_directory(image, opt, dirs_off, dir_count, 1);
-    let reloc_directory = read_data_directory(image, opt, dirs_off, dir_count, 5);
+    let mut directories = [DataDirectory::default(); 16];
+    for (index, directory) in directories.iter_mut().enumerate().take(dir_count) {
+        let base = opt
+            .checked_add(dirs_off)?
+            .checked_add(index.checked_mul(8)?)?;
+        *directory = DataDirectory {
+            rva: read_u32_at(image, base)?,
+            size: read_u32_at(image, base.checked_add(4)?)?,
+        };
+    }
 
     let section_table = opt_end;
     let section_bytes = num_sections.checked_mul(40)?;
@@ -193,7 +336,7 @@ pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
     let mut sections = Vec::with_capacity(num_sections);
     for index in 0..num_sections {
         let base = section_table.checked_add(index.checked_mul(40)?)?;
-        let name_raw = image.get(base..base.checked_add(8)?)?;
+        let name_raw: [u8; 8] = image.get(base..base.checked_add(8)?)?.try_into().ok()?;
         let name_len = name_raw
             .iter()
             .position(|&byte| byte == 0)
@@ -201,6 +344,7 @@ pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
         let name = String::from_utf8_lossy(&name_raw[..name_len]).into_owned();
         sections.push(PeSection {
             name,
+            name_raw,
             virtual_size: read_u32_at(image, base.checked_add(8)?)?,
             virtual_address: read_u32_at(image, base.checked_add(12)?)?,
             raw_size: read_u32_at(image, base.checked_add(16)?)?,
@@ -209,49 +353,50 @@ pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
         });
     }
 
-    let mut parsed = PeImage {
-        raw: image.to_vec(),
+    Some(PeHeaders {
         is_pe32_plus,
-        image_base,
+        time_date_stamp,
         size_of_image,
         size_of_headers,
-        time_date_stamp,
+        image_base,
         entry_point,
+        directories,
         sections,
-        exports: Vec::new(),
-        imports: Vec::new(),
-        relocations: Vec::new(),
-        export_directory,
-        import_directory,
-        reloc_directory,
-    };
-    parsed.exports = parse_exports(&parsed);
-    parsed.imports = parse_imports(&parsed);
-    parsed.relocations = parse_relocations(&parsed);
-    Some(parsed)
+    })
 }
 
+/// 解析 PE32 / PE32+ 镜像字节。
+///
+/// 只接受位于内存中的完整文件镜像字节（按文件布局）；不执行任何系统调用，
+/// 不 panic。头部、节表或导出目录损坏时返回 `None`，导出 / 导入 / 重定位子表
+/// 中的单个非法条目会被跳过而不是使整张镜像解析失败。
 #[poly]
-fn read_data_directory(
-    data: &[u8],
-    opt: usize,
-    dirs_off: usize,
-    dir_count: usize,
-    index: usize,
-) -> Option<(u32, u32)> {
-    if index >= dir_count {
-        return None;
-    }
-    let base = opt
-        .checked_add(dirs_off)?
-        .checked_add(index.checked_mul(8)?)?;
-    let rva = read_u32_at(data, base)?;
-    let size = read_u32_at(data, base.checked_add(4)?)?;
-    if rva == 0 || size == 0 {
-        None
-    } else {
-        Some((rva, size))
-    }
+pub fn parse_pe(image: &[u8]) -> Option<PeImage> {
+    let headers = parse_pe_headers(image)?;
+    let mut parsed = PeImage {
+        raw: image.to_vec(),
+        is_pe32_plus: headers.is_pe32_plus,
+        image_base: headers.image_base,
+        size_of_image: headers.size_of_image,
+        size_of_headers: headers.size_of_headers,
+        time_date_stamp: headers.time_date_stamp,
+        entry_point: headers.entry_point,
+        sections: headers.sections,
+        directories: headers.directories,
+        exports: Vec::new(),
+        imports: Vec::new(),
+        imports_truncated: false,
+        relocations: Vec::new(),
+        export_directory: headers.directories[0].as_pair(),
+        import_directory: headers.directories[1].as_pair(),
+        reloc_directory: headers.directories[5].as_pair(),
+    };
+    parsed.exports = parse_exports(&parsed);
+    let (imports, imports_truncated) = parse_imports(&parsed);
+    parsed.imports = imports;
+    parsed.imports_truncated = imports_truncated;
+    parsed.relocations = parse_relocations(&parsed);
+    Some(parsed)
 }
 
 #[poly]
@@ -337,20 +482,28 @@ fn parse_exports(image: &PeImage) -> Vec<ExportInfo> {
     let Some(ords_rva) = read_u32_at(&image.raw, dir_off + 36) else {
         return Vec::new();
     };
-    let (Some(funcs_off), Some(names_off), Some(ords_off)) = (
-        rva_to_offset(image, funcs_rva),
-        rva_to_offset(image, names_rva),
-        rva_to_offset(image, ords_rva),
-    ) else {
+    let Some(funcs_off) = rva_to_offset(image, funcs_rva) else {
         return Vec::new();
     };
-    if !table_range_ok(funcs_off, num_functions, 4, image.raw.len())
-        || (num_names > 0
-            && (!table_range_ok(names_off, num_names, 4, image.raw.len())
-                || !table_range_ok(ords_off, num_names, 2, image.raw.len())))
-    {
+    if !table_range_ok(funcs_off, num_functions, 4, image.raw.len()) {
         return Vec::new();
     }
+    let (names_off, ords_off) = if num_names == 0 {
+        (0usize, 0usize)
+    } else {
+        let (Some(names_off), Some(ords_off)) = (
+            rva_to_offset(image, names_rva),
+            rva_to_offset(image, ords_rva),
+        ) else {
+            return Vec::new();
+        };
+        if !table_range_ok(names_off, num_names, 4, image.raw.len())
+            || !table_range_ok(ords_off, num_names, 2, image.raw.len())
+        {
+            return Vec::new();
+        }
+        (names_off, ords_off)
+    };
 
     let mut named_flags = vec![false; num_functions];
     let mut exports = Vec::new();
@@ -430,15 +583,16 @@ fn parse_exports(image: &PeImage) -> Vec<ExportInfo> {
 }
 
 #[poly]
-fn parse_imports(image: &PeImage) -> Vec<ImportInfo> {
+fn parse_imports(image: &PeImage) -> (Vec<ImportInfo>, bool) {
+    let mut imports = Vec::new();
     let Some((dir_rva, dir_size)) = image.import_directory else {
-        return Vec::new();
+        return (imports, false);
     };
     if dir_rva == 0 || dir_size == 0 {
-        return Vec::new();
+        return (imports, false);
     }
     let Some(dir_off) = rva_to_offset(image, dir_rva) else {
-        return Vec::new();
+        return (imports, true);
     };
     let entry_size = if image.is_pe32_plus { 8usize } else { 4usize };
     let ordinal_flag: u64 = if image.is_pe32_plus {
@@ -446,30 +600,35 @@ fn parse_imports(image: &PeImage) -> Vec<ImportInfo> {
     } else {
         1u64 << 31
     };
-    let mut imports = Vec::new();
+    let mut truncated = false;
+    let mut terminated = false;
     for desc_index in 0..MAX_IMPORT_DESCRIPTORS {
         let Some(desc_delta) = desc_index.checked_mul(20) else {
+            truncated = true;
             break;
         };
         let Some(desc) = dir_off.checked_add(desc_delta) else {
+            truncated = true;
             break;
         };
-        let Some(orig_thunk_rva) = read_u32_at(&image.raw, desc) else {
-            break;
-        };
-        let Some(name_rva) = read_u32_at(&image.raw, desc + 12) else {
-            break;
-        };
-        let Some(first_thunk_rva) = read_u32_at(&image.raw, desc + 16) else {
+        let (Some(orig_thunk_rva), Some(name_rva), Some(first_thunk_rva)) = (
+            read_u32_at(&image.raw, desc),
+            read_u32_at(&image.raw, desc + 12),
+            read_u32_at(&image.raw, desc + 16),
+        ) else {
+            truncated = true;
             break;
         };
         if orig_thunk_rva == 0 && name_rva == 0 && first_thunk_rva == 0 {
+            terminated = true;
             break;
         }
         if name_rva == 0 {
+            truncated = true;
             continue;
         }
         let Some(module) = read_cstr_rva(image, name_rva, MAX_EXPORT_NAME_LEN) else {
+            truncated = true;
             continue;
         };
         let thunk_rva = if orig_thunk_rva != 0 {
@@ -478,23 +637,33 @@ fn parse_imports(image: &PeImage) -> Vec<ImportInfo> {
             first_thunk_rva
         };
         let Some(mut thunk_off) = rva_to_offset(image, thunk_rva) else {
+            truncated = true;
             continue;
         };
         let mut thunk_index = 0usize;
-        while thunk_index < MAX_IMPORT_THUNKS && imports.len() < MAX_TOTAL_IMPORTS {
+        let mut thunk_terminated = false;
+        while thunk_index < MAX_IMPORT_THUNKS {
+            if imports.len() >= MAX_TOTAL_IMPORTS {
+                truncated = true;
+                break;
+            }
             let Some(raw_thunk) = read_thunk(&image.raw, thunk_off, image.is_pe32_plus) else {
+                truncated = true;
                 break;
             };
             if raw_thunk == 0 {
+                thunk_terminated = true;
                 break;
             }
             let Some(iat_delta) = thunk_index
                 .checked_mul(entry_size)
                 .and_then(|value| u32::try_from(value).ok())
             else {
+                truncated = true;
                 break;
             };
             let Some(iat_rva) = first_thunk_rva.checked_add(iat_delta) else {
+                truncated = true;
                 break;
             };
             if raw_thunk & ordinal_flag != 0 {
@@ -504,12 +673,19 @@ fn parse_imports(image: &PeImage) -> Vec<ImportInfo> {
                     ordinal: Some((raw_thunk & 0xffff) as u16),
                     iat_rva,
                 });
-            } else if let Ok(import_name_rva) = u32::try_from(raw_thunk & !ordinal_flag)
-                && let Some(name_off) = rva_to_offset(image, import_name_rva)
-                && let Some(name_off) = name_off.checked_add(2)
-                && let Some(name) = read_cstr_at(&image.raw, name_off, MAX_EXPORT_NAME_LEN)
-                && !name.is_empty()
-            {
+            } else {
+                let parsed_name = u32::try_from(raw_thunk & !ordinal_flag)
+                    .ok()
+                    .and_then(|import_name_rva| rva_to_offset(image, import_name_rva))
+                    .and_then(|name_off| name_off.checked_add(2))
+                    .and_then(|name_off| read_cstr_at(&image.raw, name_off, MAX_EXPORT_NAME_LEN))
+                    .filter(|name| !name.is_empty());
+                let Some(name) = parsed_name else {
+                    // 名称 RVA / Hint+Name 字符串损坏或为空时导入表不完整，
+                    // 不能把跳过该槽后的基线视为可信。
+                    truncated = true;
+                    break;
+                };
                 imports.push(ImportInfo {
                     module: module.clone(),
                     name: Some(name),
@@ -519,15 +695,22 @@ fn parse_imports(image: &PeImage) -> Vec<ImportInfo> {
             }
             thunk_index += 1;
             let Some(next_off) = thunk_off.checked_add(entry_size) else {
+                truncated = true;
                 break;
             };
             thunk_off = next_off;
         }
-        if imports.len() >= MAX_TOTAL_IMPORTS {
+        if !thunk_terminated {
+            truncated = true;
+        }
+        if truncated {
             break;
         }
     }
-    imports
+    if !terminated && !truncated {
+        truncated = true;
+    }
+    (imports, truncated)
 }
 
 #[poly]
@@ -760,4 +943,247 @@ pub fn nearest_export_in(exports: &[ExportInfo], rva: u32) -> Option<&ExportInfo
 #[poly]
 pub fn nearest_export(image: &PeImage, rva: u32) -> Option<&ExportInfo> {
     nearest_export_in(&image.exports, rva)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SliceReader;
+    use crate::pe::memory;
+
+    fn put_u16(data: &mut [u8], offset: usize, value: u16) {
+        data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(data: &mut [u8], offset: usize, value: u32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u64(data: &mut [u8], offset: usize, value: u64) {
+        data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn minimal_pe(is_64: bool) -> Vec<u8> {
+        let mut raw = vec![0u8; 0x800];
+        raw[0..2].copy_from_slice(b"MZ");
+        put_u32(&mut raw, 0x3c, 0x40);
+        raw[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let coff = 0x44;
+        put_u16(&mut raw, coff + 2, 1);
+        put_u32(&mut raw, coff + 4, 0xAABB_CCDD);
+        let optional_size: u16 = if is_64 { 0xF0 } else { 0xE0 };
+        put_u16(&mut raw, coff + 16, optional_size);
+        let optional = coff + 20;
+        if is_64 {
+            put_u16(&mut raw, optional, 0x20B);
+            put_u64(&mut raw, optional + 24, 0x1_4000_0000);
+            put_u32(&mut raw, optional + 108, 16);
+        } else {
+            put_u16(&mut raw, optional, 0x10B);
+            put_u32(&mut raw, optional + 28, 0x4000_0000);
+            put_u32(&mut raw, optional + 92, 16);
+        }
+        put_u32(&mut raw, optional + 56, 0x3000);
+        put_u32(&mut raw, optional + 60, 0x400);
+        let section = optional + usize::from(optional_size);
+        raw[section..section + 8].copy_from_slice(b".text\0\0\0");
+        put_u32(&mut raw, section + 8, 0x1000);
+        put_u32(&mut raw, section + 12, 0x1000);
+        put_u32(&mut raw, section + 16, 0x400);
+        put_u32(&mut raw, section + 20, 0x400);
+        put_u32(&mut raw, section + 36, 0x6000_0020);
+        raw
+    }
+
+    fn dir_base(is_64: bool) -> usize {
+        0x40 + 24 + if is_64 { 112 } else { 96 }
+    }
+
+    #[test]
+    fn headers_rva_mapping_and_version_gate() {
+        for is_64 in [false, true] {
+            let mut raw = minimal_pe(is_64);
+            // 导出目录项保存在 dir_base + 0: RVA 0x1000, size 0x100。
+            let dir_base = dir_base(is_64);
+            put_u32(&mut raw, dir_base, 0x1000);
+            put_u32(&mut raw, dir_base + 4, 0x100);
+            let headers = parse_pe_headers(&raw).unwrap();
+            assert_eq!(headers.is_pe32_plus, is_64);
+            assert_eq!(headers.time_date_stamp, 0xAABB_CCDD);
+            assert_eq!(headers.size_of_image, 0x3000);
+            assert_eq!(headers.data_directory(0).rva, 0x1000);
+            assert_eq!(headers.section_by_name(b".text").unwrap().raw_offset, 0x400);
+            assert_eq!(headers.rva_to_file_span(0x100), Some((0x100, 0x300)));
+            assert_eq!(headers.rva_to_file_span(0x1100), Some((0x500, 0x300)));
+            assert_eq!(headers.rva_to_file_span(0x3000), None);
+            let image = parse_pe(&raw).unwrap();
+            assert_eq!(image.export_directory, Some((0x1000, 0x100)));
+            assert_eq!(image.headers().size_of_image, headers.size_of_image);
+            assert!(version_gate_matches(&headers, &image.headers()));
+            let mut other = image.headers();
+            other.time_date_stamp ^= 1;
+            assert!(!version_gate_matches(&headers, &other));
+        }
+        assert!(parse_pe_headers(b"MZ").is_none());
+    }
+
+    fn export_pe() -> Vec<u8> {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base, 0x1000);
+        put_u32(&mut raw, dir_base + 4, 0x100);
+        let dir = 0x400usize;
+        put_u32(&mut raw, dir + 16, 10); // Base ordinal
+        put_u32(&mut raw, dir + 20, 3); // NumberOfFunctions
+        put_u32(&mut raw, dir + 24, 2); // NumberOfNames
+        put_u32(&mut raw, dir + 28, 0x1040); // AddressOfFunctions
+        put_u32(&mut raw, dir + 32, 0x1050); // AddressOfNames
+        put_u32(&mut raw, dir + 36, 0x1060); // AddressOfNameOrdinals
+        // AddressOfFunctions: ordinal 10 -> forwarder, ordinal 11 -> ordinal-only.
+        put_u32(&mut raw, 0x440, 0x1030);
+        put_u32(&mut raw, 0x444, 0x1110);
+        put_u32(&mut raw, 0x448, 0x1120);
+        // AddressOfNames -> "Foo" (ordinal index 0), "AliasFoo" (ordinal index 2).
+        put_u32(&mut raw, 0x450, 0x1080);
+        put_u32(&mut raw, 0x454, 0x1088);
+        put_u16(&mut raw, 0x460, 0);
+        put_u16(&mut raw, 0x462, 2);
+        raw[0x430..0x43D].copy_from_slice(b"KERNEL32.Foo\0");
+        raw[0x480..0x484].copy_from_slice(b"Foo\0");
+        raw[0x488..0x491].copy_from_slice(b"AliasFoo\0");
+        raw
+    }
+
+    #[test]
+    fn exports_include_forwarders_and_ordinal_only_entries() {
+        let raw = export_pe();
+        let image = parse_pe(&raw).unwrap();
+        assert_eq!(image.exports.len(), 3);
+        let foo = export_by_name(&image, b"Foo").unwrap();
+        assert_eq!(foo.ordinal, 10);
+        assert_eq!(foo.rva, 0x1030);
+        assert!(foo.forwarded);
+        let alias = export_by_name(&image, b"AliasFoo").unwrap();
+        assert_eq!(alias.ordinal, 12);
+        assert_eq!(alias.rva, 0x1120);
+        assert!(!alias.forwarded);
+        let ordinal_only = export_by_ordinal(&image, 11).unwrap();
+        assert_eq!(ordinal_only.name, "");
+        assert_eq!(ordinal_only.rva, 0x1110);
+        assert_eq!(image.exports.len(), exports(&image).len());
+        assert_eq!(nearest_export(&image, 0x1110).unwrap().ordinal, 11);
+        assert_eq!(
+            nearest_export_in(&image.exports, 0x1110).unwrap().ordinal,
+            11
+        );
+
+        let directory = memory::export_directory(&image).unwrap();
+        assert!(memory::is_forwarder(&directory, 0x1030));
+        assert!(!memory::is_forwarder(&directory, 0x1110));
+        assert_eq!(memory::lookup_export_name(&image, b"Foo"), Some(0x1030));
+        assert_eq!(memory::lookup_export_ordinal(&image, 11), Some(0x1110));
+        let mut buffer = [0u8; 64];
+        let length = memory::read_forwarder_into(&image, 0x1030, &mut buffer).unwrap();
+        assert_eq!(&buffer[..length], b"KERNEL32.Foo");
+        assert!(memory::contains_export_in_read_at(
+            &SliceReader::new(&raw),
+            b"Foo"
+        ));
+        assert!(memory::contains_export_in_read_at(
+            &SliceReader::new(&raw),
+            b"AliasFoo"
+        ));
+        assert!(!memory::contains_export_in_read_at(
+            &SliceReader::new(&raw),
+            b"Missing"
+        ));
+    }
+
+    #[test]
+    fn imports_skip_hint_and_preserve_ordinal() {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 8, 0x1100);
+        put_u32(&mut raw, dir_base + 12, 0x28);
+        let desc = 0x500usize;
+        put_u32(&mut raw, desc, 0x1140);
+        put_u32(&mut raw, desc + 12, 0x1130);
+        put_u32(&mut raw, desc + 16, 0x1160);
+        raw[0x530..0x53D].copy_from_slice(b"kernel32.dll\0");
+        put_u64(&mut raw, 0x540, 0x1180);
+        put_u64(&mut raw, 0x548, 0x8000_0000_0000_0012);
+        raw[0x580..0x582].copy_from_slice(&[0x34, 0x12]);
+        raw[0x582..0x58E].copy_from_slice(b"CreateFileW\0");
+        let image = parse_pe(&raw).unwrap();
+        assert_eq!(image.imports.len(), 2);
+        assert_eq!(image.imports[0].module, "kernel32.dll");
+        assert_eq!(image.imports[0].name.as_deref(), Some("CreateFileW"));
+        assert_eq!(image.imports[0].ordinal, None);
+        assert_eq!(image.imports[0].iat_rva, 0x1160);
+        assert_eq!(image.imports[1].ordinal, Some(0x12));
+        assert_eq!(image.imports[1].iat_rva, 0x1168);
+    }
+
+    #[test]
+    fn relocations_map_to_rvas_and_offsets() {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 5 * 8, 0x1100);
+        put_u32(&mut raw, dir_base + 5 * 8 + 4, 14);
+        put_u32(&mut raw, 0x500, 0x2000); // PageRVA
+        put_u32(&mut raw, 0x504, 14); // BlockSize: 8 + 3 * 2
+        put_u16(&mut raw, 0x508, 0x0000); // ABS
+        put_u16(&mut raw, 0x50A, 0x1001); // HIGH (2 bytes at 0x2001)
+        put_u16(&mut raw, 0x50C, 0xA000); // DIR64 (8 bytes at 0x2000)
+        let image = parse_pe(&raw).unwrap();
+        assert_eq!(
+            image.relocations,
+            vec![
+                Relocation {
+                    rva: 0x2001,
+                    size: 2
+                },
+                Relocation {
+                    rva: 0x2000,
+                    size: 8
+                },
+            ]
+        );
+        assert_eq!(relocation_offsets(&image, 0x1FFF, 4), vec![1, 2, 3]);
+        assert!(rva_is_executable(&image, 0x1000));
+        assert!(!rva_is_executable(&image, 0x3000));
+    }
+    #[test]
+    fn truncated_import_table_is_marked_incomplete() {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 8, 0x1100);
+        put_u32(&mut raw, dir_base + 12, 0x28);
+        let desc = 0x500usize;
+        put_u32(&mut raw, desc, 0x1140);
+        put_u32(&mut raw, desc + 12, 0x1130);
+        put_u32(&mut raw, desc + 16, 0x1160);
+        // 截断到仅保留描述符本身，名称/INT 表不可读。
+        raw.truncate(0x514);
+        let image = parse_pe(&raw).unwrap();
+        assert!(image.imports.is_empty());
+        assert!(image.imports_truncated);
+    }
+
+    #[test]
+    fn malformed_import_name_marks_table_incomplete() {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 8, 0x1100);
+        put_u32(&mut raw, dir_base + 12, 0x28);
+        let desc = 0x500usize;
+        put_u32(&mut raw, desc, 0x1140);
+        put_u32(&mut raw, desc + 12, 0x1130);
+        put_u32(&mut raw, desc + 16, 0x1160);
+        raw[0x530..0x53D].copy_from_slice(b"kernel32.dll\0");
+        // INT 首项指向越界的 IMAGE_IMPORT_BY_NAME。
+        put_u64(&mut raw, 0x540, 0x7FFF);
+        put_u64(&mut raw, 0x548, 0);
+        let image = parse_pe(&raw).unwrap();
+        assert!(image.imports.is_empty());
+        assert!(image.imports_truncated);
+    }
 }

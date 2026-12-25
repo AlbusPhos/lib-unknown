@@ -3,6 +3,7 @@
 //! 有界只读字节源抽象与安全整数读取辅助。
 
 use crate::error::{ParseError, Result};
+use lib_unknown_polymorphism::poly;
 
 /// 有界只读字节源。
 ///
@@ -34,12 +35,14 @@ pub struct SliceReader<'a> {
 impl<'a> SliceReader<'a> {
     /// 以切片构造读取器。
     #[must_use]
+    #[poly]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
     /// 返回底层切片。
     #[must_use]
+    #[poly]
     pub const fn as_slice(&self) -> &'a [u8] {
         self.data
     }
@@ -70,6 +73,7 @@ impl ReadAt for SliceReader<'_> {
 /// # Errors
 ///
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
+#[poly]
 pub fn read_exact_at<R: ReadAt + ?Sized>(reader: &R, offset: u64, out: &mut [u8]) -> Result<()> {
     let count = reader.read(offset, out).ok_or(ParseError::Truncated)?;
     if count == out.len() {
@@ -84,6 +88,7 @@ pub fn read_exact_at<R: ReadAt + ?Sized>(reader: &R, offset: u64, out: &mut [u8]
 /// # Errors
 ///
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
+#[poly]
 pub fn read_u8<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u8> {
     let mut buf = [0u8; 1];
     read_exact_at(reader, offset, &mut buf)?;
@@ -95,6 +100,7 @@ pub fn read_u8<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u8> {
 /// # Errors
 ///
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
+#[poly]
 pub fn read_u16<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u16> {
     let mut buf = [0u8; 2];
     read_exact_at(reader, offset, &mut buf)?;
@@ -106,6 +112,7 @@ pub fn read_u16<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u16> {
 /// # Errors
 ///
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
+#[poly]
 pub fn read_u32<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u32> {
     let mut buf = [0u8; 4];
     read_exact_at(reader, offset, &mut buf)?;
@@ -117,6 +124,7 @@ pub fn read_u32<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u32> {
 /// # Errors
 ///
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
+#[poly]
 pub fn read_u64<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u64> {
     let mut buf = [0u8; 8];
     read_exact_at(reader, offset, &mut buf)?;
@@ -128,6 +136,7 @@ pub fn read_u64<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Result<u64> {
 /// # Errors
 ///
 /// 加法溢出时返回 [`ParseError::Overflow`]。
+#[poly]
 pub fn checked_range(offset: u64, len: u64) -> Result<core::ops::Range<u64>> {
     let end = offset.checked_add(len).ok_or(ParseError::Overflow)?;
     if end < offset {

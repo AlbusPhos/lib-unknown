@@ -3,4 +3,3 @@
 pub mod got;
 pub mod integrity;
 pub mod smaps;
-pub mod snapshot;

@@ -15,30 +15,36 @@ pub trait RvaReader {
     fn read_rva(&self, rva: u32, out: &mut [u8]) -> Option<usize>;
 }
 
+#[poly]
 fn read_u8<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u8> {
     let mut buf = [0u8; 1];
     (reader.read_rva(rva, &mut buf)? == 1).then_some(buf[0])
 }
 
+#[poly]
 fn read_u16<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u16> {
     let mut buf = [0u8; 2];
     (reader.read_rva(rva, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_u32<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u32> {
     let mut buf = [0u8; 4];
     (reader.read_rva(rva, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
+#[poly]
 fn checked_add(a: u32, b: u32) -> Option<u32> {
     a.checked_add(b)
 }
 
+#[poly]
 fn file_read_u16<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
     let mut buf = [0u8; 2];
     (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
+#[poly]
 fn file_read_u32<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
@@ -119,6 +125,7 @@ pub fn export_directory<R: RvaReader + ?Sized>(reader: &R) -> Option<ExportDirec
     })
 }
 
+#[poly]
 fn cstr_rva_eq<R: RvaReader + ?Sized>(reader: &R, rva: u32, expected: &[u8]) -> bool {
     if expected.is_empty() || expected.len() > 512 {
         return false;
@@ -240,6 +247,7 @@ struct FilePeView<'a, R: ReadAt + ?Sized> {
 }
 
 impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
+    #[poly]
     fn read_rva(&self, rva: u32, out: &mut [u8]) -> Option<usize> {
         if out.is_empty() {
             return Some(0);
@@ -266,6 +274,7 @@ impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
     }
 }
 
+#[poly]
 fn parse_file_view<'a, R: ReadAt + ?Sized>(reader: &'a R) -> Option<FilePeView<'a, R>> {
     if file_read_u16(reader, 0)? != 0x5a4d {
         return None;

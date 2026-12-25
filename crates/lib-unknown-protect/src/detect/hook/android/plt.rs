@@ -1,21 +1,8 @@
-//! PLT/GOT 三重校验（跨 so 槽一致、DT_SYMTAB 自解对照、模块归属）。
-//!
-//! Android linker namespace 会让平台 libc / APEX 模块解析到与 app 不同的符号
-//! 实例，因此默认策略仅检查 app / 第三方共享库，跳过 `/system`、`/apex`、
-//! `/vendor` 等平台命名空间；同时保留 [`plt_got_with_policy`] 开关。
-//!
-//! 纯规则函数（[`classify_module_namespace`]、[`resolve_d_ptr`]、
-//! [`validate_symbol_slots`]）不依赖任何 ELF 解析，可用合成数据直接测试。
-//! 真实探测自包含读取模块 ELF 动态表与 GOT 槽；所有解析失败、受限映射或
-//! 歧义符号均保守跳过，只有获得确定结论时才返回令牌。
-
-use alloc::collections::BTreeMap;
-use alloc::string::String;
-use alloc::vec::Vec;
+//! Android PLT/GOT 三重校验。
 
 use lib_unknown_hide::hide_bytes;
 
-use super::super::contracts::{Arch, MemoryRegion};
+use super::super::contracts::Arch;
 
 /// 模块所属的 Android 链接命名空间分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +57,6 @@ pub struct SlotObservation {
 /// 把路径分类为 Android 链接命名空间。
 ///
 /// 忽略尾部 ` (deleted)`；路径按原样精确比较（Android 路径区分大小写）。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn classify_module_namespace(path: &str) -> ModuleNamespace {
     let suffix = hide_bytes!(b" (deleted)");
@@ -128,10 +111,6 @@ pub fn classify_module_namespace(path: &str) -> ModuleNamespace {
 }
 
 /// 命名空间是否在策略检查范围内。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn namespace_in_scope(namespace: ModuleNamespace, policy: NamespacePolicy) -> bool {
     match policy {
@@ -144,13 +123,6 @@ pub fn namespace_in_scope(namespace: ModuleNamespace, policy: NamespacePolicy) -
 }
 
 /// 按指定语义解析动态段 `d_ptr`（如 `DT_SYMTAB` / `DT_STRTAB` / `DT_RELA`）。
-///
-/// Android linker 常把 `d_ptr` 保存为相对加载基址的偏移，因此
-/// [`DPtrSemantics::RelativeToBase`] 做 `load_bias + raw` 并检查溢出。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn resolve_d_ptr(raw: u64, load_bias: usize, semantics: DPtrSemantics) -> Option<usize> {
     let raw = usize::try_from(raw).ok()?;
@@ -168,10 +140,6 @@ pub fn resolve_d_ptr(raw: u64, load_bias: usize, semantics: DPtrSemantics) -> Op
 }
 
 /// 规范化代码指针（ARM / Thumb 清除最低位 Thumb 标记）。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn normalize_code_pointer(addr: usize, arch: Arch) -> usize {
     match arch {
@@ -180,20 +148,7 @@ pub fn normalize_code_pointer(addr: usize, arch: Arch) -> usize {
     }
 }
 
-/// 对同一符号跨模块的全部槽观测执行三重校验。
-///
-/// 三重条件：
-/// 1. 跨 so 槽一致：所有模块观测到的目标地址（规范化后）相同；
-/// 2. DT_SYMTAB 自解对照：每个槽的 `observed == expected`；
-/// 3. 模块归属：每个槽的 `target_owned` 为真。
-///
-/// `expected` 或 `observed` 为 `0` 的槽视为无法判定并跳过；所有槽均无法判定或
-/// 切片为空时返回 `None`。任一确定条件违反返回 `Some(false)`，全部一致返回
-/// `Some(true)`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 对同一符号的槽观测执行跨模块一致、自解对照与模块归属三重校验。
 #[lib_unknown_polymorphism::poly]
 pub fn validate_symbol_slots(slots: &[SlotObservation], arch: Arch) -> Option<bool> {
     let mut first_observed: Option<usize> = None;
@@ -223,30 +178,14 @@ pub fn validate_symbol_slots(slots: &[SlotObservation], arch: Arch) -> Option<bo
     if checked == 0 { None } else { Some(true) }
 }
 
-/// 使用默认策略（仅 app / 第三方 so）执行 PLT/GOT 三重校验。
-///
-/// 仅 Linux / Android 目标执行真实读取，其它目标返回 `None`。无法获取完整
-/// maps、无可检查模块、没有任何可判定槽或存在解析/读取失败且未发现风险时
-/// 返回 `None`（无法判定）。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 使用默认策略（仅 app / 第三方 so）执行 PLT/GOT 校验。
 #[must_use]
 #[lib_unknown_polymorphism::poly]
 pub fn plt_got() -> Option<u64> {
     plt_got_with_policy(NamespacePolicy::AppAndThirdPartyOnly)
 }
 
-/// 使用指定命名空间策略执行 PLT/GOT 三重校验。
-///
-/// [`NamespacePolicy::AppAndThirdPartyOnly`] 跳过平台 libc / APEX / vendor
-/// 模块以避免 Android linker namespace 合法差异误报；
-/// [`NamespacePolicy::All`] 检查所有可读模块。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 使用指定命名空间策略执行 PLT/GOT 校验。
 #[must_use]
 #[lib_unknown_polymorphism::poly]
 pub fn plt_got_with_policy(policy: NamespacePolicy) -> Option<u64> {
@@ -263,8 +202,13 @@ pub fn plt_got_with_policy(policy: NamespacePolicy) -> Option<u64> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod runtime {
-    use super::super::{elf, maps, sys};
+    use super::super::{maps, sys};
     use super::*;
+    use crate::detect::hook::contracts::MemoryRegion;
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    use lib_unknown_binfmt::elf::{ElfImage, PF_X, VERSYM_HIDDEN};
 
     /// 单个模块文件读取上限（32 MiB）。
     const MAX_MODULE_FILE: usize = 32 * 1024 * 1024;
@@ -275,7 +219,8 @@ mod runtime {
     struct ParsedModule {
         path: String,
         load_bias: usize,
-        image: elf::ModuleImage,
+        image: ElfImage,
+        plt_ranges: Vec<core::ops::Range<usize>>,
     }
 
     /// 符号定义记录。
@@ -284,6 +229,69 @@ mod runtime {
         addr: usize,
         module: usize,
         kind: u8,
+    }
+
+    #[lib_unknown_polymorphism::poly]
+    fn image_arch(image: &ElfImage) -> Option<Arch> {
+        match image.machine() {
+            62 => Some(Arch::X86_64),
+            183 => Some(Arch::Aarch64),
+            40 => Some(Arch::Arm),
+            3 => Some(Arch::X86),
+            _ => None,
+        }
+    }
+
+    /// 用 `lib-unknown-binfmt` 的 ELF 视图计算映射对应的加载基址。
+    #[lib_unknown_polymorphism::poly]
+    fn load_bias_for_image(
+        image: &ElfImage,
+        path: &str,
+        regions: &[MemoryRegion],
+    ) -> Option<usize> {
+        let mut bias: Option<usize> = None;
+        for region in regions {
+            if region.path.as_deref() != Some(path) {
+                continue;
+            }
+            let Some(candidate) = image.load_bias_for_region(region.start, region.offset) else {
+                continue;
+            };
+            match bias {
+                None => bias = Some(candidate),
+                Some(existing) if existing == candidate => {}
+                Some(_) => return None,
+            }
+        }
+        bias
+    }
+
+    /// 目标地址是否位于定义模块的 `PT_LOAD` 内存范围（含匿名 BSS 尾部）。
+    #[lib_unknown_polymorphism::poly]
+    fn module_owns_address(module: &ParsedModule, addr: usize, require_exec: bool) -> bool {
+        let Ok(addr_u64) = u64::try_from(addr) else {
+            return false;
+        };
+        let Ok(base) = u64::try_from(module.load_bias) else {
+            return false;
+        };
+        module.image.program_headers().iter().any(|phdr| {
+            phdr.p_type == 1
+                && phdr.p_memsz != 0
+                && (!require_exec || phdr.p_flags & PF_X != 0)
+                && base
+                    .checked_add(phdr.p_vaddr)
+                    .and_then(|start| start.checked_add(phdr.p_memsz).map(|end| (start, end)))
+                    .is_some_and(|(start, end)| addr_u64 >= start && addr_u64 < end)
+        })
+    }
+
+    #[lib_unknown_polymorphism::poly]
+    fn in_plt(module: &ParsedModule, addr: usize) -> bool {
+        module
+            .plt_ranges
+            .iter()
+            .any(|range| addr >= range.start && addr < range.end)
     }
 
     /// 真实探测入口。
@@ -301,9 +309,11 @@ mod runtime {
         if modules.is_empty() {
             return None;
         }
-        let arch = modules.iter().find_map(|module| module.image.arch())?;
-        let definitions = collect_definitions(&modules)?;
-        let mut grouped: BTreeMap<String, Vec<SlotObservation>> = BTreeMap::new();
+        let arch = modules
+            .iter()
+            .find_map(|module| image_arch(&module.image))?;
+        let definitions = collect_definitions(&modules);
+        let mut grouped: BTreeMap<Vec<u8>, Vec<SlotObservation>> = BTreeMap::new();
         for module in &modules {
             match observe_module(module, &modules, &scanned.regions, &definitions, arch) {
                 Some(observations) => {
@@ -390,22 +400,32 @@ mod runtime {
                 all_ok = false;
                 continue;
             }
-            let Some(image) = elf::ModuleImage::parse(read.bytes) else {
+            let Some(image) = ElfImage::parse(&read.bytes) else {
                 all_ok = false;
                 continue;
             };
-            if image.arch().is_none() {
+            if image_arch(&image).is_none() {
                 all_ok = false;
                 continue;
             }
-            let Some(load_bias) = image.load_bias(path, regions) else {
+            let Some(load_bias) = load_bias_for_image(&image, path, regions) else {
                 all_ok = false;
                 continue;
             };
+            let plt_ranges = image
+                .plt_ranges()
+                .into_iter()
+                .filter_map(|range| {
+                    let start = load_bias.checked_add(range.start)?;
+                    let end = load_bias.checked_add(range.end)?;
+                    (start < end).then_some(start..end)
+                })
+                .collect();
             modules.push(ParsedModule {
                 path: path.clone(),
                 load_bias,
                 image,
+                plt_ranges,
             });
         }
         (modules, all_ok)
@@ -413,34 +433,46 @@ mod runtime {
 
     /// 汇总全部模块导出的动态符号定义。
     #[lib_unknown_polymorphism::poly]
-    fn collect_definitions(modules: &[ParsedModule]) -> Option<BTreeMap<String, Vec<Definition>>> {
-        let mut definitions: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+    fn collect_definitions(modules: &[ParsedModule]) -> BTreeMap<Vec<u8>, Vec<Definition>> {
+        let mut definitions: BTreeMap<Vec<u8>, Vec<Definition>> = BTreeMap::new();
         for (module_index, module) in modules.iter().enumerate() {
-            let count = module.image.symbol_count()?;
+            let count = module.image.symbol_count();
             for index in 1..count {
-                let sym = module.image.symbol_at(index)?;
-                if sym.st_shndx == 0 || sym.st_shndx == 0xfff1 || sym.st_shndx == 0xfff2 {
+                let Some(sym) = module.image.symbol_at(index) else {
+                    continue;
+                };
+                if sym.shndx == 0 || sym.shndx == 0xfff1 || sym.shndx == 0xfff2 {
                     continue;
                 }
-                let bind = sym.st_info >> 4;
+                // 同名符号可能存在默认版本与历史兼容版本；只采用默认版本，
+                // 避免把旧 ABI 兼容实现误当作权威期望地址。
+                if sym
+                    .version
+                    .is_some_and(|version| version & VERSYM_HIDDEN != 0)
+                {
+                    continue;
+                }
+                let bind = sym.binding();
                 if bind != 1 && bind != 2 {
                     continue;
                 }
-                let kind = sym.st_info & 0x0f;
-                if kind == 10 || kind == 6 || sym.st_value == 0 {
+                let kind = sym.sym_type();
+                if kind == 10 || kind == 6 || sym.value == 0 {
                     continue;
                 }
-                let name = module.image.symbol_name(&sym)?;
+                let Some(name) = module.image.symbol_name(&sym) else {
+                    continue;
+                };
                 if name.is_empty() {
                     continue;
                 }
-                let addr = resolve_d_ptr(
-                    sym.st_value,
-                    module.load_bias,
-                    DPtrSemantics::RelativeToBase,
-                )?;
+                let Some(addr) =
+                    resolve_d_ptr(sym.value, module.load_bias, DPtrSemantics::RelativeToBase)
+                else {
+                    continue;
+                };
                 definitions
-                    .entry(String::from(name))
+                    .entry(name.to_vec())
                     .or_default()
                     .push(Definition {
                         addr,
@@ -449,14 +481,14 @@ mod runtime {
                     });
             }
         }
-        Some(definitions)
+        definitions
     }
 
     /// 解析唯一符号定义；多定义或跨模块不同地址视为歧义并跳过。
     #[lib_unknown_polymorphism::poly]
     fn unique_definition(
-        definitions: &BTreeMap<String, Vec<Definition>>,
-        name: &str,
+        definitions: &BTreeMap<Vec<u8>, Vec<Definition>>,
+        name: &[u8],
     ) -> Option<Definition> {
         let entries = definitions.get(name)?;
         let mut chosen: Option<Definition> = None;
@@ -477,23 +509,33 @@ mod runtime {
         module: &ParsedModule,
         modules: &[ParsedModule],
         regions: &[MemoryRegion],
-        definitions: &BTreeMap<String, Vec<Definition>>,
+        definitions: &BTreeMap<Vec<u8>, Vec<Definition>>,
         arch: Arch,
-    ) -> Option<Vec<(String, SlotObservation)>> {
-        let relocs = module.image.relocations()?;
+    ) -> Option<Vec<(Vec<u8>, SlotObservation)>> {
+        let relocs = module.image.got_relocations()?;
         let slot_size = module.image.class().word_size();
         let mut observations = Vec::new();
         for reloc in relocs {
-            let sym = module.image.symbol_at(reloc.symbol_index)?;
-            let bind = sym.st_info >> 4;
+            if reloc.sym_index == 0 {
+                continue;
+            }
+            let Ok(symbol_index) = usize::try_from(reloc.sym_index) else {
+                continue;
+            };
+            let Some(sym) = module.image.symbol_at(symbol_index) else {
+                continue;
+            };
+            let bind = sym.binding();
             if bind != 1 && bind != 2 {
                 continue;
             }
-            let kind = sym.st_info & 0x0f;
+            let kind = sym.sym_type();
             if kind == 10 || kind == 6 {
                 continue;
             }
-            let name = module.image.symbol_name(&sym)?;
+            let Some(name) = module.image.symbol_name(&sym) else {
+                continue;
+            };
             if name.is_empty() {
                 continue;
             }
@@ -527,11 +569,17 @@ mod runtime {
             let Some(def_module) = modules.get(definition.module) else {
                 continue;
             };
+            // 尚未解析的 lazy binding GOT 槽指向本模块 PLT 占位，跳过而非判风险。
+            if in_plt(module, observed) {
+                continue;
+            }
             let require_exec = definition.kind == 2;
             let target_owned =
-                maps::range_in_path(regions, &def_module.path, observed, 1, require_exec);
+                maps::range_in_path(regions, &def_module.path, observed, 1, require_exec)
+                    || (maps::region_containing(regions, observed).is_some()
+                        && module_owns_address(def_module, observed, require_exec));
             observations.push((
-                String::from(name),
+                name.to_vec(),
                 SlotObservation {
                     expected,
                     observed,
@@ -759,5 +807,15 @@ mod tests {
         if let Some(token) = plt_got_with_policy(NamespacePolicy::All) {
             assert!(verify(token).is_ok());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runtime_plt_got_policy_all_is_clean_on_linux() {
+        use lib_unknown_opaque::verify;
+
+        let token = plt_got_with_policy(NamespacePolicy::All)
+            .expect("all-module PLT/GOT check should be decidable on Linux");
+        assert!(verify(token).unwrap().0, "unexpected GOT mismatch on Linux");
     }
 }

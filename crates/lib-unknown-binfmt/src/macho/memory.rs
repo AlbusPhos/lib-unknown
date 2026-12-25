@@ -63,21 +63,25 @@ pub enum MachExport {
     },
 }
 
+#[poly]
 fn read_u8_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u8> {
     let mut buf = [0u8; 1];
     (reader.read(offset, &mut buf)? == 1).then_some(buf[0])
 }
 
+#[poly]
 fn read_u32_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_u64_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u64> {
     let mut buf = [0u8; 8];
     (reader.read(offset, &mut buf)? == 8).then_some(u64::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_uleb_off<R: ReadAt + ?Sized>(reader: &R, mut cursor: u64, end: u64) -> Option<(u64, u64)> {
     let mut result = 0u64;
     let mut shift = 0u32;
@@ -100,6 +104,7 @@ fn read_uleb_off<R: ReadAt + ?Sized>(reader: &R, mut cursor: u64, end: u64) -> O
     None
 }
 
+#[poly]
 fn segname_eq<R: ReadAt + ?Sized>(reader: &R, cmd_offset: u64, name: &[u8]) -> bool {
     if name.len() > 16 {
         return false;
@@ -123,6 +128,7 @@ fn segname_eq<R: ReadAt + ?Sized>(reader: &R, cmd_offset: u64, name: &[u8]) -> b
     true
 }
 
+#[poly]
 fn is_dependency_command(cmd: u32) -> bool {
     matches!(
         cmd,
@@ -134,6 +140,7 @@ fn is_dependency_command(cmd: u32) -> bool {
     )
 }
 
+#[poly]
 fn command_bounds<R: ReadAt + ?Sized>(
     reader: &R,
     cursor: u64,
@@ -296,6 +303,7 @@ struct NodeInfo {
     terminal_size: usize,
 }
 
+#[poly]
 fn read_node<R: ReadAt + ?Sized>(
     reader: &R,
     node: u64,
@@ -327,6 +335,7 @@ fn read_node<R: ReadAt + ?Sized>(
     ))
 }
 
+#[poly]
 fn match_edge<R: ReadAt + ?Sized>(
     reader: &R,
     trie_size: u64,
@@ -387,6 +396,7 @@ fn match_edge<R: ReadAt + ?Sized>(
     None
 }
 
+#[poly]
 fn cstr_bytes_into<R: ReadAt + ?Sized>(
     reader: &R,
     start: u64,
@@ -410,6 +420,7 @@ fn cstr_bytes_into<R: ReadAt + ?Sized>(
     None
 }
 
+#[poly]
 fn parse_terminal<R: ReadAt + ?Sized>(
     reader: &R,
     image_header: u64,
@@ -573,11 +584,13 @@ struct OffsetReader<'a, R: ReadAt + ?Sized> {
 }
 
 impl<R: ReadAt + ?Sized> ReadAt for OffsetReader<'_, R> {
+    #[poly]
     fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
         let absolute = self.base.checked_add(offset)?;
         self.inner.read(absolute, out)
     }
 
+    #[poly]
     fn len(&self) -> Option<u64> {
         self.inner.len().map(|len| len.saturating_sub(self.base))
     }

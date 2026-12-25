@@ -119,6 +119,7 @@ dependencies = [
 name = "lib-unknown-protect"
 version = "0.9.1"
 dependencies = [
+ "lib-unknown-binfmt",
  "lib-unknown-errors",
  "lib-unknown-hide",
  "lib-unknown-lock",

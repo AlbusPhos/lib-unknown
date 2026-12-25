@@ -8,7 +8,6 @@ use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::Mutex;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 
 use super::super::contracts::{MemoryRegion, Perms, RegionKind};
@@ -24,12 +23,6 @@ const JIT_CACHE_SUSPICIOUS_BYTES: usize = 8 * 1024 * 1024;
 static MODULE_BASELINE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// 解析 `/proc/self/maps` 内容，忽略无法识别的畸形行。
-///
-/// 每行格式为 `start-end perms offset dev_major:dev_minor inode [path]`：
-/// 起始/结束地址与 offset、设备号按十六进制解析，inode 按十进制解析；路径从
-/// inode 后的第一个空格之后原样保留（允许包含空格、` (deleted)`、`memfd:`、
-/// `[anon:...]` 等），无路径的匿名映射 `path` 为 `None`。非法/非 UTF-8 路径
-/// 以有损 UTF-8 转换保存。
 #[poly]
 pub(crate) fn parse_maps(bytes: &[u8]) -> Vec<MemoryRegion> {
     let mut regions = Vec::new();
@@ -44,31 +37,31 @@ pub(crate) fn parse_maps(bytes: &[u8]) -> Vec<MemoryRegion> {
 /// 解析单行 `/proc/self/maps`；格式非法返回 `None`。
 #[poly]
 fn parse_maps_line(line: &[u8]) -> Option<MemoryRegion> {
-    let (range, rest) = split_once_byte(line, b' ')?;
+    let mut rest = line;
+    let range = next_field(&mut rest)?;
+    let perms_text = next_field(&mut rest)?;
+    let offset_text = next_field(&mut rest)?;
+    let dev_text = next_field(&mut rest)?;
+    let inode_text = next_field(&mut rest)?;
+
     let (start_text, end_text) = split_once_byte(range, b'-')?;
     let start = parse_hex_usize(start_text)?;
     let end = parse_hex_usize(end_text)?;
     if start >= end {
         return None;
     }
-
-    let (perms_text, rest) = split_once_byte(rest, b' ')?;
     let perms = parse_perms(perms_text)?;
-
-    let (offset_text, rest) = split_once_byte(rest, b' ')?;
     let offset = parse_hex_u64(offset_text)?;
-
-    let (dev_text, rest) = split_once_byte(rest, b' ')?;
     let (dev_major, dev_minor) = parse_device(dev_text)?;
-
-    let (inode_text, path_text) = match split_once_byte(rest, b' ') {
-        Some((inode, path)) => (inode, Some(path)),
-        None => (rest, None),
-    };
     let inode = parse_dec_u64(inode_text)?;
-    let path = match path_text {
-        Some(raw) if !raw.is_empty() => Some(String::from_utf8_lossy(raw).into_owned()),
-        _ => None,
+
+    while rest.first().is_some_and(|byte| byte.is_ascii_whitespace()) {
+        rest = &rest[1..];
+    }
+    let path = if rest.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(rest).into_owned())
     };
 
     Some(MemoryRegion {
@@ -81,6 +74,28 @@ fn parse_maps_line(line: &[u8]) -> Option<MemoryRegion> {
         inode,
         path,
     })
+}
+
+/// 从行内读取下一个以 ASCII 空白分隔的字段，并前移剩余输入。
+#[poly]
+fn next_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte.is_ascii_whitespace() {
+            *rest = tail;
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let len = rest
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace())
+        .unwrap_or(rest.len());
+    let field = &rest[..len];
+    *rest = &rest[len..];
+    Some(field)
 }
 
 /// 按首次出现的 `delimiter` 切分；找不到时返回 `None`。
@@ -182,9 +197,6 @@ fn parse_perms(text: &[u8]) -> Option<Perms> {
 }
 
 /// 读取并解析当前进程的 `/proc/self/maps`。
-///
-/// 读取必须完整（不超过 512 KiB 上限且读到 EOF）并解析出至少一个有效区域，
-/// 否则返回 `None`（无法判定）；非 Unix 或缺少 sys 支持的目标同样返回 `None`。
 #[poly]
 pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
     let path_bytes = hide_bytes!(b"/proc/self/maps\0");
@@ -266,9 +278,6 @@ fn is_anonymous_path(path: Option<&str>) -> bool {
 }
 
 /// 提取路径 basename：先去掉 ` (deleted)` 后缀，再取最后一个 `/` 之后的部分。
-///
-/// 仅匹配 basename 可避免 `/home/frida_user/app` 等目录名中的关键字误报；
-/// 对 `memfd:...`、`[anon:...]` 等无 `/` 的特殊名称保留完整候选串。
 #[poly]
 fn map_basename(path: &str) -> &str {
     let path = strip_deleted_suffix(path);
@@ -348,10 +357,6 @@ fn region_size(region: &MemoryRegion) -> usize {
 }
 
 /// 可执行 `memfd` 映射是否可疑。
-///
-/// - `memfd:jit-cache` 仅在私有 `rwxp` 且大小严格超过 8 MiB 时可疑；非可执行、
-///   非私有或不超过阈值的 `jit-cache` 视为 JIT 缓存豁免；
-/// - 其它 `memfd:` 映射带执行权限即视为可疑（例如注入器创建的可执行匿名文件）。
 #[poly]
 fn is_executable_memfd_suspicious(region: &MemoryRegion) -> bool {
     let Some(path) = region.path.as_deref() else {
@@ -371,10 +376,6 @@ fn is_executable_memfd_suspicious(region: &MemoryRegion) -> bool {
 }
 
 /// 单个映射是否命中高置信度可疑条件。
-///
-/// 覆盖：basename 注入关键词、Android 已知 hook 命名页、可疑可执行 `memfd`
-/// （含 JIT 豁免）以及带执行权限的 `(deleted)` 文件映射。普通匿名 `rwxp`
-/// 映射不在此函数中单独定罪，由 [`is_anonymous_rwx_mapping`] 作为独立信号报告。
 #[poly]
 fn suspicious_mapping(region: &MemoryRegion) -> bool {
     let Some(path) = region.path.as_deref() else {
@@ -390,9 +391,6 @@ fn suspicious_mapping(region: &MemoryRegion) -> bool {
 }
 
 /// 是否为非 JIT 豁免的匿名私有 `rwxp` 映射（独立低置信度信号）。
-///
-/// 排除无读权限/非私有映射与 `[anon:dalvik-*]` JIT 区域；`memfd:` 不算匿名，
-/// 由 [`is_executable_memfd_suspicious`] 单独判断。
 #[poly]
 fn is_anonymous_rwx_mapping(region: &MemoryRegion) -> bool {
     if region.perms.shared || !region.perms.read || !region.perms.write || !region.perms.exec {
@@ -419,20 +417,6 @@ pub(crate) fn regions_have_anonymous_rwx(regions: &[MemoryRegion]) -> bool {
 }
 
 /// 根据权限与路径归类映射区域。
-///
-/// 规则按顺序判断：
-/// 1. `memfd:` 映射（含 `/memfd:` 与 `(deleted)` 后缀）归为 `Memfd`，优先于
-///    `Deleted`（Linux 的 memfd 映射通常自带 ` (deleted)` 后缀）；
-/// 2. 带 ` (deleted)` 后缀的文件映射归为 `Deleted`；
-/// 3. 有执行权限但不可读的非常规权限归为 `Unknown`；
-/// 4. 匿名映射：私有 rwxp 归为 `PrivateRwx`，私有 r-xp 归为 `PrivateRx`，其余
-///    归为 `Anonymous`；
-/// 5. 文件映射：不可执行归为 `NonExecutable`；可写可执行且私有归为
-///    `PrivateRwx`；共享可写可执行归为 `OtherFileImage`；
-/// 6. 只读可执行文件映射：basename 具有 `.so` / `.so.<ver>` / `.dylib` /
-///    `.dll` 后缀时归为 `ModuleImage`，其它可执行文件（如主程序或未知文件）归为
-///    `OtherFileImage`；
-/// 7. 地址不在任何映射中归为 `Unmapped`。
 #[poly]
 pub(crate) fn classify_region(regions: &[MemoryRegion], addr: usize) -> RegionKind {
     let Some(region) = region_of(regions, addr) else {
@@ -485,24 +469,7 @@ fn is_module_image_name(path: &str) -> bool {
         || name.ends_with(b".dll")
 }
 
-/// 扫描当前 `/proc/self/maps` 的高置信度可疑映射。
-///
-/// 检查范围：映射文件 basename 命中 Frida / Xposed / Magisk / Riru / Zygisk /
-/// SandHook / xHook / Substrate / QEMU / Valgrind 等关键词、Android 已知
-/// ByteHook / ShadowHook 命名页、可疑可执行 `memfd`（`memfd:jit-cache` 仅在
-/// 私有 rwxp 且大于 8 MiB 时命中）及带执行权限的 `(deleted)` 文件映射。
-///
-/// 返回 `Some(token)`：校验为 `true` 表示未发现可疑映射（通过），`false` 表示
-/// 命中风险。普通匿名 `rwxp` 映射不单独定罪（JIT 引擎常见），请使用
-/// [`anonymous_rwx()`] 作为独立信号；目录名中的关键词（如
-/// `/home/frida_user/app`）不会误报，因为仅匹配 basename。
-///
-/// 读取 `/proc/self/maps` 失败、未读到完整内容（超过 512 KiB 上限）或未解析出
-/// 有效映射时返回 `None`（无法判定），不会返回通过令牌。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 扫描 `/proc/self/maps` 中的可疑映射、命名页与可疑 `memfd` / `(deleted)`。
 #[must_use]
 #[poly]
 pub fn maps() -> Option<u64> {
@@ -512,13 +479,6 @@ pub fn maps() -> Option<u64> {
 }
 
 /// [`maps()`] 的显式扫描语义别名，行为与误报边界完全相同。
-///
-/// 返回 `Some(token)`：`true` 表示通过，`false` 表示命中可疑映射；读取不完整、
-/// 超过 512 KiB 上限或无法解析时返回 `None`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[must_use]
 #[poly]
 pub fn maps_suspicious() -> Option<u64> {
@@ -526,18 +486,6 @@ pub fn maps_suspicious() -> Option<u64> {
 }
 
 /// 匿名私有 `rwxp` 映射独立信号探针。
-///
-/// 返回 `Some(token)`：`true` 表示未发现（通过），`false` 表示存在至少一个
-/// 非 JIT 豁免的匿名私有 `rwxp` 映射。排除 `[anon:dalvik-*]` JIT 区域；该
-/// 信号误报率高于 [`maps()`]，JIT 引擎、部分运行时也会产生匿名可写可执行页，
-/// 调用方不应将其单独作为唯一定罪依据。
-///
-/// 读取不完整、超过 512 KiB 上限或无法解析 `/proc/self/maps` 时返回 `None`
-/// （无法判定），不会返回通过令牌。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[must_use]
 #[poly]
 pub fn anonymous_rwx() -> Option<u64> {
@@ -547,9 +495,6 @@ pub fn anonymous_rwx() -> Option<u64> {
 }
 
 /// 从映射集合提取模块路径（可执行、非匿名、非 `memfd:` 的文件映射）。
-///
-/// 返回按字典序排序并去重的路径列表；路径保留 ` (deleted)` 后缀，使被替换或
-/// 删除后重新映射的文件表现为新模块。
 #[poly]
 pub(crate) fn capture_modules(regions: &[MemoryRegion]) -> Vec<String> {
     let mut modules = Vec::new();
@@ -571,9 +516,6 @@ pub(crate) fn capture_modules(regions: &[MemoryRegion]) -> Vec<String> {
 }
 
 /// 计算 `current` 中不在 `baseline` 白名单内的模块路径（`current - baseline`）。
-///
-/// 返回结果按字典序排序并去重，不修改输入；`baseline` 中已存在但 `current`
-/// 中消失的模块不算意外（库被卸载是正常行为）。
 #[poly]
 pub(crate) fn unexpected_modules(baseline: &[String], current: &[String]) -> Vec<String> {
     let mut found: Vec<String> = current
@@ -587,9 +529,6 @@ pub(crate) fn unexpected_modules(baseline: &[String], current: &[String]) -> Vec
 }
 
 /// 判断模块路径是否为常见兼容残留库（`librt` / `libpthread` / `libm` / `libdl`）。
-///
-/// 按 basename 匹配原名（如 `librt.so.1`）或带版本连字符的名称（如
-/// `libpthread-2.31.so`），不会把 `libmagic.so` 之类误判为 `libm`。
 #[poly]
 pub(crate) fn is_legacy_residual_lib(path: &str) -> bool {
     let name = map_basename(path).as_bytes();
@@ -622,27 +561,7 @@ pub(crate) fn residual_legacy_libs(modules: &[String]) -> Vec<String> {
     found
 }
 
-/// 启动模块基线 / 意外库差集探针。
-///
-/// 首次成功读取 `/proc/self/maps` 时，将当前可执行文件映射的模块路径保存为
-/// 基线白名单，并返回 `None`（此时尚无基线可供比较，无法判定）；之后每次调用
-/// 比较当前模块集合与基线：
-///
-/// - 返回 `Some(token)`：校验为 `true` 表示当前模块均在基线白名单内（通过），
-///   `false` 表示出现基线外的新模块（包括基线中不存在、后续加载或残留的
-///   `librt`、`libpthread`、`libm`、`libdl` 等兼容库映射）；
-/// - 返回 `None`：`/proc/self/maps` 读取失败/不完整（超过 512 KiB 上限）、
-///   未解析出有效映射、目标平台不支持、或基线状态锁正被并发调用占用。返回
-///   `None` 时不会修改已有基线，也不会返回通过令牌。
-///
-/// 基线仅包含可执行的非匿名、非 `memfd:` 文件映射路径；路径保留
-/// ` (deleted)` 后缀，因此文件被删除/替换后会作为新路径触发差集。基线在进程
-/// 生命周期内只建立一次，进程 fork 后的子进程继承已建立的内存状态；若子进程
-/// 首次调用则各自建立基线。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 比较当前模块与首次调用建立的启动模块基线；首次调用返回 `None`。
 #[must_use]
 #[poly]
 pub fn unexpected_libs() -> Option<u64> {
@@ -654,9 +573,7 @@ pub fn unexpected_libs() -> Option<u64> {
     }
     let baseline = guard.as_ref()?;
     let unexpected = unexpected_modules(baseline, &current);
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(unexpected.is_empty()));
-    Some(ret)
+    Some(crate::step_token(unexpected.is_empty()))
 }
 
 #[cfg(test)]
@@ -704,6 +621,18 @@ mod tests {
         );
         assert_eq!(regions[4].path, None);
         assert_eq!(regions[4].inode, 0);
+    }
+
+    #[test]
+    fn parse_maps_skips_kernel_column_padding_before_path() {
+        let text = b"55f6f1e0d000-55f6f1e0f000 r-xp 00000000 00:1e 5525629                    /usr/bin/app\n\
+                     7f0000000000-7f0000001000 rw-p 00000000 00:00 0                          [stack]\n\
+                     7f0000001000-7f0000002000 rw-p 00000000 00:00 0\n";
+        let regions = parse_maps(text);
+        assert_eq!(regions.len(), 3);
+        assert_eq!(regions[0].path.as_deref(), Some("/usr/bin/app"));
+        assert_eq!(regions[1].path.as_deref(), Some("[stack]"));
+        assert_eq!(regions[2].path, None);
     }
 
     #[test]

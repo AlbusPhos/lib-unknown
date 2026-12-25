@@ -109,12 +109,14 @@ pub struct Segment {
 impl Segment {
     /// 返回去除 NUL 填充后的段名字节。
     #[must_use]
+    #[poly]
     pub fn name_bytes(&self) -> &[u8] {
         trimmed_name(&self.name)
     }
 
     /// 段保护位是否符合预期（`__TEXT` / `__TEXT_EXEC` 恰为 `R+X`，其它段不得 `W+X`）。
     #[must_use]
+    #[poly]
     pub fn permissions_ok(&self) -> bool {
         segment_permissions_ok(self.name_bytes(), self.initprot)
     }
@@ -148,18 +150,21 @@ pub struct Section {
 impl Section {
     /// 返回去除 NUL 填充后的节名字节。
     #[must_use]
+    #[poly]
     pub fn sectname_bytes(&self) -> &[u8] {
         trimmed_name(&self.sectname)
     }
 
     /// 返回去除 NUL 填充后的所属段名字节。
     #[must_use]
+    #[poly]
     pub fn segname_bytes(&self) -> &[u8] {
         trimmed_name(&self.segname)
     }
 
     /// 该节是否属于可执行代码（指令属性位或位于 `__TEXT_EXEC` 段）。
     #[must_use]
+    #[poly]
     pub fn is_code(&self) -> bool {
         self.segname_bytes() == b"__TEXT_EXEC"
             || self.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
@@ -320,6 +325,7 @@ pub fn parse(bytes: &[u8]) -> Option<MachOImage> {
 impl MachOImage {
     /// 按去 NUL 后的段名查找第一个匹配段。
     #[must_use]
+    #[poly]
     pub fn segment(&self, name: &[u8]) -> Option<&Segment> {
         self.segments
             .iter()
@@ -328,6 +334,7 @@ impl MachOImage {
 
     /// 按所属段名与节名查找第一个匹配节。
     #[must_use]
+    #[poly]
     pub fn section(&self, segname: &[u8], sectname: &[u8]) -> Option<&Section> {
         self.sections.iter().find(|section| {
             section.segname_bytes() == segname && section.sectname_bytes() == sectname
@@ -336,6 +343,7 @@ impl MachOImage {
 
     /// 查找包含给定未滑动虚拟地址的节。
     #[must_use]
+    #[poly]
     pub fn section_containing(&self, vmaddr: u64) -> Option<&Section> {
         self.sections.iter().find(|section| {
             vmaddr >= section.addr
@@ -351,6 +359,7 @@ impl MachOImage {
     /// 仅匹配落在某个段 `[fileoff, fileoff + filesize)` 且偏移小于 `vmsize`
     /// 的位置；否则返回 `None`。
     #[must_use]
+    #[poly]
     pub fn file_to_vmaddr(&self, file_off: u64) -> Option<u64> {
         for segment in &self.segments {
             if segment.filesize == 0 {
@@ -373,6 +382,7 @@ impl MachOImage {
     /// 仅匹配落在某个段 `[vmaddr, vmaddr + vmsize)` 且偏移小于 `filesize`
     /// 的位置；否则返回 `None`。
     #[must_use]
+    #[poly]
     pub fn vmaddr_to_file_offset(&self, vmaddr: u64) -> Option<u64> {
         for segment in &self.segments {
             if segment.filesize == 0 {
@@ -392,6 +402,7 @@ impl MachOImage {
 
     /// 返回第一个权限异常段；全部正常时返回 `None`。
     #[must_use]
+    #[poly]
     pub fn permission_anomaly(&self) -> Option<&Segment> {
         self.segments
             .iter()
@@ -402,6 +413,7 @@ impl MachOImage {
     ///
     /// 要求节完整落在所属段内且所属段至少可读；否则返回 `None`。
     #[must_use]
+    #[poly]
     pub fn section_runtime_range(&self, slide: u64, section: &Section) -> Option<(u64, u64)> {
         let segment = self.segments.get(section.segment_index)?;
         if segment.initprot & VM_PROT_READ == 0 {

@@ -1,28 +1,4 @@
-//! Windows EAT/IAT 表校验探针。
-//!
-//! 本模块提供两个独立探针：
-//!
-//! - [`eat()`]：比对已加载模块内存中的导出地址表（EAT）与磁盘镜像基线。
-//!   除逐个序号比较函数地址外，还比较导出目录 RVA/大小、转发器目标与导出名
-//!   别名集合；转发器比较忽略 ASCII 大小写，ApiSet 转发器按正常形态处理，
-//!   同一序号下的多个导出别名不被视为风险。内存中的导出名表越界、序号越界、
-//!   字符串未终止或重复名指向不同序号均按风险处理（磁盘基线异常则视为无法
-//!   判定并跳过该模块）。
-//! - [`iat()`]：遍历已加载模块的导入地址表（IAT），将每个槽值与从目标模块
-//!   内存 EAT 自解析（并跟随转发器 / ApiSet 宿主）得到的期望地址集合比对。
-//!   仅「槽值落在目标模块范围内」不足以通过，同模块内的重定向同样会命中风险。
-//!   延迟加载（delay-load）槽不参与常规 IAT 校验；WOW64 已知兼容转发
-//!   （`wow64*.dll` / `Wow64*` 符号）在 WOW64 进程中豁免。
-//!
-//! 两个探针都先做版本闸门（`SizeOfImage` / `TimeDateStamp` / PE 位数）；
-//! 无法读取文件、内存或磁盘基线不可解析时跳过对应模块，全部模块都无法判定
-//! 时返回 `None`。公开探针返回 `Option<u64>`：`Some(token)` 校验为 `true`
-//! 表示通过、`false` 表示命中风险，`None` 表示无法判定，调用方不得将 `None`
-//! 当作通过。
-//!
-//! 限制：ApiSet 映射使用常见系统前缀表；未知 ApiSet 会回退到「所有已加载模块
-//! 导出解析结果唯一」的判定，仍无法唯一确定时按无法判定跳过。绑定导入与
-//! 手工映射模块可能缺少可用磁盘基线而被跳过。
+//! Windows EAT / IAT 表校验探针。
 
 #![allow(dead_code)]
 
@@ -30,6 +6,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[allow(unused_imports)]
+use lib_unknown_binfmt::pe::{DataDirectory, PeHeaders, parse_pe_headers, version_gate_matches};
 use lib_unknown_polymorphism::poly;
 
 #[cfg(windows)]
@@ -38,8 +16,6 @@ use core::ffi::{CStr, c_void};
 use core::mem::size_of;
 #[cfg(windows)]
 use lib_unknown_hide::hide_bytes;
-#[cfg(windows)]
-use lib_unknown_opaque::opaque_true;
 #[cfg(windows)]
 use lib_unknown_sys::fs::OpenOptions;
 #[cfg(windows)]
@@ -62,36 +38,6 @@ const MAX_IMPORT_DESCRIPTORS: usize = 512;
 const MAX_THUNKS_PER_DLL: usize = 8192;
 const MAX_FORWARDER_DEPTH: u8 = 8;
 const MAX_NAME_BYTES: usize = 512;
-
-/// PE 数据目录项（RVA + 大小）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DataDirectory {
-    pub(crate) rva: u32,
-    pub(crate) size: u32,
-}
-
-/// PE 节头中的本模块所需字段。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SectionHeader {
-    pub(crate) name: [u8; 8],
-    pub(crate) virtual_size: u32,
-    pub(crate) virtual_address: u32,
-    pub(crate) raw_size: u32,
-    pub(crate) raw_pointer: u32,
-    pub(crate) characteristics: u32,
-}
-
-/// 自解析得到的 PE 头信息。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PeHeaders {
-    pub(crate) is_64: bool,
-    pub(crate) time_date_stamp: u32,
-    pub(crate) size_of_image: u32,
-    pub(crate) size_of_headers: u32,
-    pub(crate) image_base: u64,
-    pub(crate) dirs: [DataDirectory; 16],
-    pub(crate) sections: Vec<SectionHeader>,
-}
 
 /// 读取小端 `u16`。
 #[poly]
@@ -116,126 +62,10 @@ pub(crate) fn read_u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
     ]))
 }
 
-/// 取第 `index` 个数据目录项；越界返回零项。
+/// 取 PE 头中的第 `index` 个数据目录项；越界返回零项。
 #[poly]
 pub(crate) fn data_directory(headers: &PeHeaders, index: usize) -> DataDirectory {
-    headers.dirs.get(index).copied().unwrap_or_default()
-}
-
-/// 解析 PE 头与节表。仅接受 PE32（`0x10b`）与 PE32+（`0x20b`）。
-#[poly]
-pub(crate) fn parse_pe_headers(raw: &[u8]) -> Option<PeHeaders> {
-    if raw.len() < 0x40 || read_u16_at(raw, 0)? != 0x5A4D {
-        return None;
-    }
-    let e_lfanew = read_u32_at(raw, 0x3C)? as usize;
-    let pe_end = e_lfanew.checked_add(24)?;
-    if pe_end > raw.len() || raw.get(e_lfanew..e_lfanew + 4)? != b"PE\0\0" {
-        return None;
-    }
-    let coff = e_lfanew + 4;
-    let num_sections = read_u16_at(raw, coff + 2)? as usize;
-    let time_date_stamp = read_u32_at(raw, coff + 4)?;
-    let optional_size = read_u16_at(raw, coff + 16)? as usize;
-    if num_sections > 512 || optional_size < 2 {
-        return None;
-    }
-    let optional = coff + 20;
-    let optional_end = optional.checked_add(optional_size)?;
-    if optional_end > raw.len() {
-        return None;
-    }
-    let magic = read_u16_at(raw, optional)?;
-    let (is_64, min_optional, num_dirs_offset, dirs_offset) = match magic {
-        0x10B => (false, 96usize, 92usize, 96usize),
-        0x20B => (true, 112usize, 108usize, 112usize),
-        _ => return None,
-    };
-    if optional_size < min_optional {
-        return None;
-    }
-    let image_base = if is_64 {
-        read_u64_at(raw, optional + 24)?
-    } else {
-        read_u32_at(raw, optional + 28)? as u64
-    };
-    let size_of_image = read_u32_at(raw, optional + 56)?;
-    let size_of_headers = read_u32_at(raw, optional + 60)?;
-    let num_dirs = (read_u32_at(raw, optional + num_dirs_offset)? as usize).min(16);
-    let mut dirs = [DataDirectory::default(); 16];
-    for (index, dir) in dirs.iter_mut().enumerate().take(num_dirs) {
-        let offset = optional
-            .checked_add(dirs_offset)?
-            .checked_add(index.checked_mul(8)?)?;
-        if offset.checked_add(8)? > optional_end {
-            break;
-        }
-        *dir = DataDirectory {
-            rva: read_u32_at(raw, offset)?,
-            size: read_u32_at(raw, offset + 4)?,
-        };
-    }
-    let section_table = optional.checked_add(optional_size)?;
-    let section_bytes = num_sections.checked_mul(40)?;
-    if section_table.checked_add(section_bytes)? > raw.len() {
-        return None;
-    }
-    let mut sections = Vec::with_capacity(num_sections);
-    for index in 0..num_sections {
-        let offset = section_table + index * 40;
-        let name_slice = raw.get(offset..offset + 8)?;
-        let mut name = [0u8; 8];
-        name.copy_from_slice(name_slice);
-        sections.push(SectionHeader {
-            name,
-            virtual_size: read_u32_at(raw, offset + 8)?,
-            virtual_address: read_u32_at(raw, offset + 12)?,
-            raw_size: read_u32_at(raw, offset + 16)?,
-            raw_pointer: read_u32_at(raw, offset + 20)?,
-            characteristics: read_u32_at(raw, offset + 36)?,
-        });
-    }
-    Some(PeHeaders {
-        is_64,
-        time_date_stamp,
-        size_of_image,
-        size_of_headers,
-        image_base,
-        dirs,
-        sections,
-    })
-}
-
-/// 把一个 RVA 映射为文件偏移与从该位置起在原始数据中连续可用的字节数。
-#[poly]
-pub(crate) fn rva_to_file_span(headers: &PeHeaders, rva: u32) -> Option<(u64, usize)> {
-    if rva < headers.size_of_headers {
-        let avail = headers.size_of_headers.checked_sub(rva)? as usize;
-        return Some((rva as u64, avail));
-    }
-    for section in &headers.sections {
-        let mapped_size = section.virtual_size.max(section.raw_size);
-        let end = section.virtual_address.checked_add(mapped_size)?;
-        if rva < section.virtual_address || rva >= end {
-            continue;
-        }
-        let delta = rva - section.virtual_address;
-        if delta >= section.raw_size {
-            return None;
-        }
-        let file_offset = section.raw_pointer.checked_add(delta)? as u64;
-        let avail = (section.raw_size - delta) as usize;
-        return Some((file_offset, avail));
-    }
-    None
-}
-
-/// 版本闸门：内存与磁盘镜像的时间戳、映像大小与 PE 位数必须一致。
-#[poly]
-pub(crate) fn version_gate_matches(memory: &PeHeaders, disk: &PeHeaders) -> bool {
-    memory.time_date_stamp == disk.time_date_stamp
-        && memory.size_of_image == disk.size_of_image
-        && memory.is_64 == disk.is_64
+    headers.data_directory(index)
 }
 
 /// 取路径或模块名中的基名（最后一个 `/` 或 `\` 之后的部分）。
@@ -659,67 +489,22 @@ fn build_eat_report(
 // 导入表解析、转发器与 IAT 槽分类纯逻辑
 // ============================================================================
 
-/// 导入名称表项（名称 RVA 或序号）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ImportThunkRef {
-    NameRva(u32),
-    Ordinal(u16),
-}
-
-/// 解析后的导入描述符。
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedImportDescriptor {
-    dll: Vec<u8>,
-    first_thunk: u32,
-    thunks: Vec<ImportThunkRef>,
-}
-
-/// 模块导入信息与延迟加载 IAT 槽范围。
+/// 模块导入信息与延迟加载 IAT 槽范围（常规导入名由 `binfmt` 解析）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ParsedImports {
-    descriptors: Vec<ParsedImportDescriptor>,
     delay_iat_ranges: Vec<(u32, u32)>,
-}
-
-#[poly]
-fn decode_import_thunk(value: u64, is_64: bool) -> Option<ImportThunkRef> {
-    if value == 0 {
-        return None;
-    }
-    let ordinal_flag = if is_64 { 1u64 << 63 } else { 1u64 << 31 };
-    if value & ordinal_flag != 0 {
-        Some(ImportThunkRef::Ordinal((value & 0xFFFF) as u16))
-    } else {
-        let rva = (value & 0x7FFF_FFFF) as u32;
-        if rva == 0 {
-            None
-        } else {
-            Some(ImportThunkRef::NameRva(rva))
-        }
-    }
 }
 
 /// 从磁盘原始文件切片中按 RVA 取一段字节。
 #[poly]
 fn disk_slice<'a>(raw: &'a [u8], headers: &PeHeaders, rva: u32, len: usize) -> Option<&'a [u8]> {
-    let (offset, avail) = rva_to_file_span(headers, rva)?;
+    let (offset, avail) = headers.rva_to_file_span(rva)?;
     if avail < len {
         return None;
     }
     let start = usize::try_from(offset).ok()?;
     let end = start.checked_add(len)?;
     raw.get(start..end)
-}
-
-/// 从磁盘原始文件切片中读取 NUL 结尾字符串。
-#[poly]
-fn disk_cstring(raw: &[u8], headers: &PeHeaders, rva: u32, max_len: usize) -> Option<Vec<u8>> {
-    let (offset, avail) = rva_to_file_span(headers, rva)?;
-    let limit = avail.min(max_len);
-    let start = usize::try_from(offset).ok()?;
-    let tail = raw.get(start..start.checked_add(limit)?)?;
-    let nul = tail.iter().position(|&byte| byte == 0)?;
-    Some(tail[..nul].to_vec())
 }
 
 #[poly]
@@ -743,7 +528,7 @@ fn parse_delay_iat_ranges(raw: &[u8], headers: &PeHeaders) -> Vec<(u32, u32)> {
     if directory.rva == 0 || directory.size == 0 {
         return ranges;
     }
-    let ptr_size = if headers.is_64 { 8usize } else { 4usize };
+    let ptr_size = if headers.is_pe32_plus { 8usize } else { 4usize };
     let max_desc = ((directory.size as usize) / 32).clamp(1, MAX_IMPORT_DESCRIPTORS);
     for index in 0..max_desc {
         let Some(desc_rva) = directory.rva.checked_add((index * 32) as u32) else {
@@ -773,7 +558,7 @@ fn parse_delay_iat_ranges(raw: &[u8], headers: &PeHeaders) -> Vec<(u32, u32)> {
             let Some(entry) = disk_slice(raw, headers, entry_rva, ptr_size) else {
                 break;
             };
-            let value = if headers.is_64 {
+            let value = if headers.is_pe32_plus {
                 read_u64_at(entry, 0).unwrap_or(0)
             } else {
                 read_u32_at(entry, 0).unwrap_or(0) as u64
@@ -800,74 +585,6 @@ fn parse_delay_iat_ranges(raw: &[u8], headers: &PeHeaders) -> Vec<(u32, u32)> {
         }
     }
     ranges
-}
-
-/// 从完整磁盘 PE 文件字节解析常规导入表与延迟导入 IAT 范围。
-#[poly]
-fn parse_imports_from_raw(raw: &[u8], headers: &PeHeaders) -> Option<ParsedImports> {
-    let mut descriptors = Vec::new();
-    let import_dir = data_directory(headers, 1);
-    if import_dir.rva != 0 && import_dir.size != 0 {
-        let ptr_size = if headers.is_64 { 8usize } else { 4usize };
-        let dir_entries = (import_dir.size as usize) / 20;
-        let max_desc = dir_entries.clamp(1, MAX_IMPORT_DESCRIPTORS);
-        let mut terminated = false;
-        for index in 0..max_desc {
-            let desc_rva = import_dir.rva.checked_add((index * 20) as u32)?;
-            let bytes = disk_slice(raw, headers, desc_rva, 20)?;
-            if bytes.iter().all(|&byte| byte == 0) {
-                terminated = true;
-                break;
-            }
-            let original_first = read_u32_at(bytes, 0)?;
-            let name_rva = read_u32_at(bytes, 12)?;
-            let first_thunk = read_u32_at(bytes, 16)?;
-            if name_rva == 0 || first_thunk == 0 {
-                return None;
-            }
-            let dll = disk_cstring(raw, headers, name_rva, MAX_NAME_BYTES)?;
-            if dll.is_empty() {
-                return None;
-            }
-            let int_rva = if original_first != 0 {
-                original_first
-            } else {
-                first_thunk
-            };
-            let mut thunks = Vec::new();
-            let mut thunk_terminated = false;
-            for thunk_index in 0..MAX_THUNKS_PER_DLL {
-                let entry_rva = int_rva.checked_add((thunk_index * ptr_size) as u32)?;
-                let entry = disk_slice(raw, headers, entry_rva, ptr_size)?;
-                let value = if headers.is_64 {
-                    read_u64_at(entry, 0)?
-                } else {
-                    read_u32_at(entry, 0)? as u64
-                };
-                if value == 0 {
-                    thunk_terminated = true;
-                    break;
-                }
-                thunks.push(decode_import_thunk(value, headers.is_64)?);
-            }
-            if !thunk_terminated {
-                return None;
-            }
-            descriptors.push(ParsedImportDescriptor {
-                dll,
-                first_thunk,
-                thunks,
-            });
-        }
-        if !terminated && dir_entries > MAX_IMPORT_DESCRIPTORS {
-            return None;
-        }
-    }
-    let delay_iat_ranges = parse_delay_iat_ranges(raw, headers);
-    Some(ParsedImports {
-        descriptors,
-        delay_iat_ranges,
-    })
 }
 
 /// 转发器函数部分。
@@ -1136,7 +853,7 @@ impl DiskImage {
     /// 按 RVA 读取 `len` 字节。
     #[poly]
     pub(crate) fn read_rva(&mut self, rva: u32, len: usize) -> Option<Vec<u8>> {
-        let (offset, avail) = rva_to_file_span(&self.headers, rva)?;
+        let (offset, avail) = self.headers.rva_to_file_span(rva)?;
         if avail < len {
             return None;
         }
@@ -1148,7 +865,7 @@ impl DiskImage {
     /// 按 RVA 读取 NUL 结尾字符串（最多 `max_len` 字节）。
     #[poly]
     pub(crate) fn read_rva_string(&mut self, rva: u32, max_len: usize) -> Option<Vec<u8>> {
-        let (offset, avail) = rva_to_file_span(&self.headers, rva)?;
+        let (offset, avail) = self.headers.rva_to_file_span(rva)?;
         let len = avail.min(max_len);
         let mut buffer = vec![0u8; len];
         self.read_at(offset, &mut buffer)?;
@@ -1535,100 +1252,88 @@ fn check_iat_module(
     if !version_gate_matches(&memory_headers, &disk_headers) {
         return counts;
     }
-    let Some(parsed) = parse_imports_from_raw(&raw, &disk_headers) else {
+    let Some(disk) = pe::parse_pe(&raw) else {
         return counts;
     };
-    if parsed.descriptors.is_empty() {
+    if disk.imports_truncated {
         return counts;
     }
-    let ptr_size = if disk_headers.is_64 { 8usize } else { 4usize };
+    let parsed = ParsedImports {
+        delay_iat_ranges: parse_delay_iat_ranges(&raw, &disk_headers),
+    };
+    if disk.imports.is_empty() {
+        return counts;
+    }
+    let ptr_size = if disk_headers.is_pe32_plus {
+        8usize
+    } else {
+        4usize
+    };
     let source_name = module_base_name(module);
-    for descriptor in &parsed.descriptors {
-        let slot_count = descriptor.thunks.len();
-        if slot_count == 0 {
-            continue;
-        }
-        let Some(total_bytes) = slot_count.checked_mul(ptr_size) else {
-            counts.unknown += slot_count;
+    for import in &disk.imports {
+        let Some(iat_address) = module.base.checked_add(import.iat_rva as usize) else {
+            counts.unknown += 1;
             continue;
         };
-        let Some(iat_address) = module.base.checked_add(descriptor.first_thunk as usize) else {
-            counts.unknown += slot_count;
-            continue;
-        };
-        let mut iat_bytes = vec![0u8; total_bytes];
-        if !read_process_memory_exact(iat_address, &mut iat_bytes) {
-            counts.unknown += slot_count;
+        let mut slot_bytes = [0u8; 8];
+        if !read_process_memory_exact(iat_address, &mut slot_bytes[..ptr_size]) {
+            counts.unknown += 1;
             continue;
         }
-        for (index, thunk) in descriptor.thunks.iter().enumerate() {
-            let Some(iat_rva) = descriptor
-                .first_thunk
-                .checked_add((index * ptr_size) as u32)
-            else {
+        let slot = if ptr_size == 8 {
+            match read_u64_at(&slot_bytes, 0) {
+                Some(value) => value as usize,
+                None => {
+                    counts.unknown += 1;
+                    continue;
+                }
+            }
+        } else {
+            match read_u32_at(&slot_bytes, 0) {
+                Some(value) => value as usize,
+                None => {
+                    counts.unknown += 1;
+                    continue;
+                }
+            }
+        };
+        let lookup = match (&import.name, import.ordinal) {
+            (Some(name), _) if !name.is_empty() => ExportLookup::Name(name.as_bytes().to_vec()),
+            (_, Some(ordinal)) => ExportLookup::Ordinal(u32::from(ordinal)),
+            _ => {
                 counts.unknown += 1;
                 continue;
-            };
-            let slot = if ptr_size == 8 {
-                match read_u64_at(&iat_bytes, index * 8) {
-                    Some(value) => value as usize,
-                    None => {
-                        counts.unknown += 1;
-                        continue;
-                    }
-                }
-            } else {
-                match read_u32_at(&iat_bytes, index * 4) {
-                    Some(value) => value as usize,
-                    None => {
-                        counts.unknown += 1;
-                        continue;
-                    }
-                }
-            };
-            let lookup = match thunk {
-                ImportThunkRef::Ordinal(ordinal) => ExportLookup::Ordinal(*ordinal as u32),
-                ImportThunkRef::NameRva(rva) => {
-                    let Some(name) = disk_cstring(&raw, &disk_headers, *rva, MAX_NAME_BYTES) else {
-                        counts.unknown += 1;
-                        continue;
-                    };
-                    ExportLookup::Name(name)
-                }
-            };
-            let symbol_bytes: &[u8] = match &lookup {
-                ExportLookup::Name(name) => name.as_slice(),
-                ExportLookup::Ordinal(_) => &[],
-            };
-            let delay = rva_in_ranges(iat_rva, &parsed.delay_iat_ranges);
-            let wow64_exempt =
-                is_wow64_exempt(is_wow64, source_name, &descriptor.dll, symbol_bytes);
-            if delay || wow64_exempt {
-                counts.exempt += 1;
-                continue;
             }
-            let expected = resolve_symbol_in_modules(modules, cache, &descriptor.dll, &lookup, 0)
+        };
+        let symbol_bytes: &[u8] = match &lookup {
+            ExportLookup::Name(name) => name.as_slice(),
+            ExportLookup::Ordinal(_) => &[],
+        };
+        let delay = rva_in_ranges(import.iat_rva, &parsed.delay_iat_ranges);
+        let wow64_exempt = is_wow64_exempt(
+            is_wow64,
+            source_name,
+            import.module.as_bytes(),
+            symbol_bytes,
+        );
+        if delay || wow64_exempt {
+            counts.exempt += 1;
+            continue;
+        }
+        let expected =
+            resolve_symbol_in_modules(modules, cache, import.module.as_bytes(), &lookup, 0)
                 .unwrap_or_default();
-            match classify_iat_slot(slot, &expected, module_ranges, false, false) {
-                IatSlotVerdict::Verified => counts.verified += 1,
-                IatSlotVerdict::Risk(_) => counts.risk += 1,
-                IatSlotVerdict::Exempt => counts.exempt += 1,
-                IatSlotVerdict::Unknown => counts.unknown += 1,
-            }
+        match classify_iat_slot(slot, &expected, module_ranges, false, false) {
+            IatSlotVerdict::Verified => counts.verified += 1,
+            IatSlotVerdict::Risk(_) => counts.risk += 1,
+            IatSlotVerdict::Exempt => counts.exempt += 1,
+            IatSlotVerdict::Unknown => counts.unknown += 1,
         }
     }
     counts
 }
 
 /// 校验已加载模块内存导出表（EAT）与磁盘基线。
-///
-/// 返回 `Some(token)` 时，校验令牌为 `true` 表示未发现导出表差异，`false`
-/// 表示导出目录、函数地址、转发器或导出名表存在差异 / 内存导出表异常；
-/// 非 Windows 目标、无法枚举模块、所有模块都缺少可用基线时返回 `None`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[poly]
 pub fn eat() -> Option<u64> {
     #[cfg(not(windows))]
@@ -1657,24 +1362,11 @@ pub fn eat() -> Option<u64> {
         if !risk && decided == 0 {
             return None;
         }
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(!risk));
-        Some(ret)
+        Some(crate::step_token(!risk))
     }
 }
 
-/// 校验已加载模块导入地址表（IAT）槽值是否与自解析 EAT 期望地址一致。
-///
-/// 优先检查 `ntdll` / `kernel32` / `kernelbase` / `user32` / `winhttp` /
-/// `wininet` / `ws2_32` 等常见模块，再检查其余模块。返回 `Some(token)` 时，
-/// 校验令牌为 `true` 表示全部可判定槽值均与期望地址一致，`false` 表示存在
-/// 槽值为空、越界、同模块重定向或指向非期望模块的导入；延迟加载槽与
-/// WOW64 兼容转发被豁免。非 Windows 目标、无法枚举模块或无任何可判定槽时
-/// 返回 `None`。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 校验已加载模块 IAT 槽值与自解析 EAT 期望地址一致。
 #[poly]
 pub fn iat() -> Option<u64> {
     #[cfg(not(windows))]
@@ -1710,15 +1402,15 @@ pub fn iat() -> Option<u64> {
         if risk == 0 && verified == 0 {
             return None;
         }
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(risk == 0));
-        Some(ret)
+        Some(crate::step_token(risk == 0))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
+    use lib_unknown_binfmt::pe::parse_pe;
 
     fn make_headers(is_64: bool) -> PeHeaders {
         let mut dirs = [DataDirectory::default(); 16];
@@ -1727,18 +1419,20 @@ mod tests {
             size: 0x200,
         };
         PeHeaders {
-            is_64,
+            is_pe32_plus: is_64,
             time_date_stamp: 0x1122_3344,
             size_of_image: 0x4000,
             size_of_headers: 0x400,
             image_base: 0x1_8000_0000,
-            dirs,
-            sections: vec![SectionHeader {
-                name: *b".text\0\0\0",
+            entry_point: 0,
+            directories: dirs,
+            sections: vec![lib_unknown_binfmt::pe::PeSection {
+                name: String::from(".text"),
+                name_raw: *b".text\0\0\0",
                 virtual_size: 0x1000,
                 virtual_address: 0x1000,
                 raw_size: 0x1000,
-                raw_pointer: 0x400,
+                raw_offset: 0x400,
                 characteristics: 0x6000_0020,
             }],
         }
@@ -1815,7 +1509,7 @@ mod tests {
         for is_64 in [false, true] {
             let raw = minimal_pe(is_64);
             let headers = parse_pe_headers(&raw).unwrap();
-            assert_eq!(headers.is_64, is_64);
+            assert_eq!(headers.is_pe32_plus, is_64);
             assert_eq!(headers.time_date_stamp, 0xAABB_CCDD);
             assert_eq!(headers.size_of_image, 0x3000);
             assert_eq!(headers.size_of_headers, 0x400);
@@ -1823,9 +1517,9 @@ mod tests {
             assert_eq!(headers.sections.len(), 1);
             let expected_base = if is_64 { 0x1_4000_0000 } else { 0x4000_0000 };
             assert_eq!(headers.image_base, expected_base);
-            assert_eq!(rva_to_file_span(&headers, 0x100), Some((0x100, 0x300)));
-            assert_eq!(rva_to_file_span(&headers, 0x1100), Some((0x500, 0xF00)));
-            assert_eq!(rva_to_file_span(&headers, 0x3000), None);
+            assert_eq!(headers.rva_to_file_span(0x100), Some((0x100, 0x300)));
+            assert_eq!(headers.rva_to_file_span(0x1100), Some((0x500, 0xF00)));
+            assert_eq!(headers.rva_to_file_span(0x3000), None);
         }
         assert!(parse_pe_headers(b"MZ").is_none());
     }
@@ -1841,33 +1535,8 @@ mod tests {
         disk.size_of_image += 0x1000;
         assert!(!version_gate_matches(&memory, &disk));
         disk.size_of_image -= 0x1000;
-        disk.is_64 = false;
+        disk.is_pe32_plus = false;
         assert!(!version_gate_matches(&memory, &disk));
-    }
-
-    #[test]
-    fn decode_import_thunks_handles_ordinals_and_names() {
-        assert_eq!(decode_import_thunk(0, true), None);
-        assert_eq!(
-            decode_import_thunk(0x8000_0000_0000_1234, true),
-            Some(ImportThunkRef::Ordinal(0x1234))
-        );
-        assert_eq!(
-            decode_import_thunk(0x8000_1234, false),
-            Some(ImportThunkRef::Ordinal(0x1234))
-        );
-        assert_eq!(
-            decode_import_thunk(0x1234, true),
-            Some(ImportThunkRef::NameRva(0x1234))
-        );
-        assert_eq!(
-            decode_import_thunk(0x7FFF_1234, false),
-            Some(ImportThunkRef::NameRva(0x7FFF_1234))
-        );
-        assert_eq!(
-            decode_import_thunk(0x8000_0000_0000_0000, true),
-            Some(ImportThunkRef::Ordinal(0))
-        );
     }
 
     #[test]
@@ -2130,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_imports_from_raw_reads_descriptors_and_delay_ranges() {
+    fn parse_pe_imports_skips_hint_and_delay_ranges_parse() {
         let mut raw = minimal_pe(true);
         let optional = 0x44 + 20;
         let dir_base = optional + 112;
@@ -2152,7 +1821,9 @@ mod tests {
         raw[0x530..0x53D].copy_from_slice(b"kernel32.dll\0");
         put_u64(&mut raw, 0x540, 0x1180);
         put_u64(&mut raw, 0x548, 0x8000_0000_0000_0012);
-        raw[0x580..0x58C].copy_from_slice(b"CreateFileW\0");
+        // IMAGE_IMPORT_BY_NAME: 2 字节 Hint + NUL 结尾名称。
+        raw[0x580..0x582].copy_from_slice(&[0x34, 0x12]);
+        raw[0x582..0x58E].copy_from_slice(b"CreateFileW\0");
 
         let delay = 0x600usize;
         put_u32(&mut raw, delay, 1);
@@ -2162,19 +1833,18 @@ mod tests {
         put_u64(&mut raw, 0x668, 0);
 
         let headers = parse_pe_headers(&raw).unwrap();
-        let parsed = parse_imports_from_raw(&raw, &headers).unwrap();
-        assert_eq!(parsed.descriptors.len(), 1);
-        let descriptor = &parsed.descriptors[0];
-        assert_eq!(descriptor.dll, b"kernel32.dll");
-        assert_eq!(descriptor.first_thunk, 0x1160);
+        let image = parse_pe(&raw).unwrap();
+        assert_eq!(image.imports.len(), 2);
+        assert_eq!(image.imports[0].module, "kernel32.dll");
+        assert_eq!(image.imports[0].name.as_deref(), Some("CreateFileW"));
+        assert_eq!(image.imports[0].ordinal, None);
+        assert_eq!(image.imports[0].iat_rva, 0x1160);
+        assert_eq!(image.imports[1].ordinal, Some(0x12));
+        assert_eq!(image.imports[1].iat_rva, 0x1168);
         assert_eq!(
-            descriptor.thunks,
-            vec![
-                ImportThunkRef::NameRva(0x1180),
-                ImportThunkRef::Ordinal(0x12)
-            ]
+            parse_delay_iat_ranges(&raw, &headers),
+            vec![(0x1240, 0x1248)]
         );
-        assert_eq!(parsed.delay_iat_ranges, vec![(0x1240, 0x1248)]);
     }
 
     #[test]

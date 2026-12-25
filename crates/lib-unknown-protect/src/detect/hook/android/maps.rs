@@ -1,7 +1,4 @@
-//! `/proc/self/maps` 解析、Android 命名匿名页与映射特征分类。
-//!
-//! 纯函数接受合成字节或 [`MemoryRegion`] 切片；真实读取仅在 Linux / Android
-//! 目标经有界 `procfs` 读取执行，其它目标返回 `None`。
+//! `/proc/self/maps` 解析与 Android 映射特征分类。
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -55,13 +52,6 @@ pub enum MapsRisk {
 }
 
 /// 解析 `/proc/self/maps` 文本为映射列表。
-///
-/// 空行被忽略；任何非空行畸形时整体返回 `None`（fail-closed）。路径保留为
-/// 可选 UTF-8（非法 UTF-8 按 lossy 转换），并去除行尾空白。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
     let mut regions = Vec::new();
@@ -88,7 +78,7 @@ fn parse_line(line: &[u8]) -> Option<MemoryRegion> {
     let dash = range.iter().position(|&byte| byte == b'-')?;
     let start = parse_hex_usize(&range[..dash])?;
     let range_end = parse_hex_usize(&range[dash + 1..])?;
-    if range_end < start {
+    if range_end <= start {
         return None;
     }
 
@@ -205,10 +195,6 @@ fn parse_dec_u64(token: &[u8]) -> Option<u64> {
 /// 根据路径识别 ByteHook / ShadowHook 命名匿名页。
 ///
 /// 同时接受 `[anon:<name>]` 与 `[<name>]` 两种写法，仅做精确名称匹配。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn named_page_of(path: &str) -> Option<NamedPage> {
     let inner = bracket_inner(path)?;
@@ -257,10 +243,6 @@ fn bracket_inner(path: &str) -> Option<&[u8]> {
 }
 
 /// 映射列表中是否存在命名 hook 页。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn has_named_pages(regions: &[MemoryRegion]) -> bool {
     regions.iter().any(|region| {
@@ -288,6 +270,7 @@ fn split_deleted(path: &str) -> (&str, bool) {
 }
 
 /// 路径是否带有 ` (deleted)` 后缀。
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 #[lib_unknown_polymorphism::poly]
 pub(super) fn is_deleted_path(path: &str) -> bool {
     split_deleted(path).1
@@ -400,22 +383,7 @@ fn is_shared_pseudo_file(path: &str) -> bool {
     trimmed.starts_with(&ashmem) || trimmed.starts_with(&zero)
 }
 
-/// 判定单个映射条目的风险类别。
-///
-/// 规则按优先级合并：
-///
-/// - 自身可执行文件路径（`own_exe`，忽略 `(deleted)`）不报风险；
-/// - 精确命名 hook 页（见 [`named_page_of`]）；
-/// - 匿名（无路径或 `[...]` / `/dev/ashmem` / `/dev/zero`）rwx 判风险；
-/// - `[anon:dalvik-*]` 作为 Dalvik JIT 豁免；
-/// - `memfd:jit-cache` 仅在 rwxp 且大于 8 MiB 时判风险，其余情况豁免；
-/// - 其它 `memfd:` 映射判风险；`memfd:frida-helper` 单列；
-/// - 仅在 basename 中匹配关键词，避免包名 / 目录名误报；
-/// - 文件型 `(deleted)` 映射判风险（`/dev/ashmem`、`/dev/zero` 非执行映射除外）。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 判定单个映射条目的风险类别（自身路径、JIT 与匿名 rwxp 均按规则处理）。
 #[lib_unknown_polymorphism::poly]
 pub fn classify_maps_region(region: &MemoryRegion, own_exe: Option<&str>) -> Option<MapsRisk> {
     let Some(path) = region.path.as_deref() else {
@@ -462,10 +430,6 @@ pub fn classify_maps_region(region: &MemoryRegion, own_exe: Option<&str>) -> Opt
 }
 
 /// 映射列表中是否存在任一风险特征。
-///
-/// # Panics
-///
-/// 本函数不 panic。
 #[lib_unknown_polymorphism::poly]
 pub fn has_maps_features(regions: &[MemoryRegion], own_exe: Option<&str>) -> bool {
     regions
@@ -517,6 +481,7 @@ pub(super) fn region_containing(regions: &[MemoryRegion], addr: usize) -> Option
 }
 
 /// 检查 `[addr, addr + size)` 是否落在可读映射内。
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 #[lib_unknown_polymorphism::poly]
 pub(super) fn readable_range(regions: &[MemoryRegion], addr: usize, size: usize) -> bool {
     let Some(end) = addr.checked_add(size) else {
@@ -528,6 +493,7 @@ pub(super) fn readable_range(regions: &[MemoryRegion], addr: usize, size: usize)
 }
 
 /// 检查 `[addr, addr + size)` 是否落在指定路径的映射内（可选择要求可执行）。
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 #[lib_unknown_polymorphism::poly]
 pub(super) fn range_in_path(
     regions: &[MemoryRegion],
@@ -582,14 +548,14 @@ mod tests {
     #[test]
     fn parse_maps_parses_standard_lines_and_paths_with_spaces() {
         let text = maps_text(&[
-            "7f0000000000-7f0000001000 r-xp 00000000 fd:02 123 /data/app/libdemo.so",
-            "7f0000001000-7f0000002000 rw-p 00001000 00:00 0 [anon:dalvik-main space]",
-            "7f0000002000-7f0000003000 rwxp 00000000 00:00 0 /memfd:frida-helper (deleted)",
+            "70000000-70001000 r-xp 00000000 fd:02 123 /data/app/libdemo.so",
+            "70001000-70002000 rw-p 00001000 00:00 0 [anon:dalvik-main space]",
+            "70002000-70003000 rwxp 00000000 00:00 0 /memfd:frida-helper (deleted)",
         ]);
         let regions = parse_maps(text.as_bytes()).expect("maps should parse");
         assert_eq!(regions.len(), 3);
-        assert_eq!(regions[0].start, 0x7f00_0000_0000);
-        assert_eq!(regions[0].end, 0x7f00_0000_1000);
+        assert_eq!(regions[0].start, 0x7000_0000);
+        assert_eq!(regions[0].end, 0x7000_1000);
         assert!(regions[0].perms.read && regions[0].perms.exec && !regions[0].perms.write);
         assert_eq!(regions[0].offset, 0);
         assert_eq!(regions[0].dev_major, 0xfd);
@@ -616,6 +582,7 @@ mod tests {
         assert!(parse_maps(b"not-a-mapping\n").is_none());
         assert!(parse_maps(b"1000-2000 rw-p\n").is_none());
         assert!(parse_maps(b"2000-1000 rw-p 0 00:00 0\n").is_none());
+        assert!(parse_maps(b"1000-1000 rw-p 0 00:00 0\n").is_none());
         assert!(parse_maps(b"1000-2000 rwq- 0 00:00 0\n").is_none());
     }
 

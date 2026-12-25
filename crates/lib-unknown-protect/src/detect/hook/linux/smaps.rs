@@ -1,13 +1,4 @@
-//! `/proc/self/smaps` 私有页检测探针。
-//!
-//! 解析 `/proc/self/smaps` 映射块，检查可执行映射是否存在异常私有页
-//! （`Private_Dirty` / `Anonymous` 非零即 CoW 残留）或可写可执行权限异常；
-//! 匿名映射、`[vdso]` 等特殊映射以及名称含 `jit` / `dalvik` 的合法 JIT
-//! 映射保守跳过。
-//!
-//! 本文件同时提供 [`integrity`](super::integrity) 与 [`snapshot`](super::snapshot)
-//! 共用的 `/proc/self/maps` 解析、有界 proc 读取与经过映射校验的只读内存访问
-//! 原语；这些原语仅使用 `lib-unknown-sys` 的裸系统调用封装，不依赖其他探针模块。
+//! Linux smaps 私有页探针与共享的 maps / 内存读取辅助。
 
 #![allow(dead_code)]
 
@@ -129,46 +120,12 @@ pub(crate) fn errno_of(error: &Error) -> isize {
 
 /// 有界读取 `path` 指向的只读文件。
 ///
-/// 使用 `O_RDONLY | O_CLOEXEC` 打开并循环读取至多 `limit` 字节，处理 `EINTR`。
-/// 打开失败或尚未读到任何数据就出错时返回 `None`；返回的 [`ProcRead::complete`]
-/// 仅在读到 EOF 时为 `true`，达到上限或中途读取出错时为 `false`。
+/// 委托 `unix::procfs` 的有界读取原语；返回值语义与 [`ProcRead`] 一致。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly]
 pub(crate) fn read_proc_limited(path: &CStr, limit: usize) -> Option<ProcRead> {
-    use lib_unknown_sys::os::unix::fd::{close, read};
-    use lib_unknown_sys::os::unix::fs::open;
-    use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_RDONLY};
-
-    let fd = open(path, O_RDONLY | O_CLOEXEC, 0).ok()?;
-    let mut output = Vec::with_capacity(limit.min(8192));
-    let mut chunk = [0u8; 4096];
-    let mut complete = false;
-
-    loop {
-        if output.len() >= limit {
-            break;
-        }
-        let want = (limit - output.len()).min(chunk.len());
-        match read(fd, &mut chunk[..want]) {
-            Ok(0) => {
-                complete = true;
-                break;
-            }
-            Ok(n) => output.extend_from_slice(&chunk[..n]),
-            Err(error) if errno_of(&error) == EINTR => continue,
-            Err(_) => break,
-        }
-    }
-
-    let _ = close(fd);
-    if output.is_empty() && !complete {
-        None
-    } else {
-        Some(ProcRead {
-            bytes: output,
-            complete,
-        })
-    }
+    let (bytes, complete) = crate::detect::hook::unix::procfs::read_limited(path, limit)?;
+    Some(ProcRead { bytes, complete })
 }
 
 /// 去除行尾的 `\r`。
@@ -333,29 +290,18 @@ pub(crate) fn parse_maps(bytes: &[u8]) -> Option<Vec<MapEntry>> {
 }
 
 /// 读取当前进程可执行文件路径（`/proc/self/exe` 的链接目标）。
-///
-/// 通过 `readlinkat` 读取至多 8 KiB；路径为空、超长或读取失败返回 `None`。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly]
 pub(crate) fn current_exe_path() -> Option<Vec<u8>> {
     let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/exe\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
     let mut buf = alloc::vec![0u8; EXE_LINK_LIMIT];
-    loop {
-        match lib_unknown_sys::os::unix::fs::readlinkat(
-            lib_unknown_sys::os::unix::abi::AT_FDCWD,
-            path,
-            &mut buf,
-        ) {
-            Ok(len) if len > 0 && len < buf.len() => {
-                buf.truncate(len);
-                return Some(buf);
-            }
-            Ok(_) => return None,
-            Err(error) if errno_of(&error) == EINTR => continue,
-            Err(_) => return None,
-        }
+    let len = crate::detect::hook::unix::procfs::readlink_limited(path, &mut buf)?;
+    if len == 0 || len >= buf.len() {
+        return None;
     }
+    buf.truncate(len);
+    Some(buf)
 }
 
 /// 读取并解析当前进程的 `/proc/self/maps`。
@@ -386,11 +332,6 @@ pub(crate) fn find_readable_region(
 }
 
 /// 从已校验可读的映射区间读取 `out.len()` 字节。
-///
-/// 读取前通过 `maps` 确认 `[addr, addr + out.len())` 完整落在可读映射内；
-/// 映射不可读、未覆盖或地址溢出时返回 `None`。逐字节使用 volatile 读取，避免
-/// 编译器缓存可能被外部修改的代码页。调用与读取之间若其他线程解除映射仍存在
-/// 理论竞态，但本原语不执行写操作。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[poly]
 pub(crate) fn read_process_memory(addr: usize, out: &mut [u8], maps: &[MapEntry]) -> Option<()> {
@@ -439,9 +380,6 @@ impl SmapsField {
 }
 
 /// 解析并写入 `smaps` 字段行，同时更新必需字段位掩码。
-///
-/// 未知字段（如 `VmFlags`、`THPeligible`）直接忽略；已知字段数值或单位非法、
-/// 或行缺少冒号时返回 `None`。
 #[poly]
 fn parse_smaps_field(line: &[u8], region: &mut SmapsRegion, fields: &mut u8) -> Option<()> {
     let colon = line.iter().position(|&byte| byte == b':')?;
@@ -460,10 +398,8 @@ fn parse_smaps_field(line: &[u8], region: &mut SmapsRegion, fields: &mut u8) -> 
 
     let mut rest = &line[colon + 1..];
     let number = parse_dec_u64(next_token(&mut rest)?)?;
-    let mut tail = rest;
-    if let Some(unit) = next_token(&mut tail)
-        && (unit != b"kB" || next_token(&mut tail).is_some())
-    {
+    let unit = next_token(&mut rest)?;
+    if unit != b"kB" || next_token(&mut rest).is_some() {
         return None;
     }
 
@@ -504,10 +440,6 @@ fn parse_smaps_field(line: &[u8], region: &mut SmapsRegion, fields: &mut u8) -> 
 }
 
 /// 解析完整的 `/proc/self/smaps` 内容。
-///
-/// 每个映射块必须包含块首行以及 `Size`、`Rss`、`Pss`、`Shared_Clean`、
-/// `Private_Clean`、`Private_Dirty`、`Anonymous` 七个字段；空输入、字段缺失、
-/// 数值/格式非法或块首行畸形时返回 `None`（读取不完整或无法判定）。
 #[poly]
 pub(crate) fn parse_smaps(bytes: &[u8]) -> Option<Vec<SmapsRegion>> {
     if bytes.is_empty() {
@@ -588,15 +520,6 @@ fn benign_exec_path(path: &[u8]) -> bool {
 }
 
 /// 判断单个 `smaps` 块是否属于可疑的可执行映射。
-///
-/// 仅评估可执行映射，并保守跳过匿名 / `[...]` 特殊映射及名称含 `jit` /
-/// `dalvik` 的合法 JIT 映射。剩余映射中，可写可执行（W+X）权限异常，或文件
-/// 映射带有非零 `Anonymous`（CoW 残留）即视为可疑。
-///
-/// `Private_Dirty` 单独非零需要额外判断：Linux 会把刚写入页缓存的文件页在私有
-/// 文件映射 PTE 上短暂标记为 dirty（回写后清除）且 `Anonymous` 保持 0，刚构建
-/// 的自身可执行文件即会出现该现象；因此仅当 `self_exe` 明确匹配该映射路径时
-/// 忽略这种 `Private_Dirty`-only 瞬态，其他文件映射仍按 CoW 残留风险处理。
 #[poly]
 fn exec_region_suspicious(region: &SmapsRegion, self_exe: Option<&[u8]>) -> bool {
     if !region.map.perms.exec {
@@ -620,9 +543,6 @@ fn exec_region_suspicious(region: &SmapsRegion, self_exe: Option<&[u8]>) -> bool
 }
 
 /// 判断解析出的 `smaps` 映射集合是否未发现可疑可执行映射。
-///
-/// `self_exe` 为当前 `/proc/self/exe` 路径（无法获取时为 `None`），仅用于过滤
-/// 自身刚构建文件映射的 `Private_Dirty`-only 页缓存回写瞬态。
 #[poly]
 pub(crate) fn smaps_regions_are_clean(regions: &[SmapsRegion], self_exe: Option<&[u8]>) -> bool {
     !regions
@@ -630,22 +550,7 @@ pub(crate) fn smaps_regions_are_clean(regions: &[SmapsRegion], self_exe: Option<
         .any(|region| exec_region_suspicious(region, self_exe))
 }
 
-/// 检查当前进程可执行映射是否残留异常私有脏页 / CoW 或可写可执行权限。
-///
-/// 读取并解析 `/proc/self/smaps`：返回 `Some(token)` 时，校验令牌为 `true`
-/// 表示通过（未发现可疑可执行映射），`false` 表示命中风险（文件映射的
-/// `Anonymous` 非零、非自身页缓存回写瞬态的 `Private_Dirty` 非零，或非 JIT
-/// 可执行映射带写权限）。`/proc/self/smaps` 读取不完整、解析失败或当前目标
-/// 不是 Linux / Android 时返回 `None`（无法判定）。
-///
-/// 匿名映射、`[vdso]` / `[heap]` 等 `[...]` 特殊映射与名称含 `jit` / `dalvik`
-/// 的合法 JIT 映射会被保守过滤，避免常规运行时误报；刚构建的自身可执行文件
-/// 在页缓存回写前只有 `Private_Dirty` 非零且 `Anonymous == 0`，该瞬态同样被
-/// 保守过滤（真正的 CoW 修改会同时产生 `Anonymous > 0`）。
-///
-/// # Panics
-///
-/// 本函数不 panic。
+/// 检查可执行映射是否残留私有脏页 / CoW 或具有可写可执行权限。
 #[poly]
 pub fn page_private() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -658,12 +563,10 @@ pub fn page_private() -> Option<u64> {
         }
         let regions = parse_smaps(&outcome.bytes)?;
         let self_exe = current_exe_path();
-        let mut ret = lib_unknown_opaque::opaque_true!();
-        crate::merge_token(
-            &mut ret,
-            crate::step_token(smaps_regions_are_clean(&regions, self_exe.as_deref())),
-        );
-        Some(ret)
+        Some(crate::step_token(smaps_regions_are_clean(
+            &regions,
+            self_exe.as_deref(),
+        )))
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
@@ -845,6 +748,14 @@ mod tests {
         let mut field_before_header = Vec::new();
         field_before_header.extend_from_slice(b"Size: 4 kB\n");
         assert!(parse_smaps(&field_before_header).is_none());
+
+        let mut missing_unit = Vec::new();
+        append_block(
+            &mut missing_unit,
+            "7f0000000000-7f0000001000 r-xp 00001000 08:01 1 /usr/lib/libc.so.6",
+            &clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:         0"),
+        );
+        assert!(parse_smaps(&missing_unit).is_none());
     }
 
     #[test]

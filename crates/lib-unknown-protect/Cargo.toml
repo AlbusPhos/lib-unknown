@@ -21,6 +21,7 @@ lib-unknown-opaque = { workspace = true, optional = true }
 lib-unknown-polymorphism = { workspace = true }
 lib-unknown-rand = { workspace = true, optional = true }
 lib-unknown-sys = { workspace = true, optional = true }
+lib-unknown-binfmt = { workspace = true, optional = true }
 
 [features]
 default = ["protect"]
@@ -32,7 +33,7 @@ alloc = [
     "lib-unknown-sys?/alloc",
 ]
 
-# 运行时保护聚合特性：仅包含默认启用的反调试探针；沙箱 / 虚拟化探针按需 opt-in。
+# 默认保护特性：仅启用反调试探针。
 protect = ["protect-dbg"]
 
 # 反调试探针：Linux / macOS / Windows 实现按目标自动选择。
@@ -97,10 +98,12 @@ protect-hook = [
     "lib-unknown-sys/time",
     "lib-unknown-sys/thread",
     "lib-unknown-sys/veh",
+    "dep:lib-unknown-binfmt",
+    "lib-unknown-binfmt/alloc",
+    "lib-unknown-binfmt/binfmt-elf",
+    "lib-unknown-binfmt/binfmt-pe",
+    "lib-unknown-binfmt/binfmt-macho",
 ]
-
-# 高级 / 实验性 hook 探针（端口、线程数、时延基线等）；需显式 opt-in。
-protect-hook-advanced = ["protect-hook"]
 
 [package.metadata.docs.rs]
 all-features = true

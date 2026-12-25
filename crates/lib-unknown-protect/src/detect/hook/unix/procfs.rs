@@ -7,10 +7,6 @@ use core::ffi::CStr;
 use lib_unknown_polymorphism::poly;
 
 /// 目标平台是否支持 `lib-unknown-sys` 的 Unix 文件系统封装。
-///
-/// 与 `lib-unknown-sys` 的 `os` 模块目标门控保持一致：Linux / Android 的
-/// 受支持架构以及 macOS x86_64 / aarch64；其余目标（包括非 Unix 目标）返回
-/// `None` 的降级实现，保证跨平台可编译。
 #[cfg(any(
     all(
         any(target_os = "linux", target_os = "android"),
@@ -76,6 +72,27 @@ mod imp {
         }
     }
 
+    /// 有界读取普通文件全文；详见父模块 [`super::read_regular_file_limited`]。
+    #[poly]
+    pub(super) fn read_regular_file_limited(path: &str, limit: usize) -> Option<Vec<u8>> {
+        if path.is_empty() || path.as_bytes().contains(&0) {
+            return None;
+        }
+        let mut raw = Vec::with_capacity(path.len() + 1);
+        raw.extend_from_slice(path.as_bytes());
+        raw.push(0);
+        let c_path = CStr::from_bytes_with_nul(&raw).ok()?;
+        let metadata = lib_unknown_sys::fs::metadata(c_path).ok()?;
+        if !metadata.is_file() || metadata.is_empty() || metadata.len() > limit as u64 {
+            return None;
+        }
+        let (bytes, complete) = read_limited(c_path, limit)?;
+        if !complete || bytes.len() as u64 != metadata.len() {
+            return None;
+        }
+        Some(bytes)
+    }
+
     /// 有界读取符号链接目标；详见父模块 [`super::readlink_limited`]。
     #[poly]
     pub(super) fn readlink_limited(path: &CStr, buf: &mut [u8]) -> Option<usize> {
@@ -122,35 +139,30 @@ mod imp {
         let _ = (path, buf);
         None
     }
+
+    #[poly]
+    pub(super) fn read_regular_file_limited(path: &str, limit: usize) -> Option<Vec<u8>> {
+        let _ = (path, limit);
+        None
+    }
 }
 
 /// 从路径读取至多 `limit` 字节，返回 `(内容, 是否读到 EOF)`。
-///
-/// 以 `O_RDONLY | O_CLOEXEC` 打开路径，读取循环对 `EINTR` 重试，并在达到
-/// `limit` 字节时停止。返回值语义：
-///
-/// - `Some((bytes, true))`：在达到上限前读到 EOF，内容完整（空文件返回空
-///   `Vec` 且 `complete == true`）；
-/// - `Some((bytes, false))`：达到 `limit` 上限或读取中途出错，内容可能不完整
-///   （已读到的部分仍会返回）；
-/// - `None`：打开失败，或尚未读到任何数据就出错/达到上限（例如 `limit == 0`），
-///   或目标平台不支持 Unix 文件系统封装。
-///
-/// 调用方若需要完整内容，必须检查 `complete == true`；不完整内容不得视为通
-/// 过。
 #[poly]
 pub(crate) fn read_limited(path: &CStr, limit: usize) -> Option<(Vec<u8>, bool)> {
     imp::read_limited(path, limit)
 }
 
 /// 读取符号链接目标至多 `buf.len()` 字节，返回写入的字节数（不含 NUL）。
-///
-/// 打开/读取失败或目标平台不支持 Unix 文件系统封装时返回 `None`；`EINTR`
-/// 自动重试。返回值等于 `buf.len()` 时路径可能被截断，需要完整结果的调用方
-/// 应视为无法判定或扩大缓冲区后重试。
 #[poly]
 pub(crate) fn readlink_limited(path: &CStr, buf: &mut [u8]) -> Option<usize> {
     imp::readlink_limited(path, buf)
+}
+
+/// 有界读取路径指向的常规文件全文（要求读到 EOF 且大小不超过 `limit`）。
+#[poly]
+pub(crate) fn read_regular_file_limited(path: &str, limit: usize) -> Option<Vec<u8>> {
+    imp::read_regular_file_limited(path, limit)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]

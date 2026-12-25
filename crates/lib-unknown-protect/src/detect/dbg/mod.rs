@@ -2,28 +2,139 @@
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为 `lib-unknown-opaque` 的不透明谓词令牌，
 //! 经校验后布尔值为 `true` 表示检查通过、无风险，`false` 表示命中风险；
-//! `None` 表示当前环境无法判定。聚合函数 [`check()`](check) 在没有任何探针可判定时
-//! 同样返回 `None`，调用方不应把 `None` 当作「检查通过」。平台实现按目标自动选择：
+//! `None` 表示当前环境无法判定。聚合函数 [聚合函数 check](crate::detect::dbg::check)
+//! 在没有任何探针可判定时同样返回 `None`，调用方不应把 `None` 当作「检查通过」。
+//! 平台实现按目标自动选择：
 //!
 //! - Linux / Android：`TracerPid`、`wchan`、可疑映射库、注入环境变量；`ptrace`
-//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与 [`check()`](check) 聚合；
+//!   探针需要 fork 子进程并要求单线程启动阶段，只能单独调用，不参与
+//!   [聚合函数 check](crate::detect::dbg::check) 聚合；
 //! - Windows：`IsDebuggerPresent`、远程调试器、调试端口 / 对象 / 标志、
 //!   PEB `BeingDebugged` / `NtGlobalFlag`、硬件断点；
 //! - 其它 Unix：注入环境变量探针（macOS 额外检查 `DYLD_INSERT_LIBRARIES`）。
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )
+))]
 use lib_unknown_hide::hide_bytes;
-#[cfg(any(unix, windows))]
+#[cfg(any(
+    all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    ),
+    windows
+))]
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 mod linux;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 pub use linux::{ptrace_traceme, suspicious_dylibs, tracer_pid, wchan};
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    ))
+))]
+mod linux_fallback {
+    //! 不受 `lib-unknown-sys` 支持的 Linux / Android 架构上的降级探针。
+
+    use lib_unknown_polymorphism::poly;
+
+    /// 读取 `TracerPid`（当前架构不支持，返回 `None`）。
+    #[poly]
+    pub fn tracer_pid() -> Option<u64> {
+        None
+    }
+
+    /// 读取 `wchan`（当前架构不支持，返回 `None`）。
+    #[poly]
+    pub fn wchan() -> Option<u64> {
+        None
+    }
+
+    /// 扫描 `/proc/self/maps` 可疑映射（当前架构不支持，返回 `None`）。
+    #[poly]
+    pub fn suspicious_dylibs() -> Option<u64> {
+        None
+    }
+
+    /// `ptrace_traceme`（当前架构不支持，返回 `None`）。
+    #[poly]
+    pub fn ptrace_traceme() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    ))
+))]
+pub use linux_fallback::{ptrace_traceme, suspicious_dylibs, tracer_pid, wchan};
 
 #[cfg(windows)]
 pub use windows::{
@@ -45,44 +156,86 @@ pub use windows::{
 /// Unix 上 `lib_unknown_sys::env::var` 直接遍历进程的 `environ`，调用期间由其
 /// 他线程执行 `setenv` / `unsetenv` 属于数据竞争。调用方必须保证读取期间没有
 /// 其他线程修改环境变量（Windows 读取环境块快照，不受影响）。
-#[cfg(unix)]
 #[poly]
 pub fn env() -> Option<u64> {
-    // 可判定时返回 `Some(is_enabled)`：非空值为已启用，缺失或空值为未启用，
-    // 非 UTF-8 值按「已启用」保守处理，其余错误（如 `environ` 不可读）视为
-    // 无法判定。
-    let is_set = |name: &[u8]| -> Option<bool> {
-        let name = core::str::from_utf8(name).ok()?;
-        env_injection_enabled(lib_unknown_sys::env::var(name))
-    };
-    #[cfg(target_os = "macos")]
-    let names: [&[u8]; 7] = [
-        &hide_bytes!(b"LD_PRELOAD")[..],
-        &hide_bytes!(b"LD_AUDIT")[..],
-        &hide_bytes!(b"LD_DEBUG")[..],
-        &hide_bytes!(b"FRIDA_SERVER")[..],
-        &hide_bytes!(b"_JAVA_OPTIONS")[..],
-        &hide_bytes!(b"QEMU_SET_ENV")[..],
-        &hide_bytes!(b"DYLD_INSERT_LIBRARIES")[..],
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let names: [&[u8]; 6] = [
-        &hide_bytes!(b"LD_PRELOAD")[..],
-        &hide_bytes!(b"LD_AUDIT")[..],
-        &hide_bytes!(b"LD_DEBUG")[..],
-        &hide_bytes!(b"FRIDA_SERVER")[..],
-        &hide_bytes!(b"_JAVA_OPTIONS")[..],
-        &hide_bytes!(b"QEMU_SET_ENV")[..],
-    ];
-    let mut ret = opaque_true!();
-    let mut decided = false;
-    for name in names {
-        if let Some(set) = is_set(name) {
-            decided = true;
-            crate::merge_token(&mut ret, crate::step_token(!set));
+    #[cfg(all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    ))]
+    {
+        // 可判定时返回 `Some(is_enabled)`：非空值为已启用，缺失或空值为未启用，
+        // 非 UTF-8 值按「已启用」保守处理，其余错误（如 `environ` 不可读）视为
+        // 无法判定。
+        let is_set = |name: &[u8]| -> Option<bool> {
+            let name = core::str::from_utf8(name).ok()?;
+            env_injection_enabled(lib_unknown_sys::env::var(name))
+        };
+        #[cfg(target_os = "macos")]
+        let names: [&[u8]; 7] = [
+            &hide_bytes!(b"LD_PRELOAD")[..],
+            &hide_bytes!(b"LD_AUDIT")[..],
+            &hide_bytes!(b"LD_DEBUG")[..],
+            &hide_bytes!(b"FRIDA_SERVER")[..],
+            &hide_bytes!(b"_JAVA_OPTIONS")[..],
+            &hide_bytes!(b"QEMU_SET_ENV")[..],
+            &hide_bytes!(b"DYLD_INSERT_LIBRARIES")[..],
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let names: [&[u8]; 6] = [
+            &hide_bytes!(b"LD_PRELOAD")[..],
+            &hide_bytes!(b"LD_AUDIT")[..],
+            &hide_bytes!(b"LD_DEBUG")[..],
+            &hide_bytes!(b"FRIDA_SERVER")[..],
+            &hide_bytes!(b"_JAVA_OPTIONS")[..],
+            &hide_bytes!(b"QEMU_SET_ENV")[..],
+        ];
+        let mut ret = opaque_true!();
+        let mut decided = false;
+        for name in names {
+            if let Some(set) = is_set(name) {
+                decided = true;
+                crate::merge_token(&mut ret, crate::step_token(!set));
+            }
         }
+        if decided { Some(ret) } else { None }
     }
-    if decided { Some(ret) } else { None }
+    #[cfg(not(all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    )))]
+    {
+        None
+    }
 }
 
 /// 把环境变量读取结果映射为「是否检测到注入启用」。
@@ -92,7 +245,25 @@ pub fn env() -> Option<u64> {
 /// - `Ok(None)`：变量未设置（`Some(false)`）；
 /// - `Err(InvalidData)`：值不是合法 UTF-8，保守视为已启用（`Some(true)`）；
 /// - 其它错误：无法判定（`None`）。
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )
+))]
 #[poly]
 fn env_injection_enabled(
     result: Result<Option<alloc::string::String>, lib_unknown_sys::io::Error>,
@@ -127,13 +298,40 @@ fn env_injection_enabled(
 #[must_use]
 #[poly]
 pub fn check(n: u8) -> Option<u64> {
-    #[cfg(unix)]
+    #[cfg(all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    ))]
     {
         use lib_unknown_rand::core::shuffle;
 
         let mut ret = opaque_true!();
         let mut decided = false;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ))]
         {
             if let Some(token) = linux::tracer_pid() {
                 crate::merge_token(&mut ret, token);
@@ -149,7 +347,16 @@ pub fn check(n: u8) -> Option<u64> {
                 }
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        )))]
         {
             let _ = n;
             let mut supplemental = [env];
@@ -189,7 +396,28 @@ pub fn check(n: u8) -> Option<u64> {
         }
         if decided { Some(ret) } else { None }
     }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(any(
+        all(
+            unix,
+            any(
+                all(
+                    any(target_os = "linux", target_os = "android"),
+                    any(
+                        target_arch = "x86_64",
+                        target_arch = "x86",
+                        target_arch = "aarch64",
+                        target_arch = "riscv64",
+                        target_arch = "loongarch64"
+                    )
+                ),
+                all(
+                    target_os = "macos",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            )
+        ),
+        windows
+    )))]
     {
         let _ = n;
         None
@@ -211,7 +439,25 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    ))]
     #[test]
     fn env_injection_mapping_handles_values_and_errors() {
         use lib_unknown_sys::io::{Error, ErrorKind};

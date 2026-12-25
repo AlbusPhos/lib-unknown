@@ -12,6 +12,8 @@
 //! 两种视图共享布局常量、哈希/版本匹配与地址运算；格式支持 ELF32/ELF64 小端
 //! （x86、x86_64、ARM、AArch64、RV64、LoongArch64），不支持大端与其他机器。
 
+use lib_unknown_polymorphism::poly;
+
 #[cfg(feature = "alloc")]
 pub mod file;
 pub mod memory;
@@ -159,6 +161,7 @@ pub enum Class {
 impl Class {
     /// 单个机器字字节数。
     #[must_use]
+    #[poly]
     pub const fn word_size(self) -> usize {
         match self {
             Self::Elf32 => 4,
@@ -168,12 +171,14 @@ impl Class {
 
     /// 是否为 64 位。
     #[must_use]
+    #[poly]
     pub const fn is_64(self) -> bool {
         matches!(self, Self::Elf64)
     }
 
     /// 程序头最小字节数。
     #[must_use]
+    #[poly]
     pub const fn phdr_size(self) -> usize {
         match self {
             Self::Elf32 => 32,
@@ -183,6 +188,7 @@ impl Class {
 
     /// 节头最小字节数。
     #[must_use]
+    #[poly]
     pub const fn shdr_size(self) -> usize {
         match self {
             Self::Elf32 => 40,
@@ -192,6 +198,7 @@ impl Class {
 
     /// 动态段条目最小字节数。
     #[must_use]
+    #[poly]
     pub const fn dynamic_entry_size(self) -> usize {
         match self {
             Self::Elf32 => 8,
@@ -201,6 +208,7 @@ impl Class {
 
     /// 符号条目最小字节数。
     #[must_use]
+    #[poly]
     pub const fn symbol_size(self) -> usize {
         match self {
             Self::Elf32 => 16,
@@ -210,6 +218,7 @@ impl Class {
 
     /// REL/RELA 条目最小字节数。
     #[must_use]
+    #[poly]
     pub const fn reloc_entry_size(self, is_rela: bool) -> usize {
         match (self, is_rela) {
             (Self::Elf32, true) => 12,

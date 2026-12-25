@@ -1,8 +1,4 @@
-//! GOT/PLT 槽校验探针。
-//!
-//! 通过动态段解析 `DT_JMPREL` / `DT_RELA` 中的 `JUMP_SLOT` 与 `GLOB_DAT` 槽，
-//! 读取运行期槽值并判断目标映射与符号地址是否合法。所有无法可靠判定的情况
-//! 返回 `None` 或标记为不确定，不把未知状态当成检查通过。
+//! Linux / Android ELF GOT/PLT 槽校验探针。
 
 #![allow(dead_code)]
 
@@ -14,7 +10,7 @@ use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
 use super::super::contracts::{MemoryRegion, RegionKind};
-use super::super::unix::elf::{self, ElfImage, ElfSymbol, SymbolMatch};
+use lib_unknown_binfmt::elf::SymbolMatch;
 
 /// 单个槽值所在映射的粗分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +44,12 @@ pub(crate) struct SlotObservation {
     pub(crate) value: usize,
     pub(crate) weak_symbol: bool,
     pub(crate) symbol_ifunc: bool,
+    pub(crate) target_ifunc: bool,
     pub(crate) symbol_versioned: bool,
-    pub(crate) plt_range: Option<Range<usize>>,
+    pub(crate) plt_ranges: Vec<Range<usize>>,
     pub(crate) self_match: Option<SymbolMatch>,
     pub(crate) region_profile: RegionProfile,
+    pub(crate) target_executable: bool,
     pub(crate) target_same_module: bool,
     pub(crate) target_allowed: bool,
     pub(crate) target_ambiguous: bool,
@@ -198,9 +196,10 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
             SlotVerdict::Inconclusive
         };
     }
-    if let Some(plt) = &observation.plt_range
-        && observation.value >= plt.start
-        && observation.value < plt.end
+    if observation
+        .plt_ranges
+        .iter()
+        .any(|plt| observation.value >= plt.start && observation.value < plt.end)
     {
         return SlotVerdict::LazyBinding;
     }
@@ -212,8 +211,20 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
     if observation.target_ambiguous {
         return SlotVerdict::Inconclusive;
     }
-    let conservative =
-        observation.weak_symbol || observation.symbol_ifunc || observation.symbol_versioned;
+    if observation.symbol_ifunc || observation.target_ifunc {
+        // GNU IFUNC 的 GOT 槽在运行期被 loader 解析为 resolver 返回的实现地址，
+        // 与磁盘符号表中的 resolver 地址不同；只要目标仍位于允许模块的可执行
+        // 文件映射内且不是风险映射，就视为合法解析（不调用 resolver）。
+        return if observation.target_allowed
+            && observation.target_executable
+            && observation.region_profile == RegionProfile::ModuleFile
+        {
+            SlotVerdict::Clean
+        } else {
+            SlotVerdict::Inconclusive
+        };
+    }
+    let conservative = observation.weak_symbol || observation.symbol_versioned;
     if observation.target_same_module {
         match observation.self_match {
             Some(SymbolMatch::Match) => SlotVerdict::Clean,
@@ -243,59 +254,85 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 #[allow(unused_imports)]
 pub(crate) use platform::{got_report, got_with_allowed};
 
-/// 把扫描报告归并为探针令牌：命中风险优先返回 `false`，存在不确定或无槽位时返回 `None`。
+/// 将扫描报告转换为探针令牌：有风险返回 `false`，存在不确定或无槽位时返回 `None`。
 #[poly]
 fn finish_report(report: &GotReport) -> Option<u64> {
     if report.risky > 0 {
-        let mut ret = crate::step_token(true);
-        crate::merge_token(&mut ret, crate::step_token(false));
-        return Some(ret);
+        return Some(crate::step_token(false));
     }
     if report.inconclusive > 0 || report.slots == 0 || report.parsed_modules == 0 {
         return None;
     }
-    let mut ret = crate::step_token(true);
-    crate::merge_token(&mut ret, crate::step_token(true));
-    Some(ret)
+    Some(crate::step_token(true))
 }
 
-/// 校验当前进程函数的 GOT/PLT 槽是否被重定向到非法目标。
-///
-/// 返回 `Some(token)` 时经 `verify` 解码：`true` 表示未发现风险，`false` 表示
-/// 命中匿名可执行/私有 RWX/memfd/deleted/unmapped 目标或明确符号不匹配等风险；
-/// 返回 `None` 表示当前平台不支持、无法读取 maps/ELF/内存，或存在无法可靠判断
-/// 的槽位。本函数不 panic。
+/// 校验当前进程 GOT/PLT 槽是否被重定向到非法目标。
 #[poly]
 pub fn got() -> Option<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ))]
     {
         platform::got_impl()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    )))]
     {
         None
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
 mod platform {
     use super::*;
     use alloc::collections::BTreeMap;
-    use alloc::ffi::CString;
     use alloc::vec;
     use core::ffi::CStr;
 
-    use lib_unknown_sys::fs as sysfs;
     use lib_unknown_sys::os::unix::abi::RawFd;
     use lib_unknown_sys::os::unix::fd::{close, lseek, read};
     use lib_unknown_sys::os::unix::fs::open;
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_RDONLY, SEEK_SET};
 
     use super::super::super::unix::maps;
+    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol};
 
     const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -319,7 +356,7 @@ mod platform {
         base: usize,
         image: ElfImage,
         symbols: BTreeMap<Vec<u8>, Vec<ElfSymbol>>,
-        plt_range: Option<Range<usize>>,
+        plt_ranges: Vec<Range<usize>>,
     }
 
     #[derive(Clone, Copy, Debug, Default)]
@@ -425,12 +462,7 @@ mod platform {
 
     #[poly]
     fn read_module_bytes(path: &str) -> Option<Vec<u8>> {
-        let path = CString::new(path.as_bytes()).ok()?;
-        let metadata = sysfs::metadata(path.as_c_str()).ok()?;
-        if !metadata.file_type().is_file() || metadata.len() > MAX_ELF_BYTES {
-            return None;
-        }
-        sysfs::read(path.as_c_str()).ok()
+        crate::detect::hook::unix::procfs::read_regular_file_limited(path, MAX_ELF_BYTES as usize)
     }
 
     #[poly]
@@ -452,7 +484,7 @@ mod platform {
                 inconclusive += 1;
                 continue;
             };
-            let Some(image) = elf::parse_elf(&bytes) else {
+            let Some(image) = ElfImage::parse(&bytes) else {
                 inconclusive += 1;
                 continue;
             };
@@ -462,9 +494,7 @@ mod platform {
                 let Some(region) = regions.get(region_index) else {
                     continue;
                 };
-                if let Some(candidate) =
-                    elf::load_bias_for_region(&image, region.start, region.offset)
-                {
+                if let Some(candidate) = image.load_bias_for_region(region.start, region.offset) {
                     match base {
                         None => base = Some(candidate),
                         Some(existing) if existing == candidate => {}
@@ -480,8 +510,12 @@ mod platform {
                 inconclusive += 1;
                 continue;
             };
-            let symbols = elf::index_symbols(&image);
-            let plt_range = elf::plt_range(&image).and_then(|range| runtime_range(base, range));
+            let symbols = image.index_symbols();
+            let plt_ranges = image
+                .plt_ranges()
+                .into_iter()
+                .filter_map(|range| runtime_range(base, range))
+                .collect();
             parsed.push(ParsedModule {
                 path: record.path.clone(),
                 inode: record.inode,
@@ -490,7 +524,7 @@ mod platform {
                 base,
                 image,
                 symbols,
-                plt_range,
+                plt_ranges,
             });
         }
         (parsed, inconclusive)
@@ -505,13 +539,49 @@ mod platform {
     ) -> Option<SymbolMatch> {
         index
             .get(name)
-            .map(|candidates| elf::match_symbol_candidates(candidates, runtime_addr, base))
+            .map(|candidates| ElfImage::match_symbol_candidates(candidates, runtime_addr, base))
+    }
+
+    /// 判断运行时地址是否落在某个已解析模块任一 `PT_LOAD` 的内存范围
+    /// （含匿名 BSS 尾部）。返回唯一所属模块；多个模块重叠时返回 `Err(())`。
+    #[poly]
+    fn module_owner(modules: &[ParsedModule], addr: usize) -> Result<Option<&ParsedModule>, ()> {
+        let addr_u64 = u64::try_from(addr).map_err(|_| ())?;
+        let mut owner = None;
+        for module in modules {
+            let Ok(base) = u64::try_from(module.base).map_err(|_| ()) else {
+                continue;
+            };
+            for phdr in module.image.program_headers() {
+                if phdr.p_type != 1 || phdr.p_memsz == 0 {
+                    continue;
+                }
+                let Some(start) = base.checked_add(phdr.p_vaddr) else {
+                    continue;
+                };
+                let Some(end) = start.checked_add(phdr.p_memsz) else {
+                    continue;
+                };
+                if addr_u64 >= start && addr_u64 < end {
+                    if owner.is_some() {
+                        return Err(());
+                    }
+                    owner = Some(module);
+                    break;
+                }
+            }
+        }
+        Ok(owner)
     }
 
     #[poly]
     fn evaluate_module(module: &ParsedModule, context: &EvalContext<'_>) -> ModuleEval {
         let mut eval = ModuleEval::default();
-        for relocation in elf::got_relocations(&module.image) {
+        let Some(relocations) = module.image.got_relocations() else {
+            eval.inconclusive += 1;
+            return eval;
+        };
+        for relocation in relocations {
             eval.slots += 1;
             let Ok(rel_offset) = usize::try_from(relocation.offset) else {
                 eval.inconclusive += 1;
@@ -525,11 +595,11 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             };
-            let Some(symbol) = elf::symbol_at(&module.image, sym_index) else {
+            let Some(symbol) = module.image.symbol_at(sym_index) else {
                 eval.inconclusive += 1;
                 continue;
             };
-            let Some(name) = elf::symbol_name(&module.image, &symbol) else {
+            let Some(name) = module.image.symbol_name(&symbol) else {
                 eval.inconclusive += 1;
                 continue;
             };
@@ -543,13 +613,26 @@ mod platform {
             };
             let region = maps::region_of(context.regions, value);
             let kind = maps::classify_region(context.regions, value);
-            let region_profile = profile_region(region, kind);
+            let mut region_profile = profile_region(region, kind);
             let self_match = index_match(&module.symbols, name, value, module.base);
 
             let mut same_module = false;
             let mut target_allowed = false;
             let mut target_ambiguous = false;
             let mut target_match = None;
+            let owner = match module_owner(context.modules, value) {
+                Ok(owner) => owner,
+                Err(()) => {
+                    target_ambiguous = true;
+                    None
+                }
+            };
+            let target_ifunc = owner.is_some_and(|target| {
+                target
+                    .symbols
+                    .get(name)
+                    .is_some_and(|candidates| candidates.iter().any(|symbol| symbol.is_ifunc()))
+            });
             if let Some(target_region) = region {
                 let same_path = target_region
                     .path
@@ -557,16 +640,37 @@ mod platform {
                     .map(strip_deleted_suffix)
                     .map(|(trimmed, deleted)| !deleted && trimmed == module.path)
                     .unwrap_or(false);
-                if same_path {
+                // 共享库/可执行文件的最后一个 PT_LOAD 常含匿名 BSS 映射：地址
+                // 位于该模块 PT_LOAD 内存范围内时按模块数据目标处理，而不是把
+                // 所有匿名可写数据页都当作无法判定。
+                let owner_is_same = owner.is_some_and(|owner| owner.path == module.path);
+                if same_path || owner_is_same {
                     same_module = true;
                     target_allowed = true;
+                    if !target_region.perms.exec {
+                        region_profile = RegionProfile::ModuleFile;
+                    }
                     let inode_ok = target_region.inode == 0
                         || module.inode == 0
                         || target_region.inode == module.inode;
-                    let dev_ok = target_region.dev_major == module.dev_major
-                        && target_region.dev_minor == module.dev_minor;
+                    let dev_ok = target_region.inode == 0
+                        || (target_region.dev_major == module.dev_major
+                            && target_region.dev_minor == module.dev_minor);
                     if !inode_ok || !dev_ok {
                         target_ambiguous = true;
+                    }
+                } else if let Some(target_module) = owner {
+                    target_allowed = context
+                        .allowed
+                        .paths
+                        .iter()
+                        .any(|allowed| allowed == &target_module.path);
+                    if target_region.path.is_none() && !target_region.perms.exec {
+                        region_profile = RegionProfile::ModuleFile;
+                    }
+                    if !target_ambiguous {
+                        target_match =
+                            index_match(&target_module.symbols, name, value, target_module.base);
                     }
                 } else {
                     target_allowed = context.allowed.allows(target_region);
@@ -614,10 +718,12 @@ mod platform {
                 value,
                 weak_symbol: symbol.is_weak(),
                 symbol_ifunc: symbol.is_ifunc(),
+                target_ifunc,
                 symbol_versioned: symbol.is_versioned(),
-                plt_range: module.plt_range.clone(),
+                plt_ranges: module.plt_ranges.clone(),
                 self_match,
                 region_profile,
+                target_executable: region.is_some_and(|region| region.perms.exec),
                 target_same_module: same_module,
                 target_allowed,
                 target_ambiguous,
@@ -709,8 +815,8 @@ mod tests {
 
     fn mock_region(path: Option<&str>, read: bool, write: bool, exec: bool) -> MemoryRegion {
         MemoryRegion {
-            start: 0x7f00_0000_0000,
-            end: 0x7f00_0000_2000,
+            start: 0x7000_0000,
+            end: 0x7000_2000,
             perms: Perms {
                 read,
                 write,
@@ -727,13 +833,15 @@ mod tests {
 
     fn base_observation() -> SlotObservation {
         SlotObservation {
-            value: 0x7f00_0000_1000,
+            value: 0x7000_1000,
             weak_symbol: false,
             symbol_ifunc: false,
+            target_ifunc: false,
             symbol_versioned: false,
-            plt_range: None,
+            plt_ranges: Vec::new(),
             self_match: Some(SymbolMatch::Match),
             region_profile: RegionProfile::ModuleFile,
+            target_executable: true,
             target_same_module: true,
             target_allowed: true,
             target_ambiguous: false,
@@ -744,12 +852,12 @@ mod tests {
     #[test]
     fn lazy_plt_target_is_exempt() {
         let mut observation = base_observation();
-        observation.plt_range = Some(0x7f00_0000_1000..0x7f00_0000_1050);
-        observation.value = 0x7f00_0000_1006;
+        observation.plt_ranges.push(0x7000_1000..0x7000_1050);
+        observation.value = 0x7000_1006;
         assert_eq!(classify_slot(&observation), SlotVerdict::LazyBinding);
         // PLT 尾部之外不再豁免。
-        observation.value = 0x7f00_0000_1050;
-        observation.plt_range = None;
+        observation.value = 0x7000_1050;
+        observation.plt_ranges.clear();
         assert_ne!(classify_slot(&observation), SlotVerdict::LazyBinding);
     }
 
@@ -835,10 +943,6 @@ mod tests {
                 ..base_observation()
             },
             SlotObservation {
-                symbol_ifunc: true,
-                ..base_observation()
-            },
-            SlotObservation {
                 symbol_versioned: true,
                 ..base_observation()
             },
@@ -847,6 +951,26 @@ mod tests {
             observation.self_match = Some(SymbolMatch::Mismatch);
             assert_eq!(classify_slot(&observation), SlotVerdict::Inconclusive);
         }
+
+        let mut ifunc = SlotObservation {
+            symbol_ifunc: true,
+            ..base_observation()
+        };
+        ifunc.self_match = Some(SymbolMatch::Mismatch);
+        ifunc.target_match = Some(SymbolMatch::Unreliable);
+        assert_eq!(classify_slot(&ifunc), SlotVerdict::Clean);
+        ifunc.target_executable = false;
+        assert_eq!(classify_slot(&ifunc), SlotVerdict::Inconclusive);
+        ifunc.target_executable = true;
+        ifunc.region_profile = RegionProfile::Risky;
+        assert_eq!(classify_slot(&ifunc), SlotVerdict::Risk);
+
+        let mut target_ifunc = base_observation();
+        target_ifunc.target_ifunc = true;
+        target_ifunc.target_match = Some(SymbolMatch::Unreliable);
+        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Clean);
+        target_ifunc.target_allowed = false;
+        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Inconclusive);
 
         let mut unresolved = base_observation();
         unresolved.self_match = None;
@@ -918,6 +1042,15 @@ mod tests {
         assert_eq!(runtime_range(0x1000, 0..0x10), Some(0x1000..0x1010));
         assert_eq!(runtime_range(usize::MAX, 1..2), None);
         assert_eq!(runtime_range(0x1000, 0x10..0x10), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn got_is_decidable_and_clean_on_linux() {
+        use lib_unknown_opaque::verify;
+
+        let token = got().expect("GOT probe should be decidable on Linux");
+        assert!(verify(token).expect("token verifies").0);
     }
 
     #[test]

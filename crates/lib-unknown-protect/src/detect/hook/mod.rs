@@ -5,22 +5,19 @@
 //! 命中风险；`None` 表示平台不支持、权限不足或环境无法安全判定，调用方不得将
 //! `None` 当作检查通过。
 //!
-//! 本模块为默认关闭的高危对抗特性，需启用 `protect-hook`；高级/实验性探针需
-//! 额外启用 `protect-hook-advanced`。
+//! 本模块为默认关闭的高危对抗特性，需启用 `protect-hook`。
 //!
 //! # 探针分组
 //!
-//! - [`pattern`](crate::detect::hook::pattern)：平台无关的 patch 形态分类、跳转链解析、框架签名与 trampoline
+//! - [pattern 模块](crate::detect::hook::pattern)：平台无关的 patch 形态分类、跳转链解析、框架签名与 trampoline
 //!   验证纯逻辑原语；
-//! - [`unix`](crate::detect::hook::unix)：`/proc/self/maps`、fd、意外库与 DBI 痕迹（`protect-hook-advanced`
-//!   下额外提供端口、线程数与时延基线）；
-//! - [`linux`](crate::detect::hook::linux)：函数序言磁盘↔内存比对、内存快照基线、smaps 私有页与 GOT/PLT
+//! - [unix 模块](crate::detect::hook::unix)：`/proc/self/maps`、fd、意外库与 DBI 痕迹；
+//! - [linux 模块](crate::detect::hook::linux)：函数序言与全可执行段磁盘↔内存比对、smaps 私有页与 GOT/PLT
 //!   校验；
-//! - [`windows`](crate::detect::hook::windows)：ntdll/导出序言 diff、EAT/IAT 校验、私有可执行页与全 `.text`
-//!   完整性；
-//! - [`macos`](crate::detect::hook::macos)：Mach-O/`__TEXT`、断点字、trampoline、dyld 镜像、csops 与匿名
-//!   RWX；
-//! - [`android`](crate::detect::hook::android)：命名页、maps 特征、trampoline 与 PLT/GOT 三重校验。
+//! - [windows 模块](crate::detect::hook::windows)：ntdll/导出序言 diff、固定调试 API 清单完整性、EAT/IAT
+//!   校验、私有可执行页与全 `.text` 完整性；
+//! - [macos 模块](crate::detect::hook::macos)：`__TEXT` 权限、dyld 镜像与 csops；
+//! - [android 模块](crate::detect::hook::android)：命名页、maps 特征与 PLT/GOT 三重校验。
 //!
 //! 每个探针的详细语义、误报边界与验证状态见 `HOOK_PROBES.md`。
 
@@ -36,6 +33,7 @@ pub mod windows;
 
 pub use pattern::classify_patch;
 
+#[cfg(not(target_os = "macos"))]
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_rand as _;
@@ -46,18 +44,16 @@ use lib_unknown_sys as _;
 /// 按当前目标平台聚合核心探针，并从可判定的补充探针中随机抽取至多 `n` 个：
 ///
 /// - Linux：核心为 DBI 组合探针（maps/fd/意外库）与函数序言完整性；补充为
-///   smaps 私有页、内存快照基线与 GOT/PLT 校验；
+///   smaps 私有页、全可执行段完整性与 GOT/PLT 校验；
 /// - Android：核心为 DBI 组合探针、函数序言完整性与命名页；补充为 Android
-///   maps 特征、trampoline、PLT/GOT、smaps 私有页、内存快照基线与 GOT/PLT
-///   校验；
-/// - Windows：核心为 ntdll stub 与导出序言完整性；补充为 EAT、IAT、私有可执行
-///   页与全 `.text` 完整性；
+///   maps 特征、PLT/GOT、smaps 私有页、全可执行段完整性与 GOT/PLT 校验；
+/// - Windows：核心为 ntdll stub、导出序言与固定调试 API 清单完整性；补充为
+///   EAT、IAT、私有可执行页与全 `.text` 完整性；
 /// - macOS：委托 [`macos::check`]；
 /// - 其它目标：没有可判定探针，返回 `None`。
 ///
 /// 所有可判定探针令牌按逻辑与合并，任一探针命中风险则整体为 `false`；
 /// 不可判定的探针（`None`）不参与聚合；没有任何可判定探针时返回 `None`。
-/// `protect-hook-advanced` 下的实验性探针不进入本聚合，需要时单独调用。
 ///
 /// # Panics
 ///
@@ -80,7 +76,7 @@ pub fn check(n: u8) -> Option<u64> {
         }
         let mut supplemental: [fn() -> Option<u64>; 3] = [
             linux::smaps::page_private,
-            linux::snapshot::text_snapshot,
+            linux::integrity::text_integrity,
             linux::got::got,
         ];
         shuffle(&mut supplemental);
@@ -110,12 +106,11 @@ pub fn check(n: u8) -> Option<u64> {
             crate::merge_token(&mut ret, token);
             decided = true;
         }
-        let mut supplemental: [fn() -> Option<u64>; 6] = [
+        let mut supplemental: [fn() -> Option<u64>; 5] = [
             android::maps_features,
-            android::trampolines,
             android::plt_got,
             linux::smaps::page_private,
-            linux::snapshot::text_snapshot,
+            linux::integrity::text_integrity,
             linux::got::got,
         ];
         shuffle(&mut supplemental);
@@ -137,6 +132,7 @@ pub fn check(n: u8) -> Option<u64> {
         for token in [
             windows::exports::ntdll_stubs(),
             windows::exports::export_prologue(),
+            windows::exports::dbg_api_integrity(),
         ]
         .into_iter()
         .flatten()

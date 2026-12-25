@@ -48,10 +48,12 @@ pub struct MemorySymbol {
     pub is_ifunc: bool,
 }
 
+#[poly]
 fn word_size(is_64: bool) -> usize {
     if is_64 { 8 } else { 4 }
 }
 
+#[poly]
 fn read_u32_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u32> {
     let mut buf = [0u8; 4];
     if mem.read(addr, &mut buf)? == 4 {
@@ -61,6 +63,7 @@ fn read_u32_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u32> {
     }
 }
 
+#[poly]
 fn read_u16_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u16> {
     let mut buf = [0u8; 2];
     if mem.read(addr, &mut buf)? == 2 {
@@ -70,6 +73,7 @@ fn read_u16_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u16> {
     }
 }
 
+#[poly]
 fn read_u64_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u64> {
     let mut buf = [0u8; 8];
     if mem.read(addr, &mut buf)? == 8 {
@@ -79,6 +83,7 @@ fn read_u64_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u64> {
     }
 }
 
+#[poly]
 fn read_u8_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u8> {
     let mut buf = [0u8; 1];
     if mem.read(addr, &mut buf)? == 1 {
@@ -191,6 +196,7 @@ pub fn sysv_hash(name: &[u8]) -> u32 {
     hash
 }
 
+#[poly]
 fn symbol_name_matches<R: ReadAt + ?Sized>(
     mem: &R,
     image: &MemoryImage,
@@ -224,6 +230,7 @@ fn symbol_name_matches<R: ReadAt + ?Sized>(
     read_u8_at(mem, end) == Some(0)
 }
 
+#[poly]
 fn version_hidden<R: ReadAt + ?Sized>(mem: &R, image: &MemoryImage, index: usize) -> bool {
     if image.versym == 0 {
         return false;
@@ -237,6 +244,7 @@ fn version_hidden<R: ReadAt + ?Sized>(mem: &R, image: &MemoryImage, index: usize
     }
 }
 
+#[poly]
 fn symbol_name_offset<R: ReadAt + ?Sized>(
     mem: &R,
     image: &MemoryImage,
@@ -248,6 +256,7 @@ fn symbol_name_offset<R: ReadAt + ?Sized>(
     read_u32_at(mem, entry)
 }
 
+#[poly]
 fn gnu_lookup<R: ReadAt + ?Sized>(
     mem: &R,
     image: &MemoryImage,
@@ -317,6 +326,7 @@ fn gnu_lookup<R: ReadAt + ?Sized>(
     fallback
 }
 
+#[poly]
 fn sysv_lookup<R: ReadAt + ?Sized>(
     mem: &R,
     image: &MemoryImage,
@@ -362,6 +372,7 @@ fn sysv_lookup<R: ReadAt + ?Sized>(
     fallback
 }
 
+#[poly]
 fn finalize<R: ReadAt + ?Sized>(
     mem: &R,
     image: &MemoryImage,
@@ -524,21 +535,25 @@ pub fn read_debug_pointer<R: ReadAt + ?Sized>(mem: &R, dynamic: u64, is_64: bool
     None
 }
 
+#[poly]
 fn read_u16_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
     let mut buf = [0u8; 2];
     (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_u32_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_u64_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u64> {
     let mut buf = [0u8; 8];
     (reader.read(offset, &mut buf)? == 8).then_some(u64::from_le_bytes(buf))
 }
 
+#[poly]
 fn read_word_file<R: ReadAt + ?Sized>(reader: &R, offset: u64, is_64: bool) -> Option<u64> {
     if is_64 {
         read_u64_file(reader, offset)
@@ -555,6 +570,7 @@ struct FileHeader {
     phnum: u16,
 }
 
+#[poly]
 fn file_vaddr_to_offset<R: ReadAt + ?Sized>(
     reader: &R,
     header: &FileHeader,
@@ -786,5 +802,49 @@ mod tests {
             assert_ne!(gnu_hash(left), gnu_hash(right));
             assert_ne!(sysv_hash(left), sysv_hash(right));
         }
+    }
+    #[test]
+    fn parses_memory_dynamic_table_and_resolves_sysv_symbol() {
+        use crate::SliceReader;
+
+        let mut mem = [0u8; 0x500];
+        // PT_DYNAMIC at 0x100: Hash, Strtab, Strsz, Symtab, Syment, NULL.
+        let entries: [(u64, u64); 6] = [
+            (DT_HASH as u64, 0x400),
+            (DT_STRTAB as u64, 0x200),
+            (DT_STRSZ as u64, 16),
+            (DT_SYMTAB as u64, 0x300),
+            (DT_SYMENT as u64, 24),
+            (DT_NULL as u64, 0),
+        ];
+        for (index, (tag, value)) in entries.iter().enumerate() {
+            let base = 0x100 + index * 16;
+            mem[base..base + 8].copy_from_slice(&tag.to_le_bytes());
+            mem[base + 8..base + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        mem[0x200..0x205].copy_from_slice(b"\0foo\0");
+        // SysV hash: nbucket=1, nchain=2, bucket[0]=1, chain[1]=0.
+        mem[0x400..0x404].copy_from_slice(&1u32.to_le_bytes());
+        mem[0x404..0x408].copy_from_slice(&2u32.to_le_bytes());
+        mem[0x408..0x40c].copy_from_slice(&1u32.to_le_bytes());
+        mem[0x40c..0x410].copy_from_slice(&0u32.to_le_bytes());
+        // Symbol 1: name offset 1, GLOBAL FUNC, defined, value 0x123.
+        let sym = 0x300 + 24;
+        mem[sym..sym + 4].copy_from_slice(&1u32.to_le_bytes());
+        mem[sym + 4] = 0x12;
+        mem[sym + 6..sym + 8].copy_from_slice(&1u16.to_le_bytes());
+        mem[sym + 8..sym + 16].copy_from_slice(&0x123u64.to_le_bytes());
+
+        let reader = SliceReader::new(&mem);
+        let image = parse_dynamic_memory(&reader, 0x100, 0, true).expect("dynamic table parses");
+        assert_eq!(image.strtab, 0x200);
+        assert_eq!(image.symtab, 0x300);
+        assert_eq!(image.syment, 24);
+        let symbol = lookup_symbol(&reader, &image, b"foo").expect("symbol resolves");
+        assert_eq!(symbol.address, 0x123);
+        assert!(symbol.is_default_version);
+        assert!(!symbol.is_ifunc);
+        assert!(contains_symbol(&reader, &image, b"foo"));
+        assert!(!contains_symbol(&reader, &image, b"missing"));
     }
 }
