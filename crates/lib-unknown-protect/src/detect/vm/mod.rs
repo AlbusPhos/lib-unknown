@@ -21,6 +21,8 @@ mod insn_simd;
 mod insn_x87;
 mod macos;
 #[cfg(windows)]
+mod winapi;
+#[cfg(windows)]
 pub mod wmf;
 
 pub use cpuid::{

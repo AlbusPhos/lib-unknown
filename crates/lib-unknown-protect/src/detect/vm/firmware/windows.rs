@@ -33,10 +33,16 @@ struct DmiFields<'a> {
     system_manufacturer: &'a [u8],
     /// Type 1：System product 字符串。
     system_product: &'a [u8],
+    /// Type 1：System serial number 字符串。
+    system_serial: &'a [u8],
     /// Type 2：Baseboard manufacturer 字符串。
     board_manufacturer: &'a [u8],
     /// Type 2：Baseboard product 字符串。
     board_product: &'a [u8],
+    /// Type 11：存在以 `vboxVer_` 开头且后缀非空的 OEM 字符串。
+    oem_vbox_version: bool,
+    /// Type 11：存在以 `vboxRev_` 开头且后缀非空的 OEM 字符串。
+    oem_vbox_revision: bool,
 }
 
 /// 去除尾部 NUL、ASCII 空白与换行。
@@ -99,6 +105,51 @@ fn contains_ignore_ascii_case(field: &[u8], needle: &[u8]) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// 判定 Type 1 System Serial 是否为 VirtualBox 默认序列号前缀。
+///
+/// 要求以 `VirtualBox-` 开头且后缀非空；仅作为与其它 VirtualBox 字段组合的
+/// 严格辅助信号，不单独凭此前缀判定。
+#[poly]
+fn is_virtualbox_serial(serial: &[u8]) -> bool {
+    let prefix = hide_bytes!(b"VirtualBox-");
+    starts_with(serial, &prefix) && serial.len() > prefix.len()
+}
+
+/// 判断 SMBIOS 字符串表中是否存在以 `prefix` 开头且后缀非空的字符串。
+///
+/// 仅扫描 `string_start..string_end` 范围内的 NUL 分隔字符串；区间边界非法、
+/// 缺少双 NUL 终止或前缀为空时返回 `false`。
+#[poly]
+fn string_table_has_prefix(
+    data: &[u8],
+    string_start: usize,
+    string_end: usize,
+    prefix: &[u8],
+) -> bool {
+    if prefix.is_empty() || string_start > string_end || string_end > data.len() {
+        return false;
+    }
+    if string_end - string_start < 2 {
+        return false;
+    }
+    let term_start = string_end - 2;
+    let mut pos = string_start;
+    while pos < term_start {
+        let mut end = pos;
+        while end < term_start && data[end] != 0 {
+            end += 1;
+        }
+        if end > pos && end - pos > prefix.len() && &data[pos..pos + prefix.len()] == prefix {
+            return true;
+        }
+        if end >= term_start {
+            break;
+        }
+        pos = end + 1;
+    }
+    false
+}
+
 /// 判定 SMBIOS 字段是否命中已知虚拟平台的高置信标识组合。
 ///
 /// 返回 `true` 表示发现虚拟平台固件/厂商特征，`false` 表示未命中。
@@ -112,10 +163,20 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let board_manufacturer = fields.board_manufacturer;
     let board_product = fields.board_product;
 
-    let virtualbox = (equals(sys_manufacturer, &hide_bytes!(b"innotek GmbH"))
+    let virtualbox_identity = (equals(sys_manufacturer, &hide_bytes!(b"innotek GmbH"))
         && equals(sys_product, &hide_bytes!(b"VirtualBox")))
         || (equals(bios_vendor, &hide_bytes!(b"innotek GmbH"))
             && equals(bios_version, &hide_bytes!(b"VirtualBox")));
+    let virtualbox_board = equals(board_manufacturer, &hide_bytes!(b"Oracle Corporation"))
+        && equals(board_product, &hide_bytes!(b"VirtualBox"));
+    let virtualbox_serial = is_virtualbox_serial(fields.system_serial)
+        && (equals(sys_manufacturer, &hide_bytes!(b"innotek GmbH"))
+            || equals(sys_product, &hide_bytes!(b"VirtualBox"))
+            || equals(bios_vendor, &hide_bytes!(b"innotek GmbH"))
+            || equals(board_manufacturer, &hide_bytes!(b"Oracle Corporation")));
+    let virtualbox_oem_strings = fields.oem_vbox_version && fields.oem_vbox_revision;
+    let virtualbox =
+        virtualbox_identity || virtualbox_board || virtualbox_serial || virtualbox_oem_strings;
 
     // 单独的 SeaBIOS 在真机上也常见，不作为虚拟化证据。
     let qemu = equals_ignore_ascii_case(bios_vendor, &hide_bytes!(b"QEMU"))
@@ -185,13 +246,18 @@ fn classify(fields: &DmiFields<'_>) -> bool {
         || amazon_ec2
 }
 
-/// 是否解析到至少一个关键字段（System manufacturer/product、BIOS vendor/version）。
+/// 是否解析到至少一个可用于判定的关键字段。
+///
+/// 除既有 System manufacturer/product、BIOS vendor/version 外，Type 1 序列号
+/// 或完整的 Type 11 `vboxVer_`/`vboxRev_` 对也视为可判定输入。
 #[poly]
 fn has_key_fields(fields: &DmiFields<'_>) -> bool {
     !fields.system_manufacturer.is_empty()
         || !fields.system_product.is_empty()
         || !fields.bios_vendor.is_empty()
         || !fields.bios_version.is_empty()
+        || !fields.system_serial.is_empty()
+        || (fields.oem_vbox_version && fields.oem_vbox_revision)
 }
 
 /// 在 `[start, limit)` 中定位字符串表的双 NUL 终止符，返回终止符之后的偏移。
@@ -287,8 +353,11 @@ fn parse_raw_smbios(data: &[u8]) -> Option<DmiFields<'_>> {
         bios_version: &[],
         system_manufacturer: &[],
         system_product: &[],
+        system_serial: &[],
         board_manufacturer: &[],
         board_product: &[],
+        oem_vbox_version: false,
+        oem_vbox_revision: false,
     };
     let mut pos = table_start;
     while pos < table_end {
@@ -326,6 +395,10 @@ fn parse_raw_smbios(data: &[u8]) -> Option<DmiFields<'_>> {
                     fields.system_product =
                         string_field(data, formatted_end, string_end, data[pos + 5]).unwrap_or(&[]);
                 }
+                if length >= 8 && fields.system_serial.is_empty() {
+                    fields.system_serial =
+                        string_field(data, formatted_end, string_end, data[pos + 7]).unwrap_or(&[]);
+                }
             }
             2 => {
                 if length >= 5 && fields.board_manufacturer.is_empty() {
@@ -336,6 +409,14 @@ fn parse_raw_smbios(data: &[u8]) -> Option<DmiFields<'_>> {
                     fields.board_product =
                         string_field(data, formatted_end, string_end, data[pos + 5]).unwrap_or(&[]);
                 }
+            }
+            11 if length >= 5 => {
+                let ver_prefix = hide_bytes!(b"vboxVer_");
+                let rev_prefix = hide_bytes!(b"vboxRev_");
+                fields.oem_vbox_version |=
+                    string_table_has_prefix(data, formatted_end, string_end, &ver_prefix);
+                fields.oem_vbox_revision |=
+                    string_table_has_prefix(data, formatted_end, string_end, &rev_prefix);
             }
             _ => {}
         }
@@ -436,8 +517,39 @@ mod tests {
             bios_version: trim_trailing(bios_version),
             system_manufacturer: trim_trailing(system_manufacturer),
             system_product: trim_trailing(system_product),
+            system_serial: &[],
             board_manufacturer: trim_trailing(board_manufacturer),
             board_product: trim_trailing(board_product),
+            oem_vbox_version: false,
+            oem_vbox_revision: false,
+        };
+        classify(&fields)
+    }
+
+    /// 构造带 Type 1 序列号与 Type 11 标记的 SMBIOS 字段并返回分类命中结果。
+    #[allow(clippy::too_many_arguments)]
+    #[poly]
+    fn matches_extended(
+        system_manufacturer: &[u8],
+        system_product: &[u8],
+        system_serial: &[u8],
+        bios_vendor: &[u8],
+        bios_version: &[u8],
+        board_manufacturer: &[u8],
+        board_product: &[u8],
+        oem_vbox_version: bool,
+        oem_vbox_revision: bool,
+    ) -> bool {
+        let fields = DmiFields {
+            bios_vendor: trim_trailing(bios_vendor),
+            bios_version: trim_trailing(bios_version),
+            system_manufacturer: trim_trailing(system_manufacturer),
+            system_product: trim_trailing(system_product),
+            system_serial: trim_trailing(system_serial),
+            board_manufacturer: trim_trailing(board_manufacturer),
+            board_product: trim_trailing(board_product),
+            oem_vbox_version,
+            oem_vbox_revision,
         };
         classify(&fields)
     }
@@ -762,6 +874,137 @@ mod tests {
             b"1.0",
             b"",
             b""
+        ));
+    }
+
+    /// VirtualBox Type 1 序列号、Type 2 板卡组合与 Type 11 OEM 字符串均可命中。
+    #[test]
+    fn parse_virtualbox_extended_fields() {
+        let mut type1 = Vec::new();
+        type1.extend_from_slice(&[1, 2, 3, 4]);
+        type1.extend_from_slice(&[0u8; 16]);
+        type1.push(6);
+        type1.push(0);
+        type1.push(5);
+        let raw = smbios_one(
+            1,
+            &type1,
+            &[
+                &b"innotek GmbH"[..],
+                &b"VirtualBox"[..],
+                &b"1.2"[..],
+                &b"VirtualBox-6e2dd1d7"[..],
+                &b"Virtual Machine"[..],
+            ],
+        );
+        let fields = parse_raw_smbios(&raw).expect("valid Type 1 fixture");
+        assert_eq!(fields.system_serial, &b"VirtualBox-6e2dd1d7"[..]);
+        assert_eq!(evaluate_table(&raw), Some(false));
+
+        // Type 1 序列号只与会命中的其它字段组合才判定；单独出现不误报。
+        let raw_serial_only = smbios_one(
+            1,
+            &[1, 2, 3, 4],
+            &[
+                &b"Dell Inc."[..],
+                &b"XPS"[..],
+                &b"1.0"[..],
+                &b"VirtualBox-6e2dd1d7"[..],
+            ],
+        );
+        assert_eq!(evaluate_table(&raw_serial_only), Some(true));
+
+        // 即便 System product 被改写，仍与 innotek 厂商组成序列号辅助命中。
+        let raw_serial_partial = smbios_one(
+            1,
+            &[1, 2, 3, 4],
+            &[
+                &b"innotek GmbH"[..],
+                &b"Spoofed"[..],
+                &b"1.0"[..],
+                &b"VirtualBox-6e2dd1d7"[..],
+            ],
+        );
+        assert_eq!(evaluate_table(&raw_serial_partial), Some(false));
+
+        let board = smbios_one(
+            2,
+            &[1, 2],
+            &[&b"Oracle Corporation"[..], &b"VirtualBox"[..]],
+        );
+        assert_eq!(evaluate_table(&board), None);
+        let mut table = Vec::new();
+        append_structure(&mut table, 1, &[1, 2], &[&b"LENOVO"[..], &b"ThinkPad"[..]]);
+        append_structure(
+            &mut table,
+            2,
+            &[1, 2],
+            &[&b"Oracle Corporation"[..], &b"VirtualBox"[..]],
+        );
+        let raw_board = raw_from_table(&table);
+        assert_eq!(evaluate_table(&raw_board), Some(false));
+
+        let raw_oem = smbios_one(11, &[2], &[&b"vboxVer_7.2.20"[..], &b"vboxRev_175154"[..]]);
+        let fields = parse_raw_smbios(&raw_oem).expect("valid Type 11 fixture");
+        assert!(fields.oem_vbox_version && fields.oem_vbox_revision);
+        assert_eq!(evaluate_table(&raw_oem), Some(false));
+
+        let raw_oem_partial = smbios_one(11, &[2], &[&b"vboxVer_7.2.20"[..], &b"other"[..]]);
+        assert_eq!(evaluate_table(&raw_oem_partial), None);
+    }
+
+    /// Type 1 Serial 与 Type 11/T2 规则需满足边界，避免通用前缀或空后缀误报。
+    #[test]
+    fn classify_extended_virtualbox_rules_are_strict() {
+        assert!(matches_extended(
+            b"innotek GmbH",
+            b"Spoofed",
+            b"VirtualBox-6e2dd1d7",
+            b"",
+            b"",
+            b"",
+            b"",
+            false,
+            false
+        ));
+        assert!(!matches_extended(
+            b"innotek GmbH",
+            b"Spoofed",
+            b"VirtualBox-",
+            b"",
+            b"",
+            b"",
+            b"",
+            false,
+            false
+        ));
+        assert!(matches_extended(
+            b"LENOVO",
+            b"ThinkPad",
+            b"",
+            b"LENOVO",
+            b"N3HET00W",
+            b"Oracle Corporation",
+            b"VirtualBox",
+            false,
+            false
+        ));
+        assert!(!matches_extended(
+            b"LENOVO",
+            b"ThinkPad",
+            b"",
+            b"LENOVO",
+            b"N3HET00W",
+            b"Oracle Corporation",
+            b"Other",
+            false,
+            false
+        ));
+        assert!(matches_extended(
+            b"", b"", b"", b"", b"", b"", b"", true, true
+        ));
+        assert!(!matches_extended(
+            b"", b"", b"", b"", b"", b"", b"", true, false
         ));
     }
 

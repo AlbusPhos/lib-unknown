@@ -99,8 +99,9 @@ const INTEL_BRAND_MARKER: &[u8] = b"Intel";
 /// 读取 CPUID leaf 1 ECX bit31 判断是否声明存在 hypervisor：
 /// - bit31 未设置：`pass=true`，本探针不检查 bit31 清零时的隐藏叶，隐藏叶
 ///   自洽性由 `hypervisor_leaf_consistent` 负责；
-/// - bit31 已设置：仅当 leaf `0x4000_0000` 返回合理 max leaf 与有效厂商串时
-///   返回 `pass=false`（命中 hypervisor）；厂商串或 max leaf 无效时返回 `None`。
+/// - bit31 已设置：无论 leaf `0x4000_0000` 返回的 max leaf 与厂商串是否有效，
+///   均返回 `pass=false`（命中/按风险编码）；无效或空 hypervisor 叶不会返回
+///   `None` 或通过。
 ///
 /// 非 x86/x86_64 平台返回 `None`。
 #[poly]
@@ -412,8 +413,8 @@ fn identity_consistency_verdict(
     if checked { Some(!contradictory) } else { None }
 }
 
-/// 纯 helper：bit31 未设置返回 `Some(true)`；设置时仅在 hypervisor 叶有效时
-/// 返回 `Some(false)`，否则返回 `None`。
+/// 纯 helper：bit31 未设置返回 `Some(true)`；设置时无论 hypervisor 叶是否有效
+/// 均返回 `Some(false)`（无效叶按风险编码）。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {

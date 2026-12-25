@@ -3,15 +3,13 @@
 //! 通过只读调用 CfgMgr32（`cfgmgr32.dll`）的 `CM_Get_Device_ID_List_SizeW` /
 //! `CM_Get_Device_ID_ListW`，枚举当前存在的 PCI 设备并匹配已知虚拟化厂商 /
 //! 设备组合。全程只读、无需管理员权限，不依赖外部命令，也不修改注册表或系统
-//! 配置；`cfgmgr32.dll` 的导出经 [`lib_unknown_sys::resolve::resolve_now`]
-//! 仅从已加载模块动态解析。
+//! 配置；`cfgmgr32.dll` 的导出通过 [`super::super::winapi`] 按需从系统目录加载
+//! 目标模块后精确解析，避免全新进程未预加载 `cfgmgr32.dll` 时返回 `None`。
 
 use alloc::vec::Vec;
-use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::resolve::resolve_now;
 
 /// `CM_Get_Device_ID_List_SizeW` 的函数指针类型。
 type CmGetDeviceIdListSizeWFn = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
@@ -47,9 +45,9 @@ const DEVICE_LIST_QUERY_ATTEMPTS: usize = 2;
 /// 调用方必须保证 `name` 指向的导出符号真实 ABI 与签名与 `T` 一致。
 #[poly]
 unsafe fn resolve_hidden<T: Copy>(name: &[u8]) -> Option<T> {
-    let name = CStr::from_bytes_with_nul(name).ok()?;
-    // SAFETY: 名称已校验为 NUL 结尾 C 字符串；调用方保证 `T` 与目标导出签名一致。
-    unsafe { resolve_now(name) }
+    // SAFETY: 调用方保证 `T` 与目标导出签名一致；解析路径固定在系统目录的
+    // cfgmgr32.dll 中精确查找导出，缺失时按需加载该 DLL。
+    unsafe { super::super::winapi::resolve_system_dll(&hide_bytes!(b"cfgmgr32.dll\0"), name) }
 }
 
 /// `PCI` 过滤器的 NUL 结尾 UTF-16 单元序列。

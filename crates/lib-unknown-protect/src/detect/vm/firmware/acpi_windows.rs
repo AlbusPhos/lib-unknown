@@ -254,6 +254,21 @@ mod tests {
         assert_eq!(evaluate_acpi_fadt_table(&short), None);
     }
 
+    /// 真实 VirtualBox 固件形状：rev4 / 244 字节的合法 FADT 不含字段，返回 `None`。
+    #[test]
+    fn acpi_4_0_fadt_without_hypervisor_field_returns_none() {
+        let mut table = vec![0u8; 244];
+        table[..4].copy_from_slice(FADT_SIGNATURE);
+        table[4..8].copy_from_slice(&244u32.to_le_bytes());
+        table[8] = 4;
+        refresh_checksum(&mut table);
+        assert_eq!(
+            table.iter().fold(0u8, |acc, &byte| acc.wrapping_add(byte)),
+            0
+        );
+        assert_eq!(evaluate_acpi_fadt_table(&table), None);
+    }
+
     /// 声明长度超过缓冲区长度时视为损坏，返回 `None`。
     #[test]
     fn declared_length_beyond_buffer_returns_none() {
