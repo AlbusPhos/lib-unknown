@@ -89,7 +89,7 @@ cargo run -p lib-unknown-protect --example hook_report --features protect-hook
 |:-----|:-----|:-----|
 | `detect::dbg` | `protect-dbg` | Linux/Android：`tracer_pid`、`wchan`、`suspicious_dylibs`、`ptrace_traceme`；Windows：`is_debugger_present`、`remote_debugger_present`、`debug_port`、`debug_object`、`debug_flags`、`peb_being_debugged`、`peb_nt_global_flag`、`hardware_breakpoints`；Linux/Android 受支持架构与 macOS：`env` |
 | `detect::sandbox` | `protect-sandbox` | `clock_drift` |
-| `detect::vm` | `protect-vm` | `hypervisor_signature`、`hypervisor_leaf_consistent`、`cpuid_virtual_brand`、`cpuid_identity_consistent`、`bt_flags`、`fsin_inf`、`fprem_pc`、`stack_overflow`、`x87_control_word_anomaly`、`vex_three_operand`、`vminss_daz`、`lse_signed_minmax`、`dmi_fingerprint`、`pci_virtual_device`、`arm64_dt_hypervisor`、`sysfs_hypervisor_type`、`windows_acpi_hypervisor_vendor`、`hypervisor_present`、`wmf::check`（仅 Windows） |
+| `detect::vm` | `protect-vm` | `hypervisor_signature`、`hypervisor_leaf_consistent`、`cpuid_vbox_hypervisor`、`cpuid_virtual_brand`、`cpuid_identity_consistent`、`bt_flags`、`fsin_inf`、`fprem_pc`、`stack_overflow`、`x87_control_word_anomaly`、`vex_three_operand`、`vminss_daz`、`lse_signed_minmax`、`dmi_fingerprint`、`pci_virtual_device`、`windows_scsi_vbox_device`、`windows_vbox_usb_device`、`windows_storage_vbox_ident`、`arm64_dt_hypervisor`、`sysfs_hypervisor_type`、`windows_acpi_hypervisor_vendor`、`windows_acpi_oem_fingerprint`、`windows_guest_additions_registry`、`windows_guest_additions_files`、`windows_mac_oui_virtualbox`、`windows_vbox_shared_folder`、`windows_vbox_ga_iso_label`、`hypervisor_present`、`wmf::check`（仅 Windows） |
 | `detect::hook::pattern` | `protect-hook` | `classify_patch` 等平台无关纯逻辑函数（不返回令牌；跳转链/trampoline 校验为内部实现） |
 | `detect::hook::unix` | `protect-hook` | `maps::maps`、`maps::maps_suspicious`、`maps::anonymous_rwx`、`maps::unexpected_libs`、`maps::init_baseline`、`maps::reset_baseline`、`fd::fd` |
 | `detect::hook::linux` | `protect-hook` | `integrity::{prologue_self, prologue_libs, text_integrity}`、`smaps::page_private`、`got::got` |
@@ -116,13 +116,14 @@ cargo run -p lib-unknown-protect --example hook_report --features protect-hook
 - **MSRV**：1.92（Edition 2024）；始终 `#![no_std]`，测试使用标准库。
 - **`detect::dbg`**：Linux / Android 与 Windows 提供平台实现；`env` 探针仅在受支持的 Linux / Android 架构与 macOS 可用，其它目标返回 `None`。`ptrace_traceme` 需在单线程启动阶段调用。
 - **`detect::sandbox`**：时钟漂移探针会同步休眠并在失败时重试（两轮各至多 3 次，典型约 60–120ms，最坏约 360ms），不要放在异步执行器或实时线程中。
-- **`detect::vm`**：仅做用户态只读探测；x87 / AVX 探针会保存并恢复线程浮点状态。`wmf::check` 会初始化 COM / Media Foundation，在用户临时目录的随机私有子目录创建并清理临时文件，并在缺少硬件编码器/初始化失败时返回 risk（`false`），应在专用阻塞线程调用。`protect-vm` 在不受 `lib-unknown-sys` 支持的 Linux/Android 架构（如 armv7、powerpc）上相关探针返回 `None`（模块按 arch cfg 降级）。
+- **`detect::vm`**：仅做用户态只读探测；x87 / AVX 探针会保存并恢复线程浮点状态。`wmf::check` 会初始化 COM / Media Foundation，在用户临时目录的随机私有子目录创建并清理临时文件，并在缺少硬件编码器/初始化失败时返回 risk（`false`），应在专用阻塞线程调用。`protect-vm` 在不受 `lib-unknown-sys` 支持的 Linux/Android 架构（如 armv7、powerpc）上相关探针返回 `None`（模块按 arch cfg 降级）。Windows VM 探针（`windows_*`、`pci_virtual_device`）按需从 `System32`/`SysWOW64` 加载 `cfgmgr32.dll`、`advapi32.dll`、`iphlpapi.dll` 并精确解析导出，不搜索 `PATH`/当前目录、不依赖 `sys-auto-open`；其中 `windows_acpi_oem_fingerprint` 读取原始 ACPI 多表并校验 checksum，`windows_acpi_hypervisor_vendor` 在 ACPI 6.0 之前（如 rev4/244 字节 FADT）合法返回 `None`；`windows_vbox_shared_folder`/`windows_vbox_ga_iso_label` 仅在对应共享卷或 GA ISO 挂载时命中；所有 Windows 探针在非 Windows 平台返回 `None`。
 - **`detect::hook`**：只读、有界读取，不修改内存或安装信号处理器。核心进程视图被截断/畸形或扫描预算耗尽时返回风险令牌（`false`）；单个辅助模块缺失/版本漂移、解析失败或平台不支持时返回 `None`。`unexpected_libs` 需先显式调用 `unix::maps::init_baseline()`，未初始化时返回 `None`。详细探针语义与已知边界（IFUNC、lazy binding、JIT、Windows 版本门控/内存 EAT、Android ns 策略等）见 [HOOK_PROBES.md](HOOK_PROBES.md)。
 
 ## 探针语义勘误与已知边界
 
 - **`bt_flags` 与 Intel SDM 勘误**：Intel SDM 对 `BT` 仅定义 `CF = 所选位`、`ZF` 不受影响，`OF`/`SF`/`AF`/`PF` 均为 **undefined**；此前研究材料中“SDM 要求 `BT` 保持这些标志不变”的表述是规范误读。本探针仍保留既定 risk 语义，比较的是原生 x86_64 实现恰好保留前序算术指令未定义标志的行为指纹，因此任何合法实现（其它物理 CPU 或模拟器）改写这些未定义位都可能得到 `false`，应视为弱证据而非规范违例。x86_64 上入口先检查 `CPUID.80000001H:ECX[0]`（LAHF_LM），未声明 64 位 `LAHF/SAHF` 时返回 `None`。
 - **`x87_control_word_anomaly`**：仅把全零控制字 `0x0000` 判为风险并保留 risk 语义；但 `0x0000` 本身是合法 x87 配置（24 位精度、异常未屏蔽），应用主动设置时会产生误报，不能单独作为虚拟化结论。
+- **`hypervisor_signature`**：只要 `CPUID.1:ECX[31]` 置位即编码为风险（`false`），即使 hypervisor 叶的 max leaf/厂商串无效也不会返回 `None`；VBS/Hyper-V 等裸机同样可能命中，不能单独作为 VirtualBox 结论。`cpuid_vbox_hypervisor` 额外检查 `VBoxVBoxVBox` 与 `Hv#1` 精确组合。
 - **`clock_drift` 加速盲区**：墙钟容差为 `20ms + expected/50`；未做硬件计时器频率运行时校准。若沙箱/虚拟化按同一比例缩放单调时钟、墙钟、硬件计数与休眠时长，三者保持一致且单调耗时仍匹配请求休眠时长时无法识别，存在均匀加速盲区。详见源码文档 `detect::sandbox`。
 - **`wmf::check`**：仅验证枚举到硬件 H.264 MFT 且 SinkWriter 输入配置与 `BeginWriting` 成功，不验证真实硬件编码帧输出；能力缺失、COM/MF 初始化失败或管线失败均编码为 risk（`false`），`check()` 永不返回 `None`。
 - **hook 探针**：`detect::hook` 只读、有界，核心视图失败/预算截断按风险编码；单个辅助模块缺失/版本漂移/解析失败返回 `None`。各探针残余绕过与边界见 [HOOK_PROBES.md](HOOK_PROBES.md)。

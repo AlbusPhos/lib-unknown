@@ -32,6 +32,15 @@ const BRAND_STRING_LEN: usize = 48;
 /// hypervisor 厂商叶编号。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+/// hypervisor 接口签名叶编号。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const HYPERVISOR_INTERFACE_LEAF: u32 = 0x4000_0001;
+/// VirtualBox Hyper-V paravirt 接口签名 `Hv#1`（EAX 小端数值）。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const HYPERVISOR_INTERFACE_HV1: u32 = 0x3123_7648;
+/// VirtualBox CPUID hypervisor 厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const VBOX_HYPERVISOR_VENDOR: &[u8] = b"VBoxVBoxVBox";
 /// leaf 1 ECX 中的 hypervisor present 位。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const HYPERVISOR_PRESENT_BIT: u32 = 1 << 31;
@@ -143,6 +152,42 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
         let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
         let (max_leaf, vendor) = read_hypervisor_leaf();
         consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        None
+    }
+}
+
+/// 判定 CPUID hypervisor 厂商串与接口签名是否匹配 VirtualBox 组合。
+///
+/// 要求去除尾部 NUL/空白后的厂商串精确等于 `VBoxVBoxVBox`，且 leaf
+/// `0x4000_0001` 的 EAX 精确等于 `Hv#1`（小端数值 `0x3123_7648`）。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+#[poly]
+fn vbox_hypervisor_identity_verdict(vendor: [u8; VENDOR_LEN], interface_eax: u32) -> bool {
+    trim_brand(&vendor) == VBOX_HYPERVISOR_VENDOR && interface_eax == HYPERVISOR_INTERFACE_HV1
+}
+
+/// 检查 CPUID 是否同时暴露 VirtualBox hypervisor 厂商串与 `Hv#1` 接口签名。
+///
+/// 读取 leaf `0x4000_0000` 的 12 字节厂商串与 leaf `0x4000_0001` 的 EAX：
+/// 厂商串去除尾部 NUL/空白后精确等于 `VBoxVBoxVBox` 且接口 EAX 为 `Hv#1`
+/// 时令牌校验为 `false`（命中风险）；其它情况返回可校验的通过令牌
+/// （`true`）。基础最大叶小于 1 或非 x86/x86_64 平台返回 `None`。
+#[poly]
+pub fn cpuid_vbox_hypervisor() -> Option<u64> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if cpuid_registers(0).0 < BASIC_FEATURE_LEAF {
+            return None;
+        }
+        let (_, vendor) = read_hypervisor_leaf();
+        let (interface_eax, _, _, _) = cpuid_registers(HYPERVISOR_INTERFACE_LEAF);
+        Some(crate::step_token(!vbox_hypervisor_identity_verdict(
+            vendor,
+            interface_eax,
+        )))
     }
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
@@ -875,11 +920,43 @@ mod tests {
     }
 
     #[test]
+    fn vbox_hypervisor_identity_requires_vendor_and_hv1() {
+        assert!(vbox_hypervisor_identity_verdict(
+            VBOX_VENDOR,
+            HYPERVISOR_INTERFACE_HV1
+        ));
+        assert!(vbox_hypervisor_identity_verdict(
+            *b"VBoxVBoxVBox",
+            HYPERVISOR_INTERFACE_HV1
+        ));
+        assert!(!vbox_hypervisor_identity_verdict(
+            KVM_VENDOR,
+            HYPERVISOR_INTERFACE_HV1
+        ));
+        assert!(!vbox_hypervisor_identity_verdict(VBOX_VENDOR, 0));
+        assert!(!vbox_hypervisor_identity_verdict(
+            VBOX_VENDOR,
+            HYPERVISOR_INTERFACE_HV1 ^ 1
+        ));
+        assert!(!vbox_hypervisor_identity_verdict(
+            EMPTY_VENDOR,
+            HYPERVISOR_INTERFACE_HV1
+        ));
+        assert!(!vbox_hypervisor_identity_verdict(
+            *b"VBoxVBoxVBoX",
+            HYPERVISOR_INTERFACE_HV1
+        ));
+    }
+
+    #[test]
     fn public_probe_tokens_verify_when_present() {
         if let Some(token) = hypervisor_signature() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }
         if let Some(token) = hypervisor_leaf_consistent() {
+            assert!(lib_unknown_opaque::verify(token).is_ok());
+        }
+        if let Some(token) = cpuid_vbox_hypervisor() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }
         if let Some(token) = cpuid_virtual_brand() {
@@ -895,6 +972,7 @@ mod tests {
     fn public_probes_return_none_off_x86() {
         assert!(hypervisor_signature().is_none());
         assert!(hypervisor_leaf_consistent().is_none());
+        assert!(cpuid_vbox_hypervisor().is_none());
         assert!(cpuid_virtual_brand().is_none());
         assert!(cpuid_identity_consistent().is_none());
     }

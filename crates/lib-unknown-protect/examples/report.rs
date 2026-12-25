@@ -194,6 +194,11 @@ fn report_vm() {
     );
     report(
         &mut rows,
+        "detect.vm.cpuid_vbox_hypervisor",
+        vm::cpuid_vbox_hypervisor(),
+    );
+    report(
+        &mut rows,
         "detect.vm.cpuid_virtual_brand",
         vm::cpuid_virtual_brand(),
     );
@@ -276,6 +281,21 @@ fn report_vm() {
         &mut rows,
         "detect.vm.windows_guest_additions_files",
         vm::windows_guest_additions_files(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_mac_oui_virtualbox",
+        vm::windows_mac_oui_virtualbox(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_vbox_shared_folder",
+        vm::windows_vbox_shared_folder(),
+    );
+    report(
+        &mut rows,
+        "detect.vm.windows_vbox_ga_iso_label",
+        vm::windows_vbox_ga_iso_label(),
     );
     report(
         &mut rows,

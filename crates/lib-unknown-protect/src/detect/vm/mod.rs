@@ -24,13 +24,17 @@ mod insn_simd;
 mod insn_x87;
 mod macos;
 #[cfg(windows)]
+mod network_windows;
+#[cfg(windows)]
+mod volumes_windows;
+#[cfg(windows)]
 mod winapi;
 #[cfg(windows)]
 pub mod wmf;
 
 pub use cpuid::{
-    cpuid_identity_consistent, cpuid_virtual_brand, hypervisor_leaf_consistent,
-    hypervisor_signature,
+    cpuid_identity_consistent, cpuid_vbox_hypervisor, cpuid_virtual_brand,
+    hypervisor_leaf_consistent, hypervisor_signature,
 };
 pub use devices::{
     pci_virtual_device, windows_scsi_vbox_device, windows_storage_vbox_ident,
@@ -84,5 +88,65 @@ pub fn windows_guest_additions_files() -> Option<u64> {
 #[cfg(not(windows))]
 #[poly]
 pub fn windows_guest_additions_files() -> Option<u64> {
+    None
+}
+
+/// 检查 Windows 活动网络适配器是否使用 VirtualBox 默认 MAC OUI `08:00:27`。
+///
+/// 仅 Windows 上运行真实探针：`GetAdaptersAddresses(AF_UNSPEC, flags=0)` 解析
+/// 活动适配器链表，仅接受长度 6 的 Ethernet MAC；命中返回风险令牌，未命中返回
+/// 通过令牌，API 失败/链表畸形返回 `None`。非 Windows 返回 `None`。
+#[cfg(windows)]
+#[poly]
+pub fn windows_mac_oui_virtualbox() -> Option<u64> {
+    network_windows::mac_oui_virtualbox()
+}
+
+/// 检查 Windows 活动网络适配器是否使用 VirtualBox 默认 MAC OUI `08:00:27`。
+///
+/// 当前平台不是 Windows，返回 `None`。
+#[cfg(not(windows))]
+#[poly]
+pub fn windows_mac_oui_virtualbox() -> Option<u64> {
+    None
+}
+
+/// 检查 Windows 是否挂载 VirtualBox 共享文件夹卷 `VBoxSharedFolderFS`。
+///
+/// 仅 Windows 上运行真实探针：枚举驱动器并以 `GetVolumeInformationW` 精确
+/// 匹配文件系统名；命中返回风险令牌，成功枚举且未命中返回通过令牌，API/
+/// 枚举失败返回 `None`。非 Windows 返回 `None`。
+#[cfg(windows)]
+#[poly]
+pub fn windows_vbox_shared_folder() -> Option<u64> {
+    volumes_windows::vbox_shared_folder()
+}
+
+/// 检查 Windows 是否挂载 VirtualBox 共享文件夹卷 `VBoxSharedFolderFS`。
+///
+/// 当前平台不是 Windows，返回 `None`。
+#[cfg(not(windows))]
+#[poly]
+pub fn windows_vbox_shared_folder() -> Option<u64> {
+    None
+}
+
+/// 检查 Windows 是否存在卷标以 `VBox_GAs_` 开头的 CD-ROM（Guest Additions ISO）。
+///
+/// 仅 Windows 上运行真实探针：仅检查 `DRIVE_CDROM` 卷标，未插盘/未就绪卷被
+/// 跳过；命中返回风险令牌，无命中返回通过令牌，API/枚举失败返回 `None`。
+/// 非 Windows 返回 `None`。
+#[cfg(windows)]
+#[poly]
+pub fn windows_vbox_ga_iso_label() -> Option<u64> {
+    volumes_windows::vbox_ga_iso_label()
+}
+
+/// 检查 Windows 是否存在卷标以 `VBox_GAs_` 开头的 CD-ROM（Guest Additions ISO）。
+///
+/// 当前平台不是 Windows，返回 `None`。
+#[cfg(not(windows))]
+#[poly]
+pub fn windows_vbox_ga_iso_label() -> Option<u64> {
     None
 }
