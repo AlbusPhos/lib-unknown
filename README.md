@@ -193,6 +193,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
 [`protect`]: https://docs.rs/lib-unknown/latest/lib_unknown/protect/index.html
 [`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
+[`binfmt`]: https://docs.rs/lib-unknown/latest/lib_unknown/binfmt/index.html
 
 > **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（即 `protect-dbg`；`protect-sandbox`、`protect-vm`、`protect-hook` 为默认关闭的 opt-in 特性），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
@@ -338,9 +339,6 @@ cargo build --release --no-default-features --features rand,types
 ## 安全性 (Security)
 
 - **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语及 `hide_array!` 展开等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
-- **原始信号/异常原语边界**：`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc` 仅提供 OS 原语与原始 ABI；处理函数在信号/异常上下文执行，必须遵守 async-signal-safe 约束（不得 panic、分配、加锁、加载库或调用 `resolve` / `resolve_now`）；库不提供异常过滤、链式调用、指令长度解码、异常服务线程或自动端口转发/回复。
-- **敏感数据擦除**：`types` 容器在 `Drop` 与显式 `wipe_data` 时对整块存储（含未使用容量）执行 `volatile` 清零；跨类型搬运、未对齐拷贝、`TryFrom` 转换以及 `truncate` / `pop` / `push` / `resize` 等原地操作同样会立即清零源数据或被丢弃的临时副本。
-- **常量时间比较**：`types` 容器提供 `ct_eq` / `ct_eq_cstr` 等常量时间比较接口，避免逐字节提前返回造成的时序侧信道；`Str` 与 `CStr` trait 均暴露对应的 `ct_eq`。
 - **漏洞披露**：若发现安全隐患，请通过 [GitHub Private Vulnerability Reporting](https://github.com/AlbusPhos/lib-unknown/security/advisories/new) 提交，或发送邮件至 `owo.zzz@proton.me`。**请勿**为未公开的安全漏洞创建公开 Issue 或 Pull Request。
 
 ---
