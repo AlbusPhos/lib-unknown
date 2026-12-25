@@ -19,14 +19,15 @@ lib-unknown-polymorphism = { workspace = true }
 # 不再随 `sys-unix` 变为可选依赖。
 lib-unknown-errors = { workspace = true }
 lib-unknown-lock = { workspace = true }
+lib-unknown-binfmt = { workspace = true, optional = true }
 
 [dev-dependencies]
 lib-unknown-compiletest = { path = "../lib-unknown-compiletest" }
 
 [features]
 default = ["sys", "sys-auto-open", "io", "fs"]
-sys-win = []
-sys-unix = []
+sys-win = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-pe"]
+sys-unix = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-elf", "lib-unknown-binfmt/binfmt-macho"]
 # 稳定、std 风格的高层 `io` 模块：`Read` / `Write` / `Seek`、`Error` / `ErrorKind`
 # 以及 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API）。
 io = ["sys-unix", "sys-win"]

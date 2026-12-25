@@ -4,6 +4,8 @@
 
 use lib_unknown_polymorphism::poly;
 
+use crate::reader::ReadAt;
+
 /// 按 RVA 读取字节的视图抽象。
 ///
 /// 实现者可以把 RVA 映射到磁盘文件偏移（`PeFile`）或内存模块基址 + RVA
@@ -30,6 +32,16 @@ fn read_u32<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u32> {
 
 fn checked_add(a: u32, b: u32) -> Option<u32> {
     a.checked_add(b)
+}
+
+fn file_read_u16<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
+    let mut buf = [0u8; 2];
+    (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
+}
+
+fn file_read_u32<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
+    let mut buf = [0u8; 4];
+    (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
 /// 已解析的 PE 导出目录字段。
@@ -218,4 +230,110 @@ pub fn read_forwarder<R: RvaReader + ?Sized>(
         return None;
     }
     read_forwarder_into(reader, function_rva, out)
+}
+
+struct FilePeView<'a, R: ReadAt + ?Sized> {
+    reader: &'a R,
+    size_of_headers: u32,
+    section_table: u64,
+    section_count: usize,
+}
+
+impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
+    fn read_rva(&self, rva: u32, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        if rva < self.size_of_headers {
+            let available = (self.size_of_headers - rva) as usize;
+            let count = available.min(out.len());
+            return self.reader.read(u64::from(rva), &mut out[..count]);
+        }
+        for index in 0..self.section_count {
+            let base = self
+                .section_table
+                .checked_add((index as u64).checked_mul(40)?)?;
+            let raw_size = file_read_u32(self.reader, base.checked_add(16)?)?;
+            let raw_offset = file_read_u32(self.reader, base.checked_add(20)?)?;
+            let va = file_read_u32(self.reader, base.checked_add(12)?)?;
+            if rva < va || rva - va >= raw_size {
+                continue;
+            }
+            let offset = u64::from(raw_offset).checked_add(u64::from(rva - va))?;
+            return self.reader.read(offset, out);
+        }
+        None
+    }
+}
+
+fn parse_file_view<'a, R: ReadAt + ?Sized>(reader: &'a R) -> Option<FilePeView<'a, R>> {
+    if file_read_u16(reader, 0)? != 0x5a4d {
+        return None;
+    }
+    let e_lfanew = u64::from(file_read_u32(reader, 0x3c)?);
+    if e_lfanew < 0x40 || file_read_u32(reader, e_lfanew)? != 0x0000_4550 {
+        return None;
+    }
+    let num_sections = usize::from(file_read_u16(reader, e_lfanew.checked_add(6)?)?);
+    if num_sections == 0 || num_sections > 96 {
+        return None;
+    }
+    let opt_size = usize::from(file_read_u16(reader, e_lfanew.checked_add(20)?)?);
+    let opt = e_lfanew.checked_add(24)?;
+    if opt_size < 0x60 {
+        return None;
+    }
+    let magic = file_read_u16(reader, opt)?;
+    let min_opt = match magic {
+        0x020b => 0x70usize,
+        0x010b => 0x60usize,
+        _ => return None,
+    };
+    if opt_size < min_opt {
+        return None;
+    }
+    let size_of_headers = file_read_u32(reader, opt.checked_add(0x3c)?)?;
+    let section_table = opt.checked_add(opt_size as u64)?;
+    if let Some(len) = reader.len() {
+        let end = section_table.checked_add((num_sections as u64).checked_mul(40)?)?;
+        if end > len {
+            return None;
+        }
+    }
+    Some(FilePeView {
+        reader,
+        size_of_headers,
+        section_table,
+        section_count: num_sections,
+    })
+}
+
+/// 判断普通 PE 文件是否导出指定名称（零分配；供自动加载预筛选使用）。
+///
+/// 仅解析头、节表与导出名称表；不需要重定位/执行代码。畸形或越界输入返回
+/// `false`。
+#[must_use]
+#[poly]
+pub fn contains_export_in_file<R: RvaReader + ?Sized>(reader: &R, name: &[u8]) -> bool {
+    lookup_export_name(reader, name).is_some()
+}
+
+/// 从普通文件 `ReadAt` 视图判断 PE 是否导出指定名称（零分配）。
+#[must_use]
+#[poly]
+pub fn contains_export_in_read_at<R: ReadAt + ?Sized>(reader: &R, name: &[u8]) -> bool {
+    let Some(view) = parse_file_view(reader) else {
+        return false;
+    };
+    contains_export_in_file(&view, name)
+}
+
+/// 供使用 [`ReadAt`] 文件/内存视图的调用方获取 PE 文件大小/范围校验辅助。
+///
+/// 该函数仅验证 PE 头与节表布局并返回 `size_of_headers`（不执行任何分配）；
+/// 仅供内部预筛选路径使用。
+#[must_use]
+#[poly]
+pub fn file_size_of_headers<R: ReadAt + ?Sized>(reader: &R) -> Option<u32> {
+    parse_file_view(reader).map(|view| view.size_of_headers)
 }

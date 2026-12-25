@@ -458,15 +458,333 @@ pub fn contains_symbol<R: ReadAt + ?Sized>(mem: &R, image: &MemoryImage, name: &
     }
 }
 
+/// 通过程序头表定位主镜像 `PT_DYNAMIC` 的运行时地址。
+///
+/// `phdr` 为 `AT_PHDR`（程序头表运行时地址）；`is_64` 指定 ELF32/ELF64 布局。
+/// 需要程序头表中存在 `PT_PHDR` 与 `PT_DYNAMIC`。
+#[must_use]
+#[poly]
+pub fn find_dynamic_from_phdr<R: ReadAt + ?Sized>(
+    mem: &R,
+    phdr: u64,
+    phentsize: usize,
+    phnum: usize,
+    is_64: bool,
+) -> Option<u64> {
+    const PT_PHDR: u32 = 6;
+    const PT_DYNAMIC: u32 = 2;
+    if phentsize < if is_64 { 56 } else { 32 } || phnum == 0 {
+        return None;
+    }
+    let mut bias = None;
+    let mut dynamic = None;
+    for index in 0..phnum.min(1024) {
+        let entry = phdr.checked_add((index as u64).checked_mul(phentsize as u64)?)?;
+        let kind = read_u32_at(mem, entry)?;
+        let vaddr = if is_64 {
+            read_u64_at(mem, entry.checked_add(16)?)?
+        } else {
+            u64::from(read_u32_at(mem, entry.checked_add(8)?)?)
+        };
+        if kind == PT_PHDR {
+            bias = Some(phdr.checked_sub(vaddr)?);
+        }
+        if kind == PT_DYNAMIC {
+            dynamic = Some(vaddr);
+        }
+    }
+    bias?.checked_add(dynamic?)
+}
+
+/// 从运行时 `PT_DYNAMIC` 读取 `DT_DEBUG` 指针（加载器写入的 `r_debug` 地址）。
+#[must_use]
+#[poly]
+pub fn read_debug_pointer<R: ReadAt + ?Sized>(mem: &R, dynamic: u64, is_64: bool) -> Option<u64> {
+    const DT_DEBUG: i64 = 21;
+    let entry_size = if is_64 { 16u64 } else { 8u64 };
+    for index in 0..MAX_DYNAMIC_ENTRIES as u64 {
+        let entry = dynamic.checked_add(index.checked_mul(entry_size)?)?;
+        let tag = if is_64 {
+            read_u64_at(mem, entry)? as i64
+        } else {
+            i64::from(read_u32_at(mem, entry)? as i32)
+        };
+        if tag == DT_NULL {
+            return None;
+        }
+        if tag == DT_DEBUG {
+            let value = if is_64 {
+                read_u64_at(mem, entry.checked_add(8)?)?
+            } else {
+                u64::from(read_u32_at(mem, entry.checked_add(4)?)?)
+            };
+            return (value != 0).then_some(value);
+        }
+    }
+    None
+}
+
+fn read_u16_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
+    let mut buf = [0u8; 2];
+    (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
+}
+
+fn read_u32_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
+    let mut buf = [0u8; 4];
+    (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
+}
+
+fn read_u64_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u64> {
+    let mut buf = [0u8; 8];
+    (reader.read(offset, &mut buf)? == 8).then_some(u64::from_le_bytes(buf))
+}
+
+fn read_word_file<R: ReadAt + ?Sized>(reader: &R, offset: u64, is_64: bool) -> Option<u64> {
+    if is_64 {
+        read_u64_file(reader, offset)
+    } else {
+        Some(u64::from(read_u32_file(reader, offset)?))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FileHeader {
+    is_64: bool,
+    phoff: u64,
+    phentsize: u16,
+    phnum: u16,
+}
+
+fn file_vaddr_to_offset<R: ReadAt + ?Sized>(
+    reader: &R,
+    header: &FileHeader,
+    vaddr: u64,
+) -> Option<u64> {
+    let entry_size = u64::from(header.phentsize);
+    if entry_size < if header.is_64 { 56 } else { 32 } {
+        return None;
+    }
+    for index in 0..u64::from(header.phnum) {
+        let base = header.phoff.checked_add(index.checked_mul(entry_size)?)?;
+        let kind = read_u32_file(reader, base)?;
+        if kind != PT_LOAD {
+            continue;
+        }
+        let (offset, seg_vaddr, filesz) = if header.is_64 {
+            (
+                read_u64_file(reader, base.checked_add(8)?)?,
+                read_u64_file(reader, base.checked_add(16)?)?,
+                read_u64_file(reader, base.checked_add(32)?)?,
+            )
+        } else {
+            (
+                u64::from(read_u32_file(reader, base.checked_add(4)?)?),
+                u64::from(read_u32_file(reader, base.checked_add(8)?)?),
+                u64::from(read_u32_file(reader, base.checked_add(16)?)?),
+            )
+        };
+        if filesz == 0 {
+            continue;
+        }
+        let end = seg_vaddr.checked_add(filesz)?;
+        if vaddr >= seg_vaddr && vaddr < end {
+            return offset.checked_add(vaddr - seg_vaddr);
+        }
+    }
+    None
+}
+
+/// 判断普通 ELF 文件字节是否导出指定名称（零分配；供自动加载预筛选使用）。
+///
+/// 仅解析 ELF 头、程序头、动态段、符号表与哈希表；不分配内存、不执行
+/// IFUNC/构造器。格式损坏或表缺失时返回 `false`。
+#[must_use]
+#[poly]
+pub fn contains_symbol_in_file<R: ReadAt + ?Sized>(reader: &R, name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME_LEN {
+        return false;
+    }
+    let mut ident = [0u8; 16];
+    if reader.read(0, &mut ident) != Some(16) || ident[..4] != [0x7f, b'E', b'L', b'F'] {
+        return false;
+    }
+    let is_64 = match ident[4] {
+        1 => false,
+        2 => true,
+        _ => return false,
+    };
+    if ident[5] != 1 {
+        return false;
+    }
+    let (phoff, phentsize, phnum) = if is_64 {
+        (
+            read_u64_file(reader, 32),
+            read_u16_file(reader, 54),
+            read_u16_file(reader, 56),
+        )
+    } else {
+        (
+            read_u32_file(reader, 28).map(u64::from),
+            read_u16_file(reader, 42),
+            read_u16_file(reader, 44),
+        )
+    };
+    let (Some(phoff), Some(phentsize), Some(phnum)) = (phoff, phentsize, phnum) else {
+        return false;
+    };
+    if phnum == 0 || phnum > 256 || phentsize < if is_64 { 56 } else { 32 } {
+        return false;
+    }
+    let header = FileHeader {
+        is_64,
+        phoff,
+        phentsize,
+        phnum,
+    };
+    let entry_size = u64::from(phentsize);
+    let mut dynamic_off = None;
+    let mut dynamic_size = 0u64;
+    for index in 0..u64::from(phnum) {
+        let Some(delta) = index.checked_mul(entry_size) else {
+            return false;
+        };
+        let Some(base) = phoff.checked_add(delta) else {
+            return false;
+        };
+        let Some(kind) = read_u32_file(reader, base) else {
+            return false;
+        };
+        if kind == 2 {
+            let (offset, filesz) = if is_64 {
+                (
+                    read_u64_file(reader, base + 8),
+                    read_u64_file(reader, base + 32),
+                )
+            } else {
+                (
+                    read_u32_file(reader, base + 4).map(u64::from),
+                    read_u32_file(reader, base + 16).map(u64::from),
+                )
+            };
+            let (Some(offset), Some(filesz)) = (offset, filesz) else {
+                return false;
+            };
+            dynamic_off = Some(offset);
+            dynamic_size = filesz;
+            break;
+        }
+    }
+    let Some(dynamic_off) = dynamic_off else {
+        return false;
+    };
+    let dyn_size = if is_64 { 16u64 } else { 8u64 };
+    if dynamic_size < dyn_size {
+        return false;
+    }
+    let max_entries = (dynamic_size / dyn_size).min(MAX_DYNAMIC_ENTRIES as u64);
+    let mut strtab = 0u64;
+    let mut symtab = 0u64;
+    let mut syment = 0usize;
+    let mut gnu = 0u64;
+    let mut sysv = 0u64;
+    let mut versym = 0u64;
+    let mut strsz = 0usize;
+    for index in 0..max_entries {
+        let Some(delta) = index.checked_mul(dyn_size) else {
+            return false;
+        };
+        let Some(base) = dynamic_off.checked_add(delta) else {
+            return false;
+        };
+        let Some(tag) = (if is_64 {
+            read_u64_file(reader, base).map(|v| v as i64)
+        } else {
+            read_u32_file(reader, base).map(|v| v as i64)
+        }) else {
+            return false;
+        };
+        let Some(value) = read_word_file(reader, base + if is_64 { 8 } else { 4 }, is_64) else {
+            return false;
+        };
+        if tag == DT_NULL {
+            break;
+        }
+        let translated = |vaddr: u64| file_vaddr_to_offset(reader, &header, vaddr);
+        match tag {
+            DT_STRTAB => strtab = translated(value).unwrap_or(0),
+            DT_SYMTAB => symtab = translated(value).unwrap_or(0),
+            DT_HASH => sysv = translated(value).unwrap_or(0),
+            DT_GNU_HASH => gnu = translated(value).unwrap_or(0),
+            DT_VERSYM => versym = translated(value).unwrap_or(0),
+            DT_STRSZ => strsz = usize::try_from(value).unwrap_or(0),
+            DT_SYMENT => syment = usize::try_from(value).unwrap_or(0),
+            _ => {}
+        }
+    }
+    if strtab == 0 || symtab == 0 || (gnu == 0 && sysv == 0) {
+        return false;
+    }
+    if let Some(file_len) = reader.len() {
+        if strtab >= file_len
+            || symtab
+                .checked_add(if is_64 { 24 } else { 16 })
+                .is_none_or(|end| end > file_len)
+        {
+            return false;
+        }
+        let avail = usize::try_from(file_len - strtab).unwrap_or(0);
+        if strsz == 0 {
+            strsz = avail;
+        } else if strsz > avail {
+            return false;
+        }
+    }
+    let min_syment = if is_64 { 24 } else { 16 };
+    let image = MemoryImage {
+        is_64,
+        bias: 0,
+        strtab,
+        symtab,
+        syment: if syment >= min_syment {
+            syment
+        } else {
+            min_syment
+        },
+        gnu,
+        sysv,
+        versym,
+        strsz,
+    };
+    contains_symbol(reader, &image, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn hashes_match_reference() {
+    fn gnu_matches_reference() {
         assert_eq!(gnu_hash(b""), 5381);
         assert_eq!(gnu_hash(b"a"), 5381 * 33 + 97);
+        assert_ne!(gnu_hash(b"getpid"), gnu_hash(b"getpix"));
+    }
+
+    #[test]
+    fn sysv_matches_reference() {
         assert_eq!(sysv_hash(b""), 0);
         assert_eq!(sysv_hash(b"a"), 0x61);
+        assert_ne!(sysv_hash(b"malloc"), sysv_hash(b"mallox"));
+    }
+
+    #[test]
+    fn distinct_names_differ() {
+        for (left, right) in [
+            (&b"open"[..], &b"close"[..]),
+            (&b"memcpy"[..], &b"memmove"[..]),
+            (&b"__libc_start_main"[..], &b"__libc_start_maiN"[..]),
+        ] {
+            assert_ne!(gnu_hash(left), gnu_hash(right));
+            assert_ne!(sysv_hash(left), sysv_hash(right));
+        }
     }
 }

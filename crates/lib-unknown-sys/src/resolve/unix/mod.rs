@@ -35,28 +35,10 @@ use core::ffi::CStr;
 #[cfg(feature = "sys-auto-open")]
 mod auto;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod elf;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-mod hash;
-#[cfg(any(target_os = "linux", target_os = "android"))]
 mod image;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-mod lookup;
 
-#[cfg(target_os = "macos")]
-mod macho;
 #[cfg(target_os = "macos")]
 mod macho_image;
-#[cfg(target_os = "macos")]
-mod trie;
-
-/// ELF 符号版本的取舍策略。
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VersionPolicy {
-    /// 优先默认版本；仅当整条哈希冲突链都没有默认版本时回退到首个非默认版本。
-    Any,
-}
 
 /// 可信系统库允许出现的目录前缀。
 ///
@@ -349,7 +331,7 @@ mod tests {
     fn rejects_tls_symbol() {
         // `errno` 在 glibc 中是 TLS 符号，其值不是可调用地址，必须被拒绝。
         // macOS 没有名为 `errno` 的导出符号（errno 通过 `__error()` 获取），
-        // 因此该用例只在 ELF 目标上运行；macOS 的 TLS 过滤由 `trie` 合成测试覆盖。
+        // 因此该用例只在 ELF 目标上运行；macOS 的 TLS 过滤由 `lib-unknown-binfmt` 的导出 Trie 合成测试覆盖。
         // SAFETY: 仅验证 TLS 过滤分支，不调用任何指针。
         let tls: Option<*mut c_void> = unsafe { resolve_now(c"errno") };
         assert!(tls.is_none());

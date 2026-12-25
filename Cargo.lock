@@ -151,6 +151,7 @@ dependencies = [
 name = "lib-unknown-sys"
 version = "0.9.1"
 dependencies = [
+ "lib-unknown-binfmt",
  "lib-unknown-compiletest",
  "lib-unknown-errors",
  "lib-unknown-lock",

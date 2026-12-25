@@ -566,3 +566,274 @@ pub fn contains_export<R: ReadAt + ?Sized>(
     }
     false
 }
+
+struct OffsetReader<'a, R: ReadAt + ?Sized> {
+    inner: &'a R,
+    base: u64,
+}
+
+impl<R: ReadAt + ?Sized> ReadAt for OffsetReader<'_, R> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+        let absolute = self.base.checked_add(offset)?;
+        self.inner.read(absolute, out)
+    }
+
+    fn len(&self) -> Option<u64> {
+        self.inner.len().map(|len| len.saturating_sub(self.base))
+    }
+}
+
+/// 判断普通 Mach-O 64 位文件是否导出指定名称（零分配；供自动加载预筛选使用）。
+///
+/// 仅解析头、load command 与导出 Trie 位置；不使用动态加载器 API。格式不支持
+/// 或畸形输入返回 `false`。
+#[must_use]
+#[poly]
+pub fn contains_export_in_file<R: ReadAt + ?Sized>(reader: &R, name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME_LEN {
+        return false;
+    }
+    if read_u32_off(reader, 0) != Some(MH_MAGIC_64) {
+        return false;
+    }
+    let Some(ncmds) = read_u32_off(reader, 16).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(sizeofcmds) = read_u32_off(reader, 20).map(|v| v as usize) else {
+        return false;
+    };
+    if ncmds == 0 || ncmds > MAX_LOAD_COMMANDS || sizeofcmds > MAX_SIZEOFCMDS {
+        return false;
+    }
+    let Some(cmd_end) = 32u64.checked_add(sizeofcmds as u64) else {
+        return false;
+    };
+    let mut cursor = 32u64;
+    let mut export_off = None;
+    let mut export_size = None;
+    for _ in 0..ncmds {
+        let Some((cmd, cmdsize, next)) = command_bounds(reader, cursor, cmd_end, ncmds) else {
+            return false;
+        };
+        if cmd == LC_SEGMENT_64 {
+            if cmdsize < 72 {
+                return false;
+            }
+        } else if cmd == LC_DYLD_EXPORTS_TRIE && cmdsize >= 16 {
+            let off = read_u32_off(reader, cursor.checked_add(8).unwrap_or(0)).map(u64::from);
+            let size =
+                read_u32_off(reader, cursor.checked_add(12).unwrap_or(0)).map(|v| v as usize);
+            if size.unwrap_or(0) != 0 {
+                export_off = off;
+                export_size = size;
+            }
+        } else if (cmd == LC_DYLD_INFO || cmd == LC_DYLD_INFO_ONLY) && cmdsize >= 48 {
+            let off = read_u32_off(reader, cursor.checked_add(40).unwrap_or(0)).map(u64::from);
+            let size =
+                read_u32_off(reader, cursor.checked_add(44).unwrap_or(0)).map(|v| v as usize);
+            if size.unwrap_or(0) != 0 && export_size.is_none() {
+                export_off = off;
+                export_size = size;
+            }
+        }
+        cursor = next;
+    }
+    let (Some(export_off), Some(export_size)) = (export_off, export_size) else {
+        return false;
+    };
+    if export_size == 0 || export_size > MAX_TRIE_SIZE || export_off == 0 {
+        return false;
+    }
+    if let Some(len) = reader.len()
+        && export_off
+            .checked_add(export_size as u64)
+            .is_none_or(|end| end > len)
+    {
+        return false;
+    }
+    let trie_reader = OffsetReader {
+        inner: reader,
+        base: export_off,
+    };
+    contains_export(&trie_reader, export_size, name, false)
+        || (name.first() != Some(&b'_') && contains_export(&trie_reader, export_size, name, true))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use super::*;
+    use crate::SliceReader;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn push_uleb(out: &mut Vec<u8>, mut value: u64) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    /// 构造 `root --_--> node --<edge>--> terminal` 的小 trie。
+    fn single_symbol_trie(edge: &[u8], terminal_payload: &[u8]) -> Vec<u8> {
+        assert!(edge.len() < 100);
+        let mut out = Vec::new();
+
+        // root 节点：terminal_size=0, child_count=1, edge="_", child_offset=5。
+        let child_offset = 5u8;
+        // child 节点长度 = 1(terminal_size) + 1(child_count) + edge.len()+1(NUL) + 1(offset)。
+        let grandchild_offset = (5 + edge.len() + 4) as u8;
+        out.push(0);
+        out.push(1);
+        out.extend_from_slice(b"_\0");
+        out.push(child_offset);
+
+        out.push(0);
+        out.push(1);
+        out.extend_from_slice(edge);
+        out.push(0);
+        out.push(grandchild_offset);
+
+        push_uleb(&mut out, terminal_payload.len() as u64);
+        out.extend_from_slice(terminal_payload);
+        out.push(0);
+        out
+    }
+
+    #[test]
+    fn resolves_regular_export_with_implicit_underscore() {
+        let mut payload = Vec::new();
+        push_uleb(&mut payload, 0);
+        push_uleb(&mut payload, 0x123);
+        let trie = single_symbol_trie(b"getpid", &payload);
+        let reader = SliceReader::new(&trie);
+        assert_eq!(
+            lookup_export(&reader, trie.len(), 0x1000, b"getpid", true),
+            Some(MachExport::Address(0x1123))
+        );
+        assert_eq!(
+            lookup_export(&reader, trie.len(), 0x1000, b"getpid", false),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_thread_local_and_supports_absolute() {
+        let mut tls = Vec::new();
+        push_uleb(&mut tls, 0x01);
+        push_uleb(&mut tls, 0x10);
+        let tls_trie = single_symbol_trie(b"errno", &tls);
+        let tls_reader = SliceReader::new(&tls_trie);
+        assert_eq!(
+            lookup_export(&tls_reader, tls_trie.len(), 0x1000, b"errno", true),
+            None
+        );
+
+        let mut absolute = Vec::new();
+        push_uleb(&mut absolute, 0x02);
+        push_uleb(&mut absolute, 0x1234);
+        let absolute_trie = single_symbol_trie(b"absolute", &absolute);
+        let absolute_reader = SliceReader::new(&absolute_trie);
+        assert_eq!(
+            lookup_export(
+                &absolute_reader,
+                absolute_trie.len(),
+                0x1000,
+                b"absolute",
+                true
+            ),
+            Some(MachExport::Address(0x1234))
+        );
+    }
+
+    #[test]
+    fn resolves_compressed_leading_underscore_edge() {
+        let mut payload = Vec::new();
+        push_uleb(&mut payload, 0);
+        push_uleb(&mut payload, 0x200);
+
+        let mut trie = Vec::new();
+        let edge = b"_getpid";
+        // root 节点：terminal_size=0, child_count=1, edge="_getpid\0", child_offset
+        let child_offset = (1 + 1 + edge.len() + 1 + 1) as u8;
+        trie.push(0);
+        trie.push(1);
+        trie.extend_from_slice(edge);
+        trie.push(0);
+        trie.push(child_offset);
+
+        push_uleb(&mut trie, payload.len() as u64);
+        trie.extend_from_slice(&payload);
+        trie.push(0);
+
+        let reader = SliceReader::new(&trie);
+        assert_eq!(
+            lookup_export(&reader, trie.len(), 0x1000, b"getpid", true),
+            Some(MachExport::Address(0x1200))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_trie() {
+        let trie = vec![0u8; 1];
+        let reader = SliceReader::new(&trie);
+        assert_eq!(
+            lookup_export(&reader, trie.len(), 0x1000, b"missing", true),
+            None
+        );
+    }
+
+    #[test]
+    fn file_prefilter_uses_absolute_export_offset() {
+        let trie = single_symbol_trie(b"getpid", &[0, 0x10]);
+        let cmd_size = 72usize * 2 + 16;
+        let export_off = 0x140usize;
+        let mut file = vec![0u8; export_off + trie.len() + 8];
+        file[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+        file[16..20].copy_from_slice(&3u32.to_le_bytes());
+        file[20..24].copy_from_slice(&(cmd_size as u32).to_le_bytes());
+
+        fn write_segment(file: &mut [u8], offset: usize, name: &[u8]) {
+            file[offset..offset + 4].copy_from_slice(&LC_SEGMENT_64.to_le_bytes());
+            file[offset + 4..offset + 8].copy_from_slice(&72u32.to_le_bytes());
+            file[offset + 8..offset + 8 + name.len()].copy_from_slice(name);
+        }
+        write_segment(&mut file, 32, b"__TEXT");
+        file[32 + 24..32 + 32].copy_from_slice(&0x1000u64.to_le_bytes());
+        file[32 + 32..32 + 40].copy_from_slice(&0x1000u64.to_le_bytes());
+        write_segment(&mut file, 32 + 72, b"__LINKEDIT");
+        file[32 + 72 + 24..32 + 72 + 32].copy_from_slice(&0x2000u64.to_le_bytes());
+        file[32 + 72 + 32..32 + 72 + 40].copy_from_slice(&0x1000u64.to_le_bytes());
+        file[32 + 72 + 40..32 + 72 + 48].copy_from_slice(&0x100u64.to_le_bytes());
+
+        let trie_cmd = 32 + 144;
+        file[trie_cmd..trie_cmd + 4].copy_from_slice(&LC_DYLD_EXPORTS_TRIE.to_le_bytes());
+        file[trie_cmd + 4..trie_cmd + 8].copy_from_slice(&16u32.to_le_bytes());
+        file[trie_cmd + 8..trie_cmd + 12].copy_from_slice(&(export_off as u32).to_le_bytes());
+        file[trie_cmd + 12..trie_cmd + 16].copy_from_slice(&(trie.len() as u32).to_le_bytes());
+
+        file[export_off..export_off + trie.len()].copy_from_slice(&trie);
+
+        let reader = SliceReader::new(&file);
+        assert!(contains_export_in_file(&reader, b"getpid"));
+        assert!(!contains_export_in_file(&reader, b"missing"));
+        assert!(
+            lookup_export(
+                &SliceReader::new(&trie),
+                trie.len(),
+                0x1000,
+                b"_getpid",
+                false
+            )
+            .is_some()
+        );
+    }
+}

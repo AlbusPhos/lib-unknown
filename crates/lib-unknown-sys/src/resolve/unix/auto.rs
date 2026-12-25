@@ -157,6 +157,36 @@ impl Drop for FileMap {
 }
 
 #[cfg(unix)]
+struct MappedReader<'a> {
+    map: &'a FileMap,
+}
+
+#[cfg(unix)]
+impl lib_unknown_binfmt::ReadAt for MappedReader<'_> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        let offset = usize::try_from(offset).ok()?;
+        if offset >= self.map.len {
+            return Some(0);
+        }
+        let count = (self.map.len - offset).min(out.len());
+        let base = self.map.addr.checked_add(offset)?;
+        for (index, slot) in out[..count].iter_mut().enumerate() {
+            // SAFETY: 文件映射 `addr..addr+len` 只读且在本结构体生命周期内有效；
+            // offset+count <= len 已由上方校验。逐字节 volatile 读取避免隐式 memcpy。
+            *slot = unsafe { core::ptr::read_volatile(base.wrapping_add(index) as *const u8) };
+        }
+        Some(count)
+    }
+
+    fn len(&self) -> Option<u64> {
+        u64::try_from(self.map.len).ok()
+    }
+}
+
+#[cfg(unix)]
 fn map_file(path: &CStr) -> Option<FileMap> {
     use crate::os::unix::{
         abi::AT_FDCWD,
@@ -203,380 +233,24 @@ fn map_file(path: &CStr) -> Option<FileMap> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[derive(Clone, Copy)]
-struct LoadSegment {
-    vaddr: usize,
-    offset: usize,
-    filesz: usize,
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn vaddr_to_offset(loads: &[LoadSegment], vaddr: usize) -> Option<usize> {
-    for load in loads {
-        if load.filesz == 0 {
-            continue;
-        }
-        let end = load.vaddr.checked_add(load.filesz)?;
-        if vaddr >= load.vaddr && vaddr < end {
-            return load.offset.checked_add(vaddr - load.vaddr);
-        }
-    }
-    None
-}
-
-/// 校验 ELF 预筛选所需的表偏移不越出文件映射范围，并返回截断后的 `strsz`。
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[allow(clippy::too_many_arguments)]
-unsafe fn validate_elf_tables(
-    base: usize,
-    file_len: usize,
-    strtab: usize,
-    symtab: usize,
-    syment: usize,
-    strsz: usize,
-    gnu: usize,
-    sysv: usize,
-) -> Option<usize> {
-    use crate::resolve::utils::read_unaligned;
-
-    if strtab >= file_len || symtab.checked_add(syment).is_none_or(|end| end > file_len) {
-        return None;
-    }
-    let avail_str = file_len - strtab;
-    let clamped_strsz = if strsz == 0 {
-        avail_str
-    } else if strsz > avail_str {
-        return None;
-    } else {
-        strsz
-    };
-
-    if gnu != 0 {
-        if gnu.checked_add(16).is_none_or(|end| end > file_len) {
-            return None;
-        }
-        // SAFETY: `gnu..gnu+16` 位于文件映射内。
-        let buckets = unsafe { read_unaligned::<u32>(base + gnu) } as usize;
-        // SAFETY: 同上。
-        let bloom_size = unsafe { read_unaligned::<u32>(base + gnu + 8) } as usize;
-        let word = core::mem::size_of::<usize>();
-        let header_bytes = 16usize
-            .checked_add(bloom_size.checked_mul(word)?)?
-            .checked_add(buckets.checked_mul(4)?)?;
-        if gnu
-            .checked_add(header_bytes)
-            .is_none_or(|end| end > file_len)
-        {
-            return None;
-        }
-    }
-
-    if sysv != 0 {
-        if sysv.checked_add(8).is_none_or(|end| end > file_len) {
-            return None;
-        }
-        // SAFETY: `sysv..sysv+8` 位于文件映射内。
-        let buckets = unsafe { read_unaligned::<u32>(base + sysv) } as usize;
-        // SAFETY: 同上。
-        let chains = unsafe { read_unaligned::<u32>(base + sysv + 4) } as usize;
-        let total = 8usize
-            .checked_add(buckets.checked_mul(4)?)?
-            .checked_add(chains.checked_mul(4)?)?;
-        if sysv.checked_add(total).is_none_or(|end| end > file_len) {
-            return None;
-        }
-        if chains > 0
-            && symtab
-                .checked_add(chains.checked_mul(syment)?)
-                .is_none_or(|end| end > file_len)
-        {
-            return None;
-        }
-    }
-
-    Some(clamped_strsz)
-}
-
 /// 在打开前判断 ELF 文件是否导出目标名称。只解析元数据，不执行构造器。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn file_has_symbol(path: &CStr, name: &[u8]) -> bool {
-    use crate::resolve::utils::read_unaligned;
-
     let Some(file) = map_file(path) else {
         return false;
     };
-    let base = file.addr;
-    // SAFETY: 映射区间只读且来自文件；所有偏移都做边界检查。
-    unsafe {
-        if read_unaligned::<u32>(base) != 0x464c_457f {
-            return false;
-        }
-        // EI_CLASS：只解析与当前目标位宽一致的 ELF。
-        let class = read_unaligned::<u8>(base + 4);
-        if (cfg!(target_pointer_width = "64") && class != 2)
-            || (cfg!(target_pointer_width = "32") && class != 1)
-        {
-            return false;
-        }
-        // e_machine：跳过 Multiarch 中其它架构的库，避免无谓 dlopen。
-        #[cfg(target_arch = "x86_64")]
-        let expected_machine = 62u16;
-        #[cfg(target_arch = "x86")]
-        let expected_machine = 3u16;
-        #[cfg(target_arch = "aarch64")]
-        let expected_machine = 183u16;
-        #[cfg(target_arch = "riscv64")]
-        let expected_machine = 243u16;
-        #[cfg(target_arch = "loongarch64")]
-        let expected_machine = 258u16;
-        if read_unaligned::<u16>(base + 18) != expected_machine {
-            return false;
-        }
-
-        #[cfg(target_pointer_width = "64")]
-        let (phoff, phentsize, phnum, phsize, dyntsize) = (
-            read_unaligned::<u64>(base + 32) as usize,
-            read_unaligned::<u16>(base + 54) as usize,
-            read_unaligned::<u16>(base + 56) as usize,
-            56usize,
-            16usize,
-        );
-        #[cfg(target_pointer_width = "32")]
-        let (phoff, phentsize, phnum, phsize, dyntsize) = (
-            read_unaligned::<u32>(base + 28) as usize,
-            read_unaligned::<u16>(base + 42) as usize,
-            read_unaligned::<u16>(base + 44) as usize,
-            32usize,
-            8usize,
-        );
-
-        if phentsize < phsize || phnum == 0 || phnum > 256 || phoff > file.len {
-            return false;
-        }
-        let ph_end = match phoff.checked_add(phnum.saturating_mul(phentsize)) {
-            Some(value) if value <= file.len => value,
-            _ => return false,
-        };
-        if ph_end > file.len {
-            return false;
-        }
-
-        let mut loads = [const { MaybeUninit::<LoadSegment>::uninit() }; 32];
-        let mut load_count = 0usize;
-        let mut dynamic_off = 0usize;
-        let mut dynamic_size = 0usize;
-        let mut index = 0usize;
-        while index < phnum {
-            let ph = base + phoff + index * phentsize;
-            let kind = read_unaligned::<u32>(ph);
-            #[cfg(target_pointer_width = "64")]
-            let (offset, vaddr, filesz) = (
-                read_unaligned::<u64>(ph + 8) as usize,
-                read_unaligned::<u64>(ph + 16) as usize,
-                read_unaligned::<u64>(ph + 32) as usize,
-            );
-            #[cfg(target_pointer_width = "32")]
-            let (offset, vaddr, filesz) = (
-                read_unaligned::<u32>(ph + 4) as usize,
-                read_unaligned::<u32>(ph + 8) as usize,
-                read_unaligned::<u32>(ph + 16) as usize,
-            );
-            if kind == 2 {
-                dynamic_off = offset;
-                dynamic_size = filesz;
-            } else if kind == 1 && load_count < loads.len() {
-                // SAFETY: `load_count < loads.len()`，目标已初始化。
-                core::ptr::write_volatile(
-                    loads.as_mut_ptr().cast::<LoadSegment>().add(load_count),
-                    LoadSegment {
-                        vaddr,
-                        offset,
-                        filesz,
-                    },
-                );
-                load_count += 1;
-            }
-            index += 1;
-        }
-        if dynamic_off == 0 || dynamic_size < dyntsize {
-            return false;
-        }
-        let dyn_end = match dynamic_off.checked_add(dynamic_size) {
-            Some(value) if value <= file.len => value,
-            _ => return false,
-        };
-        if dyn_end > file.len {
-            return false;
-        }
-
-        let mut strtab = 0usize;
-        let mut symtab = 0usize;
-        let mut syment = 0usize;
-        let mut gnu = 0usize;
-        let mut sysv = 0usize;
-        let mut versym = 0usize;
-        let mut strsz = 0usize;
-
-        // SAFETY: 前 `load_count` 个元素均已写入。
-        let loads_slice =
-            core::slice::from_raw_parts(loads.as_ptr() as *const LoadSegment, load_count);
-        let mut cursor = dynamic_off;
-        let mut entries = 0usize;
-        while cursor + dyntsize <= dyn_end && entries < 4096 {
-            #[cfg(target_pointer_width = "64")]
-            let tag = read_unaligned::<i64>(base + cursor);
-            #[cfg(target_pointer_width = "32")]
-            let tag = read_unaligned::<i32>(base + cursor) as i64;
-            if tag == 0 {
-                break;
-            }
-            #[cfg(target_pointer_width = "64")]
-            let value = read_unaligned::<u64>(base + cursor + 8) as usize;
-            #[cfg(target_pointer_width = "32")]
-            let value = read_unaligned::<u32>(base + cursor + 4) as usize;
-            let translated = vaddr_to_offset(loads_slice, value);
-            match tag {
-                4 => sysv = translated.unwrap_or(0),
-                5 => strtab = translated.unwrap_or(0),
-                6 => symtab = translated.unwrap_or(0),
-                10 => strsz = value,
-                11 => syment = value,
-                0x6fff_fef5 => gnu = translated.unwrap_or(0),
-                0x6fff_fff0 => versym = translated.unwrap_or(0),
-                _ => {}
-            }
-            cursor += dyntsize;
-            entries += 1;
-        }
-
-        if strtab == 0 || symtab == 0 || (gnu == 0 && sysv == 0) {
-            return false;
-        }
-        #[cfg(target_pointer_width = "64")]
-        let default_syment = 24usize;
-        #[cfg(target_pointer_width = "32")]
-        let default_syment = 16usize;
-        let syment = if syment == 0 {
-            default_syment
-        } else {
-            syment.max(default_syment)
-        };
-        let Some(clamped_strsz) =
-            validate_elf_tables(base, file.len, strtab, symtab, syment, strsz, gnu, sysv)
-        else {
-            return false;
-        };
-        let image = super::image::Image {
-            name: core::ptr::null(),
-            bias: 0,
-            strtab: base + strtab,
-            symtab: base + symtab,
-            syment,
-            gnu: if gnu == 0 { 0 } else { base + gnu },
-            sysv: if sysv == 0 { 0 } else { base + sysv },
-            versym: if versym == 0 { 0 } else { base + versym },
-            strsz: clamped_strsz,
-        };
-        super::lookup::contains(&image, name)
-    }
+    let reader = MappedReader { map: &file };
+    lib_unknown_binfmt::elf::contains_symbol_in_file(&reader, name)
 }
 
 /// 在打开前判断 Mach-O 文件导出 Trie 是否包含目标名称。
 #[cfg(target_os = "macos")]
 fn file_has_symbol(path: &CStr, name: &[u8]) -> bool {
-    use super::macho;
     let Some(file) = map_file(path) else {
         return false;
     };
-    let base = file.addr;
-    // SAFETY: 映射区间只读；所有 load command 偏移都做边界检查。
-    unsafe {
-        if macho::read_u32(base) != macho::MH_MAGIC_64 {
-            return false;
-        }
-        let ncmds = macho::read_u32(base + macho::MACH_HEADER_64_NCMDS) as usize;
-        let sizeofcmds = macho::read_u32(base + macho::MACH_HEADER_64_SIZEOFCMDS) as usize;
-        if ncmds == 0 || ncmds > macho::MAX_LOAD_COMMANDS || sizeofcmds > macho::MAX_SIZEOFCMDS {
-            return false;
-        }
-        let Some(cmd_start) = base.checked_add(macho::MACH_HEADER_64_SIZE) else {
-            return false;
-        };
-        let Some(cmd_end) = cmd_start.checked_add(sizeofcmds) else {
-            return false;
-        };
-        if cmd_end < base || cmd_end - base > file.len {
-            return false;
-        }
-
-        let mut linkedit_fileoff = None;
-        let mut export = None;
-        let mut cursor = cmd_start;
-        for _ in 0..ncmds {
-            if cursor.checked_add(8).is_none_or(|end| end > cmd_end) {
-                return false;
-            }
-            let cmd = macho::read_u32(cursor);
-            let cmdsize = macho::read_u32(cursor + 4) as usize;
-            if cmdsize < 8 || !cmdsize.is_multiple_of(4) {
-                return false;
-            }
-            let Some(next) = cursor.checked_add(cmdsize) else {
-                return false;
-            };
-            if next > cmd_end {
-                return false;
-            }
-            match cmd {
-                macho::LC_SEGMENT_64 if cmdsize >= macho::SEGMENT_CMD_64_MIN_SIZE => {
-                    if macho::segname_is(cursor, b"__LINKEDIT") {
-                        linkedit_fileoff =
-                            Some(macho::read_u64(cursor + macho::SEGMENT_CMD_64_FILEOFF) as usize);
-                    }
-                }
-                macho::LC_DYLD_EXPORTS_TRIE if cmdsize >= 16 => {
-                    let off = macho::read_u32(cursor + macho::LINKEDIT_DATA_CMD_DATAOFF) as usize;
-                    let size = macho::read_u32(cursor + macho::LINKEDIT_DATA_CMD_DATASIZE) as usize;
-                    if size != 0 {
-                        export = Some((off, size));
-                    }
-                }
-                macho::LC_DYLD_INFO | macho::LC_DYLD_INFO_ONLY if cmdsize >= 48 => {
-                    let off = macho::read_u32(cursor + macho::DYLD_INFO_CMD_EXPORT_OFF) as usize;
-                    let size = macho::read_u32(cursor + macho::DYLD_INFO_CMD_EXPORT_SIZE) as usize;
-                    if size != 0 {
-                        export = Some((off, size));
-                    }
-                }
-                _ => {}
-            }
-            cursor = next;
-        }
-        let (Some(linkedit_fileoff), Some((export_off, export_size))) = (linkedit_fileoff, export)
-        else {
-            return false;
-        };
-        if export_size == 0 || export_size > macho::MAX_TRIE_SIZE {
-            return false;
-        }
-        let Some(export_off) = linkedit_fileoff.checked_add(export_off) else {
-            return false;
-        };
-        let Some(export_end) = export_off.checked_add(export_size) else {
-            return false;
-        };
-        if export_end > file.len {
-            return false;
-        }
-        let image = super::macho_image::Image {
-            header: base,
-            export_trie: base + export_off,
-            export_size,
-        };
-        super::trie::contains(&image, name, false)
-            || (name.first() != Some(&b'_') && super::trie::contains(&image, name, true))
-    }
+    let reader = MappedReader { map: &file };
+    lib_unknown_binfmt::macho::contains_export_in_file(&reader, name)
 }
 
 #[cfg(target_os = "macos")]

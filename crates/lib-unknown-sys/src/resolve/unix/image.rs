@@ -5,10 +5,29 @@
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
-use super::elf;
 use crate::resolve::utils::{MAX_PATH_LEN, c_bytes, read_unaligned};
 use core::ffi::c_char;
+use lib_unknown_binfmt::{ReadAt, elf as binfmt_elf};
 use lib_unknown_lock::OnceLock;
+
+/// 只读地址空间读取适配器：`ReadAt::offset` 被视为运行时绝对地址。
+struct AddressReader;
+
+impl ReadAt for AddressReader {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        let addr = usize::try_from(offset).ok()?;
+        for (index, slot) in out.iter_mut().enumerate() {
+            // SAFETY: `offset` 由 ELF 解析器根据已加载镜像的动态段/符号表地址计算；
+            // 与既有裸指针路径相同，调用期间镜像保持映射。逐字节 volatile 读取避免
+            // 生成隐式 libc memcpy 调用。
+            *slot = unsafe { core::ptr::read_volatile(addr.wrapping_add(index) as *const u8) };
+        }
+        Some(out.len())
+    }
+}
 
 /// `struct r_debug` 地址缓存。
 ///
@@ -22,33 +41,20 @@ static R_DEBUG: OnceLock<usize> = OnceLock::new();
 
 /// 单个已加载 ELF 镜像的动态符号表视图。
 ///
-/// 所有字段都是进程内已映射地址，视图本身不拥有任何资源，可自由复制。
+/// `name` 来自 `link_map.l_name`；符号表字段由 `lib-unknown-binfmt` 的
+/// 零分配内存 ELF 解析器持有，可自由复制。
 #[derive(Clone, Copy)]
 pub(crate) struct Image {
     /// 模块路径，来自 `link_map.l_name`；主可执行文件通常为空串。
     pub(crate) name: *const c_char,
-    /// 加载基址，来自 `link_map.l_addr`。
-    pub(crate) bias: usize,
-    /// 字符串表起始地址（已归一化为绝对地址）。
-    pub(crate) strtab: usize,
-    /// 符号表起始地址（已归一化为绝对地址）。
-    pub(crate) symtab: usize,
-    /// 单个符号表条目字节数。
-    pub(crate) syment: usize,
-    /// `.gnu.hash` 起始地址，缺省为 0。
-    pub(crate) gnu: usize,
-    /// `.hash` 起始地址，缺省为 0。
-    pub(crate) sysv: usize,
-    /// `.gnu.version` 起始地址，缺省为 0。
-    pub(crate) versym: usize,
-    /// `DT_STRSZ`，缺省为 0（表示不做越界校验）。
-    pub(crate) strsz: usize,
+    /// 已解析的 ELF 动态符号视图。
+    inner: binfmt_elf::MemoryImage,
 }
 
 /// `link_map` 中第 `index` 个机器字字段的偏移。
 #[inline]
 const fn link_map_field(index: usize) -> usize {
-    index * elf::word()
+    index * core::mem::size_of::<usize>()
 }
 
 /// `r_debug` 中 `r_map` 字段的偏移。
@@ -57,7 +63,7 @@ const fn link_map_field(index: usize) -> usize {
 /// 因此该偏移恰好等于一个机器字的宽度。
 #[inline]
 const fn r_debug_map_offset() -> usize {
-    elf::word()
+    core::mem::size_of::<usize>()
 }
 
 /// `r_debug_extended` 中 `r_next` 字段的偏移。
@@ -65,31 +71,7 @@ const fn r_debug_map_offset() -> usize {
 /// `struct r_debug` 在 64 位下为 40 字节、32 位下为 20 字节，均为 5 个机器字。
 #[inline]
 const fn r_debug_next_offset() -> usize {
-    5 * elf::word()
-}
-
-/// 在动态段中查找单个标签 `tag` 的值。
-///
-/// # Safety
-///
-/// `dynamic` 必须指向有效的 `PT_DYNAMIC` 段，且在调用期间保持映射。
-#[poly(inline = 0.3)]
-unsafe fn dyn_find(dynamic: usize, tag: i64) -> Option<usize> {
-    // 上限用于防御损坏的动态段；真实动态段条目数为几十量级。
-    const MAX_ENTRIES: usize = 4096;
-    for index in 0..MAX_ENTRIES {
-        let entry = dynamic.wrapping_add(index.wrapping_mul(elf::dyn_size()));
-        // SAFETY: 调用方保证 `dynamic` 指向有效动态段，索引受上限约束。
-        let current = unsafe { elf::dyn_tag(entry) };
-        if current == elf::DT_NULL {
-            return None;
-        }
-        if current == tag {
-            // SAFETY: 同上，`d_un` 与 `d_tag` 位于同一条目内。
-            return Some(unsafe { elf::dyn_val(entry) });
-        }
-    }
-    None
+    5 * core::mem::size_of::<usize>()
 }
 
 impl Image {
@@ -123,65 +105,17 @@ impl Image {
     /// NUL 结尾字符串，且在视图使用期间保持映射。
     #[poly(inline = 0.2)]
     unsafe fn from_dynamic(name: *const c_char, bias: usize, dynamic: usize) -> Option<Self> {
-        const MAX_ENTRIES: usize = 4096;
-
-        let mut strtab = None;
-        let mut symtab = None;
-        let mut syment = None;
-        let mut gnu = None;
-        let mut sysv = None;
-        let mut versym = None;
-        let mut strsz = 0usize;
-
-        for index in 0..MAX_ENTRIES {
-            let entry = dynamic.wrapping_add(index.wrapping_mul(elf::dyn_size()));
-            // SAFETY: 调用方保证 `dynamic` 指向有效动态段，索引受上限约束。
-            let tag = unsafe { elf::dyn_tag(entry) };
-            if tag == elf::DT_NULL {
-                break;
-            }
-            // SAFETY: `d_un` 与 `d_tag` 位于同一动态段条目内。
-            let val = unsafe { elf::dyn_val(entry) };
-            match tag {
-                elf::DT_STRTAB => strtab = Some(val),
-                elf::DT_SYMTAB => symtab = Some(val),
-                elf::DT_SYMENT => syment = Some(val),
-                elf::DT_GNU_HASH => gnu = Some(val),
-                elf::DT_HASH => sysv = Some(val),
-                elf::DT_VERSYM => versym = Some(val),
-                elf::DT_STRSZ => strsz = val,
-                _ => {}
-            }
-        }
-
-        let strtab = strtab?;
-        let symtab = symtab?;
-        // vDSO 等内核生成的镜像在动态段中保存相对偏移，普通 `.so` 则已被加载器
-        // 填成绝对地址；两种形式统一归一到绝对地址。
-        let rebase = |value: usize| {
-            if value < bias {
-                bias.wrapping_add(value)
-            } else {
-                value
-            }
-        };
-        Some(Self {
-            name,
-            bias,
-            strtab: rebase(strtab),
-            symtab: rebase(symtab),
-            syment: syment.unwrap_or(2 * elf::word()).max(elf::word()),
-            gnu: gnu.map_or(0, rebase),
-            sysv: sysv.map_or(0, rebase),
-            versym: versym.map_or(0, rebase),
-            strsz,
-        })
+        let is_64 = cfg!(target_pointer_width = "64");
+        let inner = binfmt_elf::parse_dynamic_memory(
+            &AddressReader,
+            u64::try_from(dynamic).ok()?,
+            u64::try_from(bias).ok()?,
+            is_64,
+        )?;
+        Some(Self { name, inner })
     }
 
     /// 返回模块路径字节；主可执行文件通常返回 `None`。
-    ///
-    /// 使用有界 `c_bytes` 而非 `CStr::from_ptr`，避免生成对 libc `strlen` 的
-    /// 隐式调用；同时防止损坏的 `l_name` 导致无界扫描。
     #[inline]
     pub(crate) fn path_bytes(&self) -> Option<&[u8]> {
         if self.name.is_null() {
@@ -196,7 +130,21 @@ impl Image {
     /// 在 `.dynsym` 中查找名称，返回 `(addr, is_default_version)`。
     #[inline]
     pub(crate) fn lookup_classified(&self, name: &[u8]) -> Option<(usize, bool)> {
-        super::lookup::symbol_classified(self, name)
+        let symbol = binfmt_elf::lookup_symbol(&AddressReader, &self.inner, name)?;
+        let mut address = usize::try_from(symbol.address).ok()?;
+        if symbol.is_ifunc {
+            // SAFETY: IFUNC 符号的 st_value 指向无参解析器；加载器保证镜像已完成
+            // 重定位后调用安全。`AddressReader` 已从动态符号表解析出该地址。
+            let resolver: unsafe extern "C" fn() -> usize =
+                unsafe { core::mem::transmute(address) };
+            // SAFETY: 同上，resolver ABI 为 `void *(*)(void)`。
+            let resolved = unsafe { resolver() };
+            if resolved == 0 {
+                return None;
+            }
+            address = resolved;
+        }
+        Some((address, symbol.is_default_version))
     }
 }
 
@@ -311,8 +259,13 @@ fn r_debug() -> Option<usize> {
 /// 从动态段读取加载器写入的 `struct r_debug` 指针。
 #[poly(inline = 0.3)]
 fn debug_of_dynamic(dynamic: usize) -> Option<usize> {
-    // SAFETY: `dynamic` 指向有效的 `PT_DYNAMIC` 段。
-    let debug = unsafe { dyn_find(dynamic, elf::DT_DEBUG) }?;
+    let is_64 = cfg!(target_pointer_width = "64");
+    let debug = usize::try_from(binfmt_elf::read_debug_pointer(
+        &AddressReader,
+        u64::try_from(dynamic).ok()?,
+        is_64,
+    )?)
+    .ok()?;
     if debug == 0 {
         return None;
     }
@@ -320,6 +273,19 @@ fn debug_of_dynamic(dynamic: usize) -> Option<usize> {
     // 在加载器完成初始化后应大于 0。
     let version = unsafe { read_unaligned::<i32>(debug) };
     (version > 0).then_some(debug)
+}
+
+/// 按小端字节序读取一个机器字（当前支持的 Linux/Android 架构均为小端）。
+#[poly]
+fn read_word(bytes: &[u8]) -> u64 {
+    const WIDTH: usize = core::mem::size_of::<usize>();
+    bytes
+        .iter()
+        .take(WIDTH)
+        .enumerate()
+        .fold(0u64, |value, (index, &byte)| {
+            value | (u64::from(byte) << (8 * index))
+        })
 }
 
 /// 通过 `/proc/self/auxv` 定位主可执行文件的 `PT_DYNAMIC`。
@@ -352,7 +318,8 @@ fn auxv_dynamic() -> Option<usize> {
         .or_else(|_| open(auxv, open_flags, 0))
         .ok()?;
 
-    let entry_size = 2 * elf::word();
+    let word = core::mem::size_of::<usize>();
+    let entry_size = 2 * word;
     let mut buf = [0u8; 256];
     let mut carry = 0usize;
     let mut phdr = None;
@@ -374,7 +341,7 @@ fn auxv_dynamic() -> Option<usize> {
         let aligned = total - (total % entry_size);
         for raw in buf[..aligned].chunks_exact(entry_size) {
             let key = read_word(raw);
-            let value = read_word(&raw[elf::word()..]);
+            let value = read_word(&raw[word..]);
             if key == 0 {
                 break 'read;
             }
@@ -402,53 +369,18 @@ fn auxv_dynamic() -> Option<usize> {
 
     let phdr = usize::try_from(phdr?).ok()?;
     let phnum = usize::try_from(phnum?).ok()?;
-    let default_phent = if elf::word() == 8 { 56 } else { 32 };
+    let default_phent = if word == 8 { 56 } else { 32 };
     let phentsize = phent
         .and_then(|v| usize::try_from(v).ok())
         .filter(|&v| v >= default_phent)
         .unwrap_or(default_phent);
 
-    // SAFETY: `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 由内核写入，指向主程序已映射的程序头表。
-    unsafe { dynamic_of_phdr(phdr, phentsize, phnum) }
-}
-
-/// 按小端字节序读取一个机器字（当前支持的 Linux/Android 架构均为小端）。
-#[inline]
-fn read_word(bytes: &[u8]) -> u64 {
-    const WIDTH: usize = core::mem::size_of::<usize>();
-    bytes
-        .iter()
-        .take(WIDTH)
-        .enumerate()
-        .fold(0u64, |value, (index, &byte)| {
-            value | (u64::from(byte) << (8 * index))
-        })
-}
-
-/// 通过程序头表地址定位 `PT_DYNAMIC`。
-///
-/// # Safety
-///
-/// `phdr` 必须指向已映射的程序头表，`phentsize` 与 `phnum` 与实际布局一致。
-#[poly(inline = 0.2)]
-unsafe fn dynamic_of_phdr(phdr: usize, phentsize: usize, phnum: usize) -> Option<usize> {
-    let mut bias = None;
-    let mut dynamic = None;
-    for index in 0..phnum.min(1024) {
-        let entry = phdr.wrapping_add(index.wrapping_mul(phentsize));
-        // SAFETY: 调用方保证程序头表已映射且 `phnum` 准确。
-        let kind = unsafe { elf::phdr_type(entry) };
-        // SAFETY: 同上。
-        let vaddr = unsafe { elf::phdr_vaddr(entry) };
-        // `PT_PHDR` 的 p_vaddr 就是程序头表自身的链接期地址，因此
-        // `AT_PHDR - p_vaddr` 直接给出加载基址。
-        if kind == elf::PT_PHDR {
-            bias = Some(phdr.wrapping_sub(vaddr));
-        }
-        if kind == elf::PT_DYNAMIC {
-            dynamic = Some(vaddr);
-        }
-    }
-    let bias = bias?;
-    dynamic.map(|vaddr| bias.wrapping_add(vaddr))
+    let dynamic = binfmt_elf::find_dynamic_from_phdr(
+        &AddressReader,
+        u64::try_from(phdr).ok()?,
+        phentsize,
+        phnum,
+        word == 8,
+    )?;
+    usize::try_from(dynamic).ok()
 }

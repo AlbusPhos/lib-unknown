@@ -9,7 +9,7 @@
 //! `LoadLibraryW`；失败后 `FreeLibrary`，成功后保持加载。
 
 use super::peb::ModuleIter;
-use crate::resolve::utils::{eq_bytes, is_ptr_sized};
+use crate::resolve::utils::is_ptr_sized;
 use core::ffi::{CStr, c_void};
 use core::mem::{MaybeUninit, transmute_copy};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -276,6 +276,33 @@ impl Drop for MappedFile {
     }
 }
 
+struct MappedReader<'a> {
+    map: &'a MappedFile,
+}
+
+impl lib_unknown_binfmt::ReadAt for MappedReader<'_> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        let offset = usize::try_from(offset).ok()?;
+        if offset >= self.map.len {
+            return Some(0);
+        }
+        let count = (self.map.len - offset).min(out.len());
+        let base = (self.map.view as usize).checked_add(offset)?;
+        for (index, slot) in out[..count].iter_mut().enumerate() {
+            // SAFETY: 文件映射 view..view+len 只读有效；offset+count <= len 已校验。
+            *slot = unsafe { core::ptr::read_volatile(base.wrapping_add(index) as *const u8) };
+        }
+        Some(count)
+    }
+
+    fn len(&self) -> Option<u64> {
+        u64::try_from(self.map.len).ok()
+    }
+}
+
 fn map_pe_file(path: &WideBuf, apis: &MapApis) -> Option<MappedFile> {
     // SAFETY: 路径为有效 NUL 结尾 UTF-16 字符串。
     let file = unsafe {
@@ -349,144 +376,13 @@ fn map_pe_file(path: &WideBuf, apis: &MapApis) -> Option<MappedFile> {
     })
 }
 
-#[derive(Clone, Copy)]
-struct PeSection {
-    virtual_address: u32,
-    size: u32,
-    raw: u32,
-}
-
-fn rva_to_offset(rva: u32, sections: &[PeSection]) -> Option<usize> {
-    for section in sections {
-        let start = section.virtual_address;
-        let end = start.checked_add(section.size)?;
-        if rva >= start && rva < end {
-            return Some(section.raw as usize + (rva - start) as usize);
-        }
-    }
-    None
-}
-
-#[inline]
-fn in_file(len: usize, offset: usize, size: usize) -> bool {
-    offset.checked_add(size).is_some_and(|end| end <= len)
-}
-
 /// 在加载前判断 PE 导出表是否包含目标名称。
 fn file_has_symbol(path: &WideBuf, name: &[u8], apis: &MapApis) -> bool {
-    use crate::resolve::utils::read_unaligned;
-
     let Some(file) = map_pe_file(path, apis) else {
         return false;
     };
-    let base = file.view as usize;
-    let len = file.len;
-    // SAFETY: `view..view+len` 是只读文件映射；所有偏移均做边界检查。
-    unsafe {
-        if !in_file(len, 0, 0x40) || read_unaligned::<u16>(base) != 0x5a4d {
-            return false;
-        }
-        let e_lfanew = read_unaligned::<i32>(base + 0x3c);
-        if e_lfanew <= 0 {
-            return false;
-        }
-        let nt = e_lfanew as usize;
-        if !in_file(len, nt, 24) || read_unaligned::<u32>(base + nt) != 0x0000_4550 {
-            return false;
-        }
-        let num_sections = read_unaligned::<u16>(base + nt + 6) as usize;
-        let opt_size = read_unaligned::<u16>(base + nt + 20) as usize;
-        let opt = nt + 24;
-        if num_sections == 0 || num_sections > 96 || opt_size < 0x60 || !in_file(len, opt, opt_size)
-        {
-            return false;
-        }
-        let magic = read_unaligned::<u16>(base + opt);
-        #[cfg(target_pointer_width = "64")]
-        const EXPECTED_OPT_MAGIC: u16 = 0x020b;
-        #[cfg(target_pointer_width = "32")]
-        const EXPECTED_OPT_MAGIC: u16 = 0x010b;
-        if magic != EXPECTED_OPT_MAGIC {
-            return false;
-        }
-        #[cfg(target_pointer_width = "64")]
-        let (num_rva_off, export_dir_off) = (0x6cusize, 0x70usize);
-        #[cfg(target_pointer_width = "32")]
-        let (num_rva_off, export_dir_off) = (0x5cusize, 0x60usize);
-        if !in_file(len, opt + num_rva_off, 4) || !in_file(len, opt + export_dir_off, 8) {
-            return false;
-        }
-        let num_rva = read_unaligned::<u32>(base + opt + num_rva_off);
-        if num_rva == 0 {
-            return false;
-        }
-        let export_rva = read_unaligned::<u32>(base + opt + export_dir_off);
-        let export_size = read_unaligned::<u32>(base + opt + export_dir_off + 4);
-        if export_rva == 0 || export_size == 0 {
-            return false;
-        }
-
-        let section_base = opt + opt_size;
-        let sections_size = num_sections * 40;
-        if !in_file(len, section_base, sections_size) {
-            return false;
-        }
-        let mut sections = [const { MaybeUninit::<PeSection>::uninit() }; 96];
-        for index in 0..num_sections {
-            let entry = section_base + index * 40;
-            let section = PeSection {
-                virtual_address: read_unaligned::<u32>(base + entry + 12),
-                size: read_unaligned::<u32>(base + entry + 16),
-                raw: read_unaligned::<u32>(base + entry + 20),
-            };
-            // SAFETY: `index < num_sections <= 96`。
-            core::ptr::write_volatile(
-                sections.as_mut_ptr().cast::<PeSection>().add(index),
-                section,
-            );
-        }
-        // SAFETY: 前 `num_sections` 个元素均已写入。
-        let sections =
-            core::slice::from_raw_parts(sections.as_ptr() as *const PeSection, num_sections);
-
-        let export_off = match rva_to_offset(export_rva, sections) {
-            Some(value) if in_file(len, value, 0x28) => value,
-            _ => return false,
-        };
-        let num_names = read_unaligned::<u32>(base + export_off + 0x18) as usize;
-        let addr_names = read_unaligned::<u32>(base + export_off + 0x20);
-        if num_names == 0 || num_names > 65_536 || addr_names == 0 {
-            return false;
-        }
-        let names_off = match rva_to_offset(addr_names, sections) {
-            Some(value) if in_file(len, value, num_names.saturating_mul(4)) => value,
-            _ => return false,
-        };
-        for index in 0..num_names {
-            let name_rva = read_unaligned::<u32>(base + names_off + index * 4);
-            let Some(name_off) = rva_to_offset(name_rva, sections) else {
-                continue;
-            };
-            if name_off >= len {
-                continue;
-            }
-            let mut length = 0usize;
-            while length < 1024 && name_off + length < len {
-                if read_unaligned::<u8>(base + name_off + length) == 0 {
-                    break;
-                }
-                length += 1;
-            }
-            if length == 0 || length > name.len() {
-                continue;
-            }
-            let export_name = core::slice::from_raw_parts((base + name_off) as *const u8, length);
-            if eq_bytes(export_name, name) {
-                return true;
-            }
-        }
-        false
-    }
+    let reader = MappedReader { map: &file };
+    lib_unknown_binfmt::pe::memory::contains_export_in_read_at(&reader, name)
 }
 
 /// 扫描一个目录下的所有 `.dll`。

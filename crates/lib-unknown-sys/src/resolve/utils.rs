@@ -133,6 +133,7 @@ pub(crate) unsafe fn write_unaligned<T: Copy>(addr: usize, value: T) {
 ///
 /// 当 `ptr` 非空时，从 `ptr` 开始直至首个 NUL 字节（或 `max_len` 字节）内的内存
 /// 必须可读。
+#[cfg_attr(windows, allow(dead_code))]
 #[poly(inline = 0.3)]
 pub(crate) unsafe fn c_bytes<'a>(ptr: *const u8, max_len: usize) -> Option<&'a [u8]> {
     if ptr.is_null() {

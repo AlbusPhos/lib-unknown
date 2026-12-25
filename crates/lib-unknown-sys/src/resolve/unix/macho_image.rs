@@ -11,20 +11,84 @@
 //! `slide + linkedit.vmaddr - linkedit.fileoff` 计算，再定位
 //! `LC_DYLD_EXPORTS_TRIE` 或 `LC_DYLD_INFO_ONLY` 的导出 Trie。
 
-use super::macho;
-use super::trie;
 use crate::os::macos::mach::{mach_msg2_trap, mach_trap0, mach_trap2, mach_trap4};
 use crate::resolve::utils::{
     basename, c_bytes, eq_bytes, has_relative_component, read_unaligned, starts_with,
     write_unaligned,
 };
 use crate::syscall::constants;
+use lib_unknown_binfmt::ReadAt;
 use lib_unknown_lock::OnceLock;
+use lib_unknown_polymorphism::poly;
 
 /// 路径字符串最大长度。
 const MAX_PATH_LEN: usize = 4096;
-/// 依赖库 install name 最大长度。
-const MAX_DEP_NAME_LEN: usize = 1024;
+/// 进程内镜像数量上限。
+const MAX_IMAGES: usize = 4096;
+
+/// 以 `base` 为起点的只读内存适配器（供 `lib-unknown-binfmt` 解析使用）。
+struct BaseReader {
+    base: usize,
+}
+
+impl ReadAt for BaseReader {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+        if out.is_empty() {
+            return Some(0);
+        }
+        let base = self.base.checked_add(usize::try_from(offset).ok()?)?;
+        for (index, slot) in out.iter_mut().enumerate() {
+            // SAFETY: 调用方传入的 base 来自 dyld/共享缓存已验证的镜像/字符串
+            // 地址；逐字节 volatile 读取避免隐式 memcpy 并限制在请求长度内。
+            *slot = unsafe { core::ptr::read_volatile(base.wrapping_add(index) as *const u8) };
+        }
+        Some(out.len())
+    }
+}
+
+/// 读取运行时内存中的 `u8`。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 1 字节可读内存（来自 dyld/镜像元数据校验后的地址）。
+#[poly]
+unsafe fn raw_u8(addr: usize) -> u8 {
+    // SAFETY: 由调用方保证地址可读。
+    unsafe { read_unaligned::<u8>(addr) }
+}
+
+/// 读取运行时内存中的 `u32`。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 4 字节可读内存。
+#[poly]
+unsafe fn raw_u32(addr: usize) -> u32 {
+    // SAFETY: 由调用方保证地址可读。
+    unsafe { read_unaligned::<u32>(addr) }
+}
+
+/// 读取运行时内存中的 `u64`。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 8 字节可读内存。
+#[poly]
+unsafe fn raw_u64(addr: usize) -> u64 {
+    // SAFETY: 由调用方保证地址可读。
+    unsafe { read_unaligned::<u64>(addr) }
+}
+
+/// 读取运行时内存中的一个机器字。
+///
+/// # Safety
+///
+/// `addr` 必须指向至少 `size_of::<usize>()` 字节可读内存。
+#[poly]
+unsafe fn raw_usize(addr: usize) -> usize {
+    // SAFETY: 由调用方保证地址可读。
+    unsafe { read_unaligned::<usize>(addr) }
+}
 
 /// `task_info` MIG 请求消息 ID（`task` 子系统 3400 + routine 5）。
 const TASK_INFO_MSG_ID: u32 = 3405;
@@ -117,8 +181,15 @@ impl RawImage {
 
     /// 解析 Mach-O 头与 load command，构造可查询的镜像视图。
     pub(crate) fn image(&self) -> Option<Image> {
-        // SAFETY: `header` 来自 dyld 的已加载镜像列表或 shared cache。
-        unsafe { Image::from_header(self.header) }
+        if self.header == 0 {
+            return None;
+        }
+        let reader = BaseReader { base: self.header };
+        let inner = lib_unknown_binfmt::macho::parse_memory_image(&reader, self.header as u64)?;
+        Some(Image {
+            header: self.header,
+            inner,
+        })
     }
 
     /// 是否属于受信任的系统库。
@@ -128,11 +199,6 @@ impl RawImage {
 }
 
 /// 判断路径是否属于受信任的系统库。
-///
-/// 优先匹配 `/usr/lib/system/`（`libsystem_kernel`、`libsystem_c`、
-/// `libsystem_malloc`、`libsystem_pthread`、`libdyld` 等）以及
-/// `/usr/lib/libSystem.B.dylib` / dyld 自身，以规避 `DYLD_INSERT_LIBRARIES`
-/// 注入同名符号。
 pub(crate) fn is_system_library(path: &[u8]) -> bool {
     if path.first() != Some(&b'/') || has_relative_component(path) {
         return false;
@@ -148,236 +214,81 @@ pub(crate) fn is_system_library(path: &[u8]) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Image {
     pub(crate) header: usize,
-    pub(crate) export_trie: usize,
-    pub(crate) export_size: usize,
+    pub(crate) inner: lib_unknown_binfmt::macho::memory::MemoryImage,
 }
 
 impl Image {
-    /// 解析 Mach-O 64 位头、`__TEXT` / `__LINKEDIT` 与导出 Trie 位置。
-    ///
-    /// # Safety
-    ///
-    /// `header` 必须指向已映射的 `mach_header_64`，且在镜像生命周期内保持有效。
-    pub(crate) unsafe fn from_header(header: usize) -> Option<Self> {
-        if header == 0 {
-            return None;
-        }
-        // SAFETY: 调用方保证 `header` 指向已映射的 Mach-O 头。
-        let magic = unsafe { macho::read_u32(header) };
-        if magic != macho::MH_MAGIC_64 {
-            return None;
-        }
-        // SAFETY: `mach_header_64` 至少 32 字节。
-        let ncmds =
-            unsafe { macho::read_u32(header.wrapping_add(macho::MACH_HEADER_64_NCMDS)) } as usize;
-        // SAFETY: 同上。
-        let sizeofcmds =
-            unsafe { macho::read_u32(header.wrapping_add(macho::MACH_HEADER_64_SIZEOFCMDS)) }
-                as usize;
-        if ncmds == 0 || ncmds > macho::MAX_LOAD_COMMANDS || sizeofcmds > macho::MAX_SIZEOFCMDS {
-            return None;
-        }
-        let cmd_start = header.checked_add(macho::MACH_HEADER_64_SIZE)?;
-        let cmd_end = cmd_start.checked_add(sizeofcmds)?;
-
-        let mut cursor = cmd_start;
-        let mut text_vmaddr = None;
-        let mut linkedit_vmaddr = None;
-        let mut linkedit_fileoff = None;
-        let mut exports_trie = None;
-        let mut dyld_info = None;
-
-        for _ in 0..ncmds {
-            if cursor.checked_add(8)? > cmd_end {
-                return None;
-            }
-            // SAFETY: `cursor` 位于 load command 区间内。
-            let cmd = unsafe { macho::read_u32(cursor) };
-            // SAFETY: 同上。
-            let cmdsize = unsafe { macho::read_u32(cursor.wrapping_add(4)) } as usize;
-            if cmdsize < 8 || !cmdsize.is_multiple_of(4) {
-                return None;
-            }
-            let next = cursor.checked_add(cmdsize)?;
-            if next > cmd_end {
-                return None;
-            }
-
-            match cmd {
-                macho::LC_SEGMENT_64 => {
-                    if cmdsize >= macho::SEGMENT_CMD_64_MIN_SIZE {
-                        // SAFETY: 段命令至少 72 字节，`segname` 位于命令内。
-                        if unsafe { macho::segname_is(cursor, b"__TEXT") } {
-                            // SAFETY: `vmaddr` 位于段命令内。
-                            text_vmaddr = Some(unsafe {
-                                macho::read_u64(cursor.wrapping_add(macho::SEGMENT_CMD_64_VMADDR))
-                            } as usize);
-                        } else {
-                            // SAFETY: 段命令至少 72 字节，`segname` 位于命令内。
-                            if unsafe { macho::segname_is(cursor, b"__LINKEDIT") } {
-                                // SAFETY: `vmaddr` / `fileoff` 位于段命令内。
-                                linkedit_vmaddr = Some(unsafe {
-                                    macho::read_u64(
-                                        cursor.wrapping_add(macho::SEGMENT_CMD_64_VMADDR),
-                                    )
-                                } as usize);
-                                // SAFETY: 同上。
-                                linkedit_fileoff = Some(unsafe {
-                                    macho::read_u64(
-                                        cursor.wrapping_add(macho::SEGMENT_CMD_64_FILEOFF),
-                                    )
-                                } as usize);
-                            }
-                        }
-                    }
-                }
-                macho::LC_DYLD_EXPORTS_TRIE => {
-                    if cmdsize >= 16 {
-                        // SAFETY: `linkedit_data_command` 字段位于命令内。
-                        let dataoff = unsafe {
-                            macho::read_u32(cursor.wrapping_add(macho::LINKEDIT_DATA_CMD_DATAOFF))
-                        } as usize;
-                        // SAFETY: 同上。
-                        let datasize = unsafe {
-                            macho::read_u32(cursor.wrapping_add(macho::LINKEDIT_DATA_CMD_DATASIZE))
-                        } as usize;
-                        if datasize != 0 {
-                            exports_trie = Some((dataoff, datasize));
-                        }
-                    }
-                }
-                macho::LC_DYLD_INFO | macho::LC_DYLD_INFO_ONLY if cmdsize >= 48 => {
-                    // SAFETY: `dyld_info_command.export_off` 位于命令内。
-                    let export_off = unsafe {
-                        macho::read_u32(cursor.wrapping_add(macho::DYLD_INFO_CMD_EXPORT_OFF))
-                    } as usize;
-                    // SAFETY: 同上。
-                    let export_size = unsafe {
-                        macho::read_u32(cursor.wrapping_add(macho::DYLD_INFO_CMD_EXPORT_SIZE))
-                    } as usize;
-                    if export_size != 0 {
-                        dyld_info = Some((export_off, export_size));
-                    }
-                }
-                _ => {}
-            }
-
-            cursor = next;
-        }
-
-        let text_vmaddr = text_vmaddr?;
-        let linkedit_vmaddr = linkedit_vmaddr?;
-        let linkedit_fileoff = linkedit_fileoff?;
-        let (export_off, export_size) = exports_trie.or(dyld_info)?;
-        if export_size == 0 || export_size > macho::MAX_TRIE_SIZE {
-            return None;
-        }
-
-        let slide = header.wrapping_sub(text_vmaddr);
-        let linkedit_base = slide
-            .wrapping_add(linkedit_vmaddr)
-            .wrapping_sub(linkedit_fileoff);
-        let export_trie = linkedit_base.wrapping_add(export_off);
-        if export_trie == 0 {
-            return None;
-        }
-
-        Some(Self {
-            header,
-            export_trie,
-            export_size,
-        })
-    }
-
-    /// 返回第 `ordinal`（0-based）个依赖库的 install name。
-    ///
-    /// 依赖库顺序与 Mach-O 的 library ordinal 一致：只统计
-    /// `LC_LOAD_DYLIB` / `LC_LOAD_WEAK_DYLIB` / `LC_REEXPORT_DYLIB` /
-    /// `LC_LOAD_UPWARD_DYLIB` / `LC_LAZY_LOAD_DYLIB`，不包含 `LC_ID_DYLIB`。
-    ///
-    /// # Safety
-    ///
-    /// `self.header` 必须指向已映射的 `mach_header_64`。
-    pub(crate) unsafe fn dependency(&self, ordinal: usize) -> Option<&[u8]> {
-        if ordinal >= macho::MAX_DEPS {
-            return None;
-        }
-        // SAFETY: 调用方保证 header 指向有效的 Mach-O 头。
-        let ncmds =
-            unsafe { macho::read_u32(self.header.wrapping_add(macho::MACH_HEADER_64_NCMDS)) }
-                as usize;
-        // SAFETY: 同上。
-        let sizeofcmds =
-            unsafe { macho::read_u32(self.header.wrapping_add(macho::MACH_HEADER_64_SIZEOFCMDS)) }
-                as usize;
-        if ncmds == 0 || ncmds > macho::MAX_LOAD_COMMANDS || sizeofcmds > macho::MAX_SIZEOFCMDS {
-            return None;
-        }
-        let cmd_start = self.header.checked_add(macho::MACH_HEADER_64_SIZE)?;
-        let cmd_end = cmd_start.checked_add(sizeofcmds)?;
-
-        let mut cursor = cmd_start;
-        let mut dependency_index = 0usize;
-        for _ in 0..ncmds {
-            if cursor.checked_add(8)? > cmd_end {
-                return None;
-            }
-            // SAFETY: `cursor` 位于 load command 区间内。
-            let cmd = unsafe { macho::read_u32(cursor) };
-            // SAFETY: 同上。
-            let cmdsize = unsafe { macho::read_u32(cursor.wrapping_add(4)) } as usize;
-            if cmdsize < 8 || !cmdsize.is_multiple_of(4) {
-                return None;
-            }
-            let next = cursor.checked_add(cmdsize)?;
-            if next > cmd_end {
-                return None;
-            }
-
-            if is_dependency_command(cmd) {
-                if dependency_index == ordinal {
-                    // SAFETY: `dylib.name.offset` 位于 dylib_command 内。
-                    let name_offset = unsafe {
-                        macho::read_u32(cursor.wrapping_add(macho::DYLIB_CMD_NAME_OFFSET))
-                    } as usize;
-                    if name_offset < 24 || name_offset >= cmdsize {
-                        return None;
-                    }
-                    let name_ptr = cursor.checked_add(name_offset)?;
-                    let max_len = (cmdsize - name_offset).min(MAX_DEP_NAME_LEN);
-                    // SAFETY: 名称位于命令内且以 NUL 结尾，`c_bytes` 有界扫描。
-                    return unsafe { c_bytes(name_ptr as *const u8, max_len) };
-                }
-                dependency_index += 1;
-            }
-
-            cursor = next;
-        }
-        None
-    }
-
     /// 在导出 Trie 中查找符号（先精确名，再尝试隐式前导 `_`）。
     pub(crate) fn lookup(&self, table: &ImageTable, name: &[u8]) -> Option<usize> {
-        if name.is_empty() || name.len() > macho::MAX_NAME_LEN {
+        self.lookup_with(table, name, false, 0)
+            .or_else(|| self.lookup_with(table, name, true, 0))
+    }
+
+    fn lookup_with(
+        &self,
+        table: &ImageTable,
+        name: &[u8],
+        implicit_underscore: bool,
+        depth: usize,
+    ) -> Option<usize> {
+        const MAX_REEXPORT_DEPTH: usize = 8;
+        if depth > MAX_REEXPORT_DEPTH || name.is_empty() || name.len() > 4096 {
             return None;
         }
-        if let Some(address) = trie::lookup(table, self, name, false, 0) {
-            return Some(address);
+        let trie_reader = BaseReader {
+            base: usize::try_from(self.inner.export_trie).ok()?,
+        };
+        let export = lib_unknown_binfmt::macho::lookup_export(
+            &trie_reader,
+            self.inner.export_size,
+            self.inner.header,
+            name,
+            implicit_underscore,
+        )?;
+        match export {
+            lib_unknown_binfmt::macho::MachExport::Address(address) => {
+                usize::try_from(address).ok()
+            }
+            lib_unknown_binfmt::macho::MachExport::Resolver { resolver, stub } => {
+                let resolver = usize::try_from(resolver).ok()?;
+                let stub = usize::try_from(stub).ok()?;
+                // SAFETY: STUB_AND_RESOLVER 的 resolver 由 dyld 导出，ABI 为
+                // `void *(*)(void)`，镜像已完成重定位。
+                let function: unsafe extern "C" fn() -> usize =
+                    unsafe { core::mem::transmute(resolver) };
+                // SAFETY: 同上，调用 resolver 获取最终实现地址。
+                let resolved = unsafe { function() };
+                if resolved != 0 {
+                    Some(resolved)
+                } else {
+                    Some(stub)
+                }
+            }
+            lib_unknown_binfmt::macho::MachExport::Reexport {
+                ordinal,
+                alias_len,
+                alias,
+            } => {
+                if ordinal == 0 || ordinal > 512 {
+                    return None;
+                }
+                let header_reader = BaseReader { base: self.header };
+                let mut dependency = [0u8; 1024];
+                let length = lib_unknown_binfmt::macho::read_dependency_into(
+                    &header_reader,
+                    (ordinal - 1) as usize,
+                    &mut dependency,
+                )?;
+                let target = table.find_by_path(&dependency[..length])?;
+                let (target_name, target_implicit) = if alias_len == 0 {
+                    (name, implicit_underscore)
+                } else {
+                    (&alias[..alias_len], false)
+                };
+                target.lookup_with(table, target_name, target_implicit, depth + 1)
+            }
         }
-        trie::lookup(table, self, name, true, 0)
     }
-}
-
-/// 判断 load command 是否计入依赖库 ordinal。
-fn is_dependency_command(cmd: u32) -> bool {
-    matches!(
-        cmd,
-        macho::LC_LOAD_DYLIB
-            | macho::LC_LOAD_WEAK_DYLIB
-            | macho::LC_REEXPORT_DYLIB
-            | macho::LC_LOAD_UPWARD_DYLIB
-            | macho::LC_LAZY_LOAD_DYLIB
-    )
 }
 
 /// 进程内镜像表：来自 `dyld_all_image_infos.infoArray` 或 shared cache。
@@ -414,7 +325,7 @@ impl ImageTable {
         Some(Self {
             source: Source::All {
                 array,
-                count: count.min(macho::MAX_IMAGES),
+                count: count.min(MAX_IMAGES),
             },
         })
     }
@@ -432,7 +343,7 @@ impl ImageTable {
             source: Source::CacheText {
                 slide,
                 entries,
-                count: count.min(macho::MAX_IMAGES),
+                count: count.min(MAX_IMAGES),
                 path_base,
             },
         })
@@ -451,7 +362,7 @@ impl ImageTable {
             source: Source::CacheImages {
                 slide,
                 entries,
-                count: count.min(macho::MAX_IMAGES),
+                count: count.min(MAX_IMAGES),
                 path_base,
             },
         })
@@ -474,10 +385,10 @@ impl ImageTable {
                 }
                 let entry = array.checked_add(index.checked_mul(DYLD_IMAGE_INFO_SIZE)?)?;
                 // SAFETY: `entry` 位于 dyld `infoArray` 内。
-                let header = unsafe { macho::read_usize(entry) };
+                let header = unsafe { raw_usize(entry) };
                 // SAFETY: 同上。
-                let path = unsafe { macho::read_usize(entry.wrapping_add(DYLD_IMAGE_INFO_PATH)) }
-                    as *const u8;
+                let path =
+                    unsafe { raw_usize(entry.wrapping_add(DYLD_IMAGE_INFO_PATH)) } as *const u8;
                 (header != 0).then_some(RawImage { header, path })
             }
             Source::CacheText {
@@ -492,13 +403,13 @@ impl ImageTable {
                 let entry =
                     entries.checked_add(index.checked_mul(DYLD_CACHE_IMAGE_TEXT_INFO_SIZE)?)?;
                 // SAFETY: `entry` 位于 shared cache 的 `dyld_cache_image_text_info` 数组内。
-                let load_address = unsafe {
-                    macho::read_u64(entry.wrapping_add(DYLD_CACHE_IMAGE_TEXT_INFO_LOAD_ADDRESS))
-                } as usize;
+                let load_address =
+                    unsafe { raw_u64(entry.wrapping_add(DYLD_CACHE_IMAGE_TEXT_INFO_LOAD_ADDRESS)) }
+                        as usize;
                 // SAFETY: 同上。
-                let path_offset = unsafe {
-                    macho::read_u32(entry.wrapping_add(DYLD_CACHE_IMAGE_TEXT_INFO_PATH_OFFSET))
-                } as usize;
+                let path_offset =
+                    unsafe { raw_u32(entry.wrapping_add(DYLD_CACHE_IMAGE_TEXT_INFO_PATH_OFFSET)) }
+                        as usize;
                 let header = slide.wrapping_add(load_address);
                 let path = if path_offset == 0 {
                     core::ptr::null()
@@ -518,11 +429,11 @@ impl ImageTable {
                 }
                 let entry = entries.checked_add(index.checked_mul(DYLD_CACHE_IMAGE_INFO_SIZE)?)?;
                 // SAFETY: `entry` 位于 shared cache 的 `dyld_cache_image_info` 数组内。
-                let address = unsafe { macho::read_u64(entry) } as usize;
+                let address = unsafe { raw_u64(entry) } as usize;
                 // SAFETY: 同上。
-                let path_offset = unsafe {
-                    macho::read_u32(entry.wrapping_add(DYLD_CACHE_IMAGE_INFO_PATH_OFFSET))
-                } as usize;
+                let path_offset =
+                    unsafe { raw_u32(entry.wrapping_add(DYLD_CACHE_IMAGE_INFO_PATH_OFFSET)) }
+                        as usize;
                 let header = slide.wrapping_add(address);
                 let path = if path_offset == 0 {
                     core::ptr::null()
@@ -573,13 +484,6 @@ impl ImageTable {
         }
         None
     }
-
-    #[cfg(test)]
-    pub(crate) fn empty_for_test() -> Self {
-        Self {
-            source: Source::All { array: 0, count: 0 },
-        }
-    }
 }
 
 /// 原始镜像迭代器。
@@ -629,7 +533,7 @@ pub(crate) fn images() -> Option<ImageTable> {
 fn all_image_infos_table() -> Option<ImageTable> {
     let address = all_image_info_address()?;
     // SAFETY: `address` 来自 `task_info`，指向 dyld 维护的 `dyld_all_image_infos`。
-    let version = unsafe { macho::read_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_VERSION)) };
+    let version = unsafe { raw_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_VERSION)) };
     if version == 0 {
         return None;
     }
@@ -639,13 +543,12 @@ fn all_image_infos_table() -> Option<ImageTable> {
     for _ in 0..4 {
         // SAFETY: 同上。
         let count_before =
-            unsafe { macho::read_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_COUNT)) } as usize;
+            unsafe { raw_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_COUNT)) } as usize;
         // SAFETY: 同上。
-        let candidate =
-            unsafe { macho::read_usize(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_ARRAY)) };
+        let candidate = unsafe { raw_usize(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_ARRAY)) };
         // SAFETY: 同上。
         let count_after =
-            unsafe { macho::read_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_COUNT)) } as usize;
+            unsafe { raw_u32(address.wrapping_add(DYLD_ALL_IMAGE_INFOS_COUNT)) } as usize;
 
         if candidate != 0 && count_before != 0 && count_before == count_after {
             array = candidate;
@@ -838,28 +741,27 @@ fn build_shared_cache_table() -> Option<ImageTable> {
     let magic = b"dyld_v1";
     for (index, &byte) in magic.iter().enumerate() {
         // SAFETY: `base` 指向 shared cache 头，`index < 16`。
-        if unsafe { macho::read_u8(base.wrapping_add(index)) } != byte {
+        if unsafe { raw_u8(base.wrapping_add(index)) } != byte {
             return None;
         }
     }
 
     // SAFETY: `dyld_cache_header` 至少包含 mapping 字段。
     let mapping_offset =
-        unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_MAPPING_OFFSET)) } as usize;
+        unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_MAPPING_OFFSET)) } as usize;
     // SAFETY: 同上。
     let mapping_count =
-        unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_MAPPING_COUNT)) } as usize;
+        unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_MAPPING_COUNT)) } as usize;
     if mapping_offset == 0 || mapping_count == 0 || mapping_count > DYLD_CACHE_MAX_MAPPINGS {
         return None;
     }
 
     let first_mapping = base.checked_add(mapping_offset)?;
     // SAFETY: `first_mapping` 位于 mapping 数组内。
-    let first_address = unsafe { macho::read_u64(first_mapping) } as usize;
+    let first_address = unsafe { raw_u64(first_mapping) } as usize;
     // SAFETY: `fileOffset` 位于 `dyld_cache_mapping_info` 的 +16。
     let first_fileoff =
-        unsafe { macho::read_u64(first_mapping.wrapping_add(DYLD_CACHE_MAPPING_INFO_FILEOFF)) }
-            as usize;
+        unsafe { raw_u64(first_mapping.wrapping_add(DYLD_CACHE_MAPPING_INFO_FILEOFF)) } as usize;
     if first_address == 0 {
         return None;
     }
@@ -868,11 +770,10 @@ fn build_shared_cache_table() -> Option<ImageTable> {
 
     // SAFETY: 现代 `dyld_cache_header` 的 imagesText 字段。
     let images_text_offset =
-        unsafe { macho::read_u64(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_TEXT_OFFSET)) }
-            as usize;
+        unsafe { raw_u64(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_TEXT_OFFSET)) } as usize;
     // SAFETY: 同上。
     let images_text_count =
-        unsafe { macho::read_u64(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_TEXT_COUNT)) } as usize;
+        unsafe { raw_u64(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_TEXT_COUNT)) } as usize;
     if images_text_offset != 0 && images_text_count != 0 {
         let entries = base.checked_add(images_text_offset)?;
         return ImageTable::from_cache_text(slide, entries, images_text_count, path_base);
@@ -880,22 +781,20 @@ fn build_shared_cache_table() -> Option<ImageTable> {
 
     // SAFETY: 新版 `imagesOffset` / `imagesCount`。
     let images_offset =
-        unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_OFFSET)) } as usize;
+        unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_OFFSET)) } as usize;
     // SAFETY: 同上。
     let images_count =
-        unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_COUNT)) } as usize;
+        unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_COUNT)) } as usize;
 
     let (offset, count) = if images_offset != 0 && images_count != 0 {
         (images_offset, images_count)
     } else {
         // SAFETY: 旧版头字段。
         let old_offset =
-            unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_OFFSET_OLD)) }
-                as usize;
+            unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_OFFSET_OLD)) } as usize;
         // SAFETY: 同上。
         let old_count =
-            unsafe { macho::read_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_COUNT_OLD)) }
-                as usize;
+            unsafe { raw_u32(base.wrapping_add(DYLD_CACHE_HEADER_IMAGES_COUNT_OLD)) } as usize;
         if old_offset == 0 || old_count == 0 {
             return None;
         }
