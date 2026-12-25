@@ -45,7 +45,7 @@ mod imp {
     use lib_unknown_rand::core::random_range;
     use lib_unknown_rand::seed::probe as hardware_probe;
     use lib_unknown_sys::thread::sleep;
-    use lib_unknown_sys::time::{Instant, SystemTime};
+    use lib_unknown_sys::time::{Instant, SystemTime, UNIX_EPOCH};
 
     /// 一次时钟采样：单调时钟、墙钟与归一化后的硬件计时器读数。
     struct ClockSnapshot {
@@ -87,24 +87,43 @@ mod imp {
     /// 或冻结的沙箱时钟通常与单调时钟相差数倍，会远超该阈值，检测意义不受影响。
     #[poly(inline = 1.0)]
     fn wall_slack(expected_sleep: Duration) -> Duration {
-        Duration::from_millis(20).max(expected_sleep / 50)
+        Duration::from_millis(20).saturating_add(expected_sleep / 50)
     }
 
     /// 校验起止快照及休眠耗时是否正常。
     ///
-    /// 返回 `true` 表示时间窗口通过校验（无异常），`false` 表示存在时钟异常。
-    /// 所有时间差都经 `checked_*` / `saturating_*` 处理：时间源在对抗环境中
-    /// 可能回拨或跳变，探测结果绝不能以 panic 形式暴露。
+    /// 返回 `Some(true)` 表示窗口通过，`Some(false)` 表示存在时钟异常；
+    /// `None` 表示样本无效/时钟不可用（全部时钟为 0 或仅单端硬件计数为 0），
+    /// 由调用方重试或按无法判定处理。
     #[poly(inline = 1.0)]
     fn evaluate_window(
         start: &ClockSnapshot,
         end: &ClockSnapshot,
         expected_sleep: Duration,
         max_jitter_slack: Duration,
-    ) -> bool {
+    ) -> Option<bool> {
+        let wall_zero = |wall: SystemTime| {
+            wall.duration_since(UNIX_EPOCH)
+                .is_ok_and(|since| since.is_zero())
+        };
+        let clocks_all_zero = start.mono.as_nanos() == 0
+            && end.mono.as_nanos() == 0
+            && start.hw_ticks == 0
+            && end.hw_ticks == 0
+            && wall_zero(start.wall)
+            && wall_zero(end.wall);
+        if clocks_all_zero {
+            return None;
+        }
+        if (start.hw_ticks == 0) != (end.hw_ticks == 0) {
+            // 仅单端硬件计时器为 0：读数无效，不静默关闭交叉校验。
+            return None;
+        }
+
         // 单调时钟倒退（被回拨或拦截后跳变）：直接视为风险。
-        let Some(mono_elapsed) = end.mono.checked_duration_since(start.mono) else {
-            return false;
+        let mono_elapsed = match end.mono.checked_duration_since(start.mono) {
+            Some(elapsed) => elapsed,
+            None => return Some(false),
         };
 
         // 墙钟倒退同样视为风险；否则要求它与单调时钟的偏差在自适应容差内。
@@ -114,34 +133,22 @@ mod imp {
         };
 
         // 单调时钟明显短于目标休眠时长：时间被加速或休眠被跳过。
-        let accelerated = mono_elapsed + Duration::from_millis(2) < expected_sleep;
+        let accelerated = mono_elapsed.saturating_add(Duration::from_millis(2)) < expected_sleep;
 
         // 单调时钟远超目标休眠时长与抖动余量：时间被拖慢或线程被长期抢占。
-        let stalled = mono_elapsed > expected_sleep + max_jitter_slack;
+        let stalled = mono_elapsed > expected_sleep.saturating_add(max_jitter_slack);
 
-        // 硬件计时器交叉校验。
-        //
-        // `hardware_probe` 按架构归一化到约 1GHz，但归一化依赖的基频并不总是
-        // 准确：x86 的频率自动探测硬编码回退到 2.5GHz，riscv64 的 mtime 常见为
-        // MHz 级。因此：
-        // - 任一端读数为 0 表示探针不可用或读数无效：无法判定，不构成风险；
-        // - 有读数但窗口内没有前进：硬件时钟停滞，视为风险；
-        // - 只保留 3x 上界：真实基频偏低时归一化比例可能远小于 1，无法与
-        //   「硬件时钟变慢」区分，故不设下界；硬件时钟快于单调时钟 3 倍则难以
-        //   用归一化误差解释。x86 上界约对应实际 TSC 频率 7.5GHz，更高时可能误报。
-        let hw_invalid = {
+        // 硬件计时器交叉校验：两端均为 0 表示平台不提供硬件时钟，跳过；
+        // 非零但无前进为停滞风险；只保留 3x 上界（无下界）。
+        let hw_invalid = if start.hw_ticks == 0 && end.hw_ticks == 0 {
+            false
+        } else {
             let hw_ns = end.hw_ticks.wrapping_sub(start.hw_ticks) as u128;
             let mono_ns = mono_elapsed.as_nanos();
-            if start.hw_ticks == 0 || end.hw_ticks == 0 {
-                false
-            } else if hw_ns == 0 {
-                true
-            } else {
-                hw_ns > mono_ns.saturating_mul(3)
-            }
+            hw_ns == 0 || hw_ns > mono_ns.saturating_mul(3)
         };
 
-        !(wall_skew || accelerated || stalled || hw_invalid)
+        Some(!(wall_skew || accelerated || stalled || hw_invalid))
     }
 
     /// 带抢占重试的单轮窗口探测。
@@ -157,6 +164,7 @@ mod imp {
         let actual_target = Duration::from_millis(step_ms * segments as u64 + rem_ms);
         let jitter_slack = Duration::from_millis(100 + 20 * segments as u64);
 
+        let mut saw_risk = false;
         for _ in 0..3 {
             let Some(start) = take_snapshot() else {
                 continue;
@@ -175,10 +183,14 @@ mod imp {
                 continue;
             };
 
-            return Some(evaluate_window(&start, &end, actual_target, jitter_slack));
+            match evaluate_window(&start, &end, actual_target, jitter_slack) {
+                Some(true) => return Some(true),
+                Some(false) => saw_risk = true,
+                None => {}
+            }
         }
 
-        None
+        if saw_risk { Some(false) } else { None }
     }
 
     /// 时钟漂移检测：时间源被加速、停滞或与硬件计时器不一致即命中风险。
@@ -224,7 +236,7 @@ mod imp {
             hw: (u64, u64),
             expected_ms: u64,
             jitter_ms: u64,
-        ) -> bool {
+        ) -> Option<bool> {
             let base_mono = Instant::now();
             let base_wall = SystemTime::now();
             let start = ClockSnapshot {
@@ -279,12 +291,15 @@ mod imp {
                 wall: SystemTime::now(),
                 hw_ticks: 2,
             };
-            assert!(!evaluate_window(
-                &start,
-                &end,
-                Duration::from_millis(1),
-                Duration::from_millis(1),
-            ));
+            assert_eq!(
+                evaluate_window(
+                    &start,
+                    &end,
+                    Duration::from_millis(1),
+                    Duration::from_millis(1),
+                ),
+                Some(false)
+            );
         }
 
         /// 墙钟倒退或与单调时钟偏差超过容差时判定为风险。
@@ -302,49 +317,56 @@ mod imp {
                 wall: base_wall,
                 hw_ticks: 0,
             };
-            assert!(!evaluate_window(
-                &start,
-                &end,
-                Duration::from_millis(100),
-                Duration::from_millis(10),
-            ));
+            assert_eq!(
+                evaluate_window(
+                    &start,
+                    &end,
+                    Duration::from_millis(100),
+                    Duration::from_millis(10),
+                ),
+                Some(false)
+            );
 
-            // 100ms 窗口的墙钟容差为 20ms：119ms 通过，140ms 命中风险。
-            assert!(eval(100, 119, (0, 0), 100, 10));
-            assert!(!eval(100, 140, (0, 0), 100, 10));
+            // 100ms 窗口的墙钟容差为 20ms + 2% = 22ms：121ms 通过，140ms 命中风险。
+            assert_eq!(eval(100, 121, (0, 0), 100, 10), Some(true));
+            assert_eq!(eval(100, 123, (0, 0), 100, 10), Some(false));
+            assert_eq!(eval(100, 140, (0, 0), 100, 10), Some(false));
         }
 
         /// 单调时钟明显短于目标休眠时长判定为加速风险；正常窗口通过。
         #[test]
         fn evaluate_window_detects_accelerated_clock() {
-            assert!(!eval(10, 10, (0, 0), 100, 10));
-            assert!(!eval(97, 97, (0, 0), 100, 10));
-            assert!(eval(100, 100, (0, 0), 100, 10));
+            assert_eq!(eval(10, 10, (0, 0), 100, 10), Some(false));
+            assert_eq!(eval(97, 97, (0, 0), 100, 10), Some(false));
+            assert_eq!(eval(100, 100, (0, 0), 100, 10), Some(true));
         }
 
         /// 单调时钟超过目标时长与抖动余量判定为停滞风险。
         #[test]
         fn evaluate_window_detects_stalled_clock() {
-            assert!(!eval(120, 120, (0, 0), 100, 10));
-            assert!(eval(110, 110, (0, 0), 100, 10));
+            assert_eq!(eval(120, 120, (0, 0), 100, 10), Some(false));
+            assert_eq!(eval(110, 110, (0, 0), 100, 10), Some(true));
         }
 
         /// 硬件计时器读数为 0 时跳过交叉校验；非零但不前进视为停滞风险。
         #[test]
         fn evaluate_window_handles_zero_and_stalled_hardware_clock() {
-            assert!(eval(100, 100, (0, 1), 100, 10));
-            assert!(eval(100, 100, (1, 0), 100, 10));
-            assert!(!eval(100, 100, (5, 5), 100, 10));
+            // 仅单端为 0 属无效样本，不静默关闭硬件校验。
+            assert_eq!(eval(100, 100, (0, 1), 100, 10), None);
+            assert_eq!(eval(100, 100, (1, 0), 100, 10), None);
+            // 两端均为 0 跳过硬件校验。
+            assert_eq!(eval(100, 100, (0, 0), 100, 10), Some(true));
+            assert_eq!(eval(100, 100, (5, 5), 100, 10), Some(false));
         }
 
         /// 硬件计时器回绕或快于单调时钟 3 倍以上时判定为风险，正常比例通过。
         #[test]
         fn evaluate_window_detects_hardware_clock_wrap_and_excess_rate() {
             let mono_ns = Duration::from_millis(100).as_nanos() as u64;
-            assert!(!eval(100, 100, (1000, 10), 100, 10));
-            assert!(!eval(100, 100, (1, 1 + 4 * mono_ns), 100, 10));
-            assert!(eval(100, 100, (1, 1 + mono_ns), 100, 10));
-            assert!(eval(100, 100, (1, 1 + mono_ns / 10), 100, 10));
+            assert_eq!(eval(100, 100, (1000, 10), 100, 10), Some(false));
+            assert_eq!(eval(100, 100, (1, 1 + 4 * mono_ns), 100, 10), Some(false));
+            assert_eq!(eval(100, 100, (1, 1 + mono_ns), 100, 10), Some(true));
+            assert_eq!(eval(100, 100, (1, 1 + mono_ns / 10), 100, 10), Some(true));
         }
     }
 }

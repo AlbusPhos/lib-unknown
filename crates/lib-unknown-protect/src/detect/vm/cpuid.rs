@@ -50,17 +50,22 @@ const VENDOR_LEN: usize = 12;
 
 /// 已知虚拟化/模拟器的保守 CPUID 品牌前缀。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
-const VIRTUAL_BRAND_PREFIXES: [&[u8]; 5] = [
-    b"QEMU TCG CPU",
-    b"QEMU Virtual CPU",
-    b"Bochs",
-    b"VirtualBox",
-    b"VMware Virtual Platform",
+const VIRTUAL_BRAND_PREFIXES: [&[u8]; 10] = [
+    b"QEMU",
+    b"KVM",
+    b"XEN",
+    b"BOCHS",
+    b"VIRTUALBOX",
+    b"VMWARE",
+    b"TCG",
+    b"BHYVE",
+    b"ACRN",
+    b"MICROSOFT HV",
 ];
 
 /// 已知 hypervisor 厂商签名（去除尾部 NUL/空格后的规范形式）。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
-const KNOWN_HYPERVISOR_VENDORS: [&[u8]; 9] = [
+const KNOWN_HYPERVISOR_VENDORS: [&[u8]; 13] = [
     b"VMwareVMware",
     b"KVMKVMKVM",
     b"Microsoft Hv",
@@ -70,6 +75,10 @@ const KNOWN_HYPERVISOR_VENDORS: [&[u8]; 9] = [
     b"bhyve bhyve",
     b"prl hyperv",
     b"ACRNACRNACRN",
+    b"Apple VZ",
+    b"QNXQVMBSQG",
+    b"Linux KVM Hv",
+    b"lrpepyh vr",
 ];
 
 /// GenuineIntel 厂商串。
@@ -98,7 +107,8 @@ const INTEL_BRAND_MARKER: &[u8] = b"Intel";
 pub fn hypervisor_signature() -> Option<u64> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        let present = hypervisor_present(cpuid_registers(1).2);
+        let basic_max = cpuid_registers(0).0;
+        let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
         let (max_leaf, vendor) = if present {
             read_hypervisor_leaf()
         } else {
@@ -128,7 +138,8 @@ pub fn hypervisor_signature() -> Option<u64> {
 pub fn hypervisor_leaf_consistent() -> Option<u64> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        let present = hypervisor_present(cpuid_registers(1).2);
+        let basic_max = cpuid_registers(0).0;
+        let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
         let (max_leaf, vendor) = read_hypervisor_leaf();
         consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
     }
@@ -308,9 +319,9 @@ fn trim_brand(bytes: &[u8]) -> &[u8] {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn is_known_virtual_brand(brand: &[u8]) -> bool {
-    VIRTUAL_BRAND_PREFIXES
-        .iter()
-        .any(|prefix| brand.starts_with(prefix))
+    VIRTUAL_BRAND_PREFIXES.iter().any(|prefix| {
+        brand.len() >= prefix.len() && brand[..prefix.len()].eq_ignore_ascii_case(prefix)
+    })
 }
 
 /// 根据原始品牌字节串判定风险：为空返回 `None`，命中已知虚拟/模拟器品牌
@@ -411,7 +422,8 @@ fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> 
     } else if hypervisor_leaf_valid(max_leaf, vendor) {
         Some(false)
     } else {
-        None
+        // bit31=1 但 hypervisor 叶无效/为空：与 consistency_verdict 一致按风险编码。
+        Some(false)
     }
 }
 
@@ -450,8 +462,15 @@ fn hidden_hypervisor_signature(max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> bool 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
 fn known_hypervisor_vendor(vendor: [u8; VENDOR_LEN]) -> bool {
+    let mut start = 0usize;
+    while start < vendor.len() && (vendor[start] == 0 || vendor[start] == b' ') {
+        start += 1;
+    }
     let end = vendor_trimmed_end(vendor);
-    let trimmed = &vendor[..end];
+    if start >= end {
+        return false;
+    }
+    let trimmed = &vendor[start..end];
     KNOWN_HYPERVISOR_VENDORS.contains(&trimmed)
 }
 
@@ -792,13 +811,22 @@ mod tests {
             signature_verdict(true, 0x4000_0001, VBOX_VENDOR),
             Some(false)
         );
-        assert_eq!(signature_verdict(true, 0x4000_0001, EMPTY_VENDOR), None);
-        assert_eq!(signature_verdict(true, 0x4000_0001, [0; VENDOR_LEN]), None);
-        assert_eq!(signature_verdict(true, 0, KVM_VENDOR), None);
-        assert_eq!(signature_verdict(true, 0x4001_0000, KVM_VENDOR), None);
+        assert_eq!(
+            signature_verdict(true, 0x4000_0001, EMPTY_VENDOR),
+            Some(false)
+        );
+        assert_eq!(
+            signature_verdict(true, 0x4000_0001, [0; VENDOR_LEN]),
+            Some(false)
+        );
+        assert_eq!(signature_verdict(true, 0, KVM_VENDOR), Some(false));
+        assert_eq!(
+            signature_verdict(true, 0x4001_0000, KVM_VENDOR),
+            Some(false)
+        );
         assert_eq!(
             signature_verdict(true, 0x4001_0000, [0xFF; VENDOR_LEN]),
-            None
+            Some(false)
         );
     }
 

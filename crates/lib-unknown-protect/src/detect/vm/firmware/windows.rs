@@ -118,9 +118,10 @@ fn classify(fields: &DmiFields<'_>) -> bool {
             && equals(bios_version, &hide_bytes!(b"VirtualBox")));
 
     // 单独的 SeaBIOS 在真机上也常见，不作为虚拟化证据。
-    let qemu = equals(bios_vendor, &hide_bytes!(b"QEMU"))
-        || (equals(sys_manufacturer, &hide_bytes!(b"QEMU"))
-            && starts_with(sys_product, &hide_bytes!(b"Standard PC")));
+    let qemu = equals_ignore_ascii_case(bios_vendor, &hide_bytes!(b"QEMU"))
+        || equals_ignore_ascii_case(board_manufacturer, &hide_bytes!(b"QEMU"))
+        || (equals_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"QEMU"))
+            && starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"Standard PC")));
 
     let vmware = equals(sys_manufacturer, &hide_bytes!(b"VMware, Inc."))
         || starts_with(sys_product, &hide_bytes!(b"VMware"))
@@ -144,8 +145,8 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let bochs = equals(sys_manufacturer, &hide_bytes!(b"Bochs"))
         || equals(sys_product, &hide_bytes!(b"Bochs"));
 
-    let kvm =
-        equals(sys_manufacturer, &hide_bytes!(b"KVM")) || equals(sys_product, &hide_bytes!(b"KVM"));
+    let kvm = equals_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"KVM"))
+        || equals_ignore_ascii_case(sys_product, &hide_bytes!(b"KVM"));
 
     let openstack = starts_with_ignore_ascii_case(sys_manufacturer, &hide_bytes!(b"OpenStack"))
         || starts_with_ignore_ascii_case(sys_product, &hide_bytes!(b"OpenStack"));
@@ -396,7 +397,7 @@ fn read_smbios_table() -> Option<Vec<u8>> {
         )
     };
     let written_len = usize::try_from(written).ok()?;
-    if written_len == 0 || written_len > buffer.len() {
+    if written_len != required_len || written_len > buffer.len() {
         return None;
     }
     buffer.truncate(written_len);

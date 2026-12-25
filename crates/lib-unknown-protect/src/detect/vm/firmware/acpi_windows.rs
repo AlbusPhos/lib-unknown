@@ -42,6 +42,9 @@ const FADT_MIN_LEN: usize = FADT_HYPERVISOR_VENDOR_OFFSET + FADT_HYPERVISOR_VEND
 /// FADT 的 ACPI 表签名。
 const FADT_SIGNATURE: &[u8; 4] = b"FACP";
 
+/// FADT 最小修订版本（ACPI 6.0 引入 Hypervisor Vendor Identity 字段）。
+const FADT_MIN_REVISION: u8 = 6;
+
 /// 判断 8 字节 Hypervisor Vendor Identity 是否包含任何非零字节。
 ///
 /// 全 NUL 视为未填写；全 ASCII 空白但非零同样视为字段已填写（风险）。
@@ -68,6 +71,16 @@ fn evaluate_acpi_fadt_table(buffer: &[u8]) -> Option<bool> {
     ]))
     .ok()?;
     if table_len < FADT_MIN_LEN || table_len > buffer.len() {
+        return None;
+    }
+    // ACPI 头部 revision 在偏移 8，checksum 在偏移 9；校验和覆盖整个 table_len。
+    if buffer[8] < FADT_MIN_REVISION {
+        return None;
+    }
+    let checksum = buffer[..table_len]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    if checksum != 0 {
         return None;
     }
     let field = &buffer[FADT_HYPERVISOR_VENDOR_OFFSET..FADT_MIN_LEN];
@@ -114,7 +127,7 @@ fn read_acpi_fadt_table() -> Option<Vec<u8>> {
         )
     };
     let written_len = usize::try_from(written).ok()?;
-    if written_len == 0 || written_len > buffer.len() {
+    if written_len != required_len || written_len > buffer.len() {
         return None;
     }
     buffer.truncate(written_len);
@@ -142,13 +155,25 @@ mod tests {
     ///
     /// 缓冲区固定为 276 字节；`vendor` 超过 8 字节的部分被截断。
     #[poly]
+    fn refresh_checksum(table: &mut [u8]) {
+        if table.len() < 10 {
+            return;
+        }
+        table[9] = 0;
+        let sum = table.iter().fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        table[9] = 0u8.wrapping_sub(sum);
+    }
+
+    #[poly]
     fn facp_fixture(declared_len: u32, vendor: &[u8]) -> Vec<u8> {
         let mut table = vec![0u8; FADT_MIN_LEN];
         table[..4].copy_from_slice(FADT_SIGNATURE);
         table[4..8].copy_from_slice(&declared_len.to_le_bytes());
+        table[8] = FADT_MIN_REVISION;
         let len = vendor.len().min(FADT_HYPERVISOR_VENDOR_LEN);
         table[FADT_HYPERVISOR_VENDOR_OFFSET..FADT_HYPERVISOR_VENDOR_OFFSET + len]
             .copy_from_slice(&vendor[..len]);
+        refresh_checksum(&mut table);
         table
     }
 
@@ -239,6 +264,18 @@ mod tests {
         truncated[..4].copy_from_slice(FADT_SIGNATURE);
         truncated[4..8].copy_from_slice(&276u32.to_le_bytes());
         assert_eq!(evaluate_acpi_fadt_table(&truncated), None);
+    }
+
+    #[test]
+    fn revision_and_checksum_are_validated() {
+        let mut old_rev = facp_fixture(276, &[]);
+        old_rev[8] = 5;
+        refresh_checksum(&mut old_rev);
+        assert_eq!(evaluate_acpi_fadt_table(&old_rev), None);
+
+        let mut bad_checksum = facp_fixture(276, &[]);
+        bad_checksum[9] ^= 0x55;
+        assert_eq!(evaluate_acpi_fadt_table(&bad_checksum), None);
     }
 
     /// 声明长度大于 276 且缓冲区完整时仍可读取字段。

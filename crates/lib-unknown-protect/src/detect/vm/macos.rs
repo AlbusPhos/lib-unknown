@@ -17,9 +17,9 @@ type SysctlbynameFn =
 #[cfg(target_os = "macos")]
 const MODEL_BUFFER_LEN: usize = 256;
 
-/// Apple Virtualization 框架暴露的 macOS 虚拟机型标识。
+/// Apple Virtualization 框架暴露的 macOS 虚拟机型前缀。
 #[cfg(any(target_os = "macos", test))]
-const VIRTUAL_MODEL: &[u8] = b"VirtualMac2,1";
+const VIRTUAL_MODEL_PREFIX: &[u8] = b"VirtualMac";
 
 /// 将 `kern.hv_vmm_present` 的整数结果转换为通过语义。
 ///
@@ -52,7 +52,7 @@ fn model_verdict(bytes: &[u8]) -> Option<bool> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed == VIRTUAL_MODEL)
+        Some(trimmed.starts_with(VIRTUAL_MODEL_PREFIX))
     }
 }
 
@@ -131,11 +131,13 @@ pub fn hypervisor_present() -> Option<u64> {
         let sysctlbyname =
             unsafe { lib_unknown_sys::resolve::resolve_now::<SysctlbynameFn>(c"sysctlbyname") }?;
 
-        let pass = match read_vmm_present(sysctlbyname) {
-            Some(present) => Some(vmm_present_passes(present)),
-            None => read_model_verdict(sysctlbyname).map(|virtual_model| !virtual_model),
-        };
-        pass.map(crate::step_token)
+        let vmm = read_vmm_present(sysctlbyname);
+        let model = read_model_verdict(sysctlbyname);
+        let risk = vmm.is_some_and(|present| !vmm_present_passes(present)) || model == Some(true);
+        if vmm.is_none() && model.is_none() {
+            return None;
+        }
+        Some(crate::step_token(!risk))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -166,12 +168,12 @@ mod tests {
         assert_eq!(model_verdict(b"VirtualMac2,1 \r\n\0"), Some(true));
         assert_eq!(model_verdict(b"MacBookPro18,3"), Some(false));
         assert_eq!(model_verdict(b"MacBookPro18,3\n"), Some(false));
-        assert_eq!(model_verdict(b"VirtualMac2,10"), Some(false));
-        assert_eq!(model_verdict(b"VirtualMac2,2"), Some(false));
-        assert_eq!(model_verdict(b"VirtualMac"), Some(false));
+        assert_eq!(model_verdict(b"VirtualMac2,10"), Some(true));
+        assert_eq!(model_verdict(b"VirtualMac2,2"), Some(true));
+        assert_eq!(model_verdict(b"VirtualMac"), Some(true));
         assert_eq!(model_verdict(b"virtualmac2,1"), Some(false));
         assert_eq!(model_verdict(b" VirtualMac2,1"), Some(false));
-        assert_eq!(model_verdict(b"VirtualMac2,1\0extra"), Some(false));
+        assert_eq!(model_verdict(b"VirtualMac2,1\0extra"), Some(true));
         assert_eq!(model_verdict(b""), None);
         assert_eq!(model_verdict(b"\0 \r\n"), None);
     }

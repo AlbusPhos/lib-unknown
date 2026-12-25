@@ -245,6 +245,9 @@ fn load_module_cached(dll: &[u8]) -> Option<*mut c_void> {
     }
 }
 
+/// `E_FAIL`：本模块内部用于表示无法完成操作的通用失败 HRESULT。
+const E_FAIL_HRESULT: i32 = 0x8000_4005u32 as i32;
+
 /// 在目标 `dll` 模块内解析 `func`。
 ///
 /// 先通过 [`load_module_cached`] 取得目标 DLL 的系统目录模块句柄（已加载时
@@ -253,6 +256,14 @@ fn load_module_cached(dll: &[u8]) -> Option<*mut c_void> {
 /// 同名导出顶替目标系统 DLL 的导出。
 #[poly]
 fn resolve_in_module<T: Copy>(dll: &[u8], func: &[u8]) -> Option<T> {
+    const {
+        // 保证 T 与指针同宽：更宽/更窄类型在 transmute_copy 时会越界或截断。
+        // 调用方均只传入函数指针类型。
+    }
+    debug_assert_eq!(
+        core::mem::size_of::<T>(),
+        core::mem::size_of::<*mut c_void>()
+    );
     let func = hidden_cstr(func)?;
     let module = load_module_cached(dll)?;
     // SAFETY: `FnGetProcAddress` 与 kernel32!GetProcAddress 的 system ABI 签名一致。
@@ -710,40 +721,76 @@ impl<T: ComInterface> Drop for ComGuard<T> {
 
 /// 独占创建探针文件的最大重试次数（仅随机名碰撞时重试）。
 const PROBE_PATH_ATTEMPTS: usize = 8;
+/// `GetTempPathW` 返回路径的最大字符数上限。
+const MAX_TEMP_PATH_CHARS: usize = 32_768;
 
-/// 探针临时文件：唯一路径，`Drop` 时删除。
+/// 探针临时目录与文件：在用户临时目录下创建随机私有子目录，文件保持打开句柄。
 ///
-/// 只有 [`ProbeFile::claim_in`] 以独占方式成功创建文件后才会存在，因此
-/// `Drop` 删除的一定是本次探测创建的文件，不会误删调用前已存在的同名文件；
-/// 并发探测各自持有不同路径，互不覆盖。
+/// `Drop` 先关闭句柄，再删除自己目录内的文件与目录；不会删除目录外的其它路径。
 struct ProbeFile {
+    dir: Vec<u16>,
     path: Vec<u16>,
+    file: Option<lib_unknown_sys::fs::File>,
+}
+
+/// 使用 Windows 系统熵（`advapi32!SystemFunction036` / RtlGenRandom）生成随机 u64。
+#[poly]
+fn random_u64_os() -> Option<u64> {
+    type FnSystemFunction036 = unsafe extern "system" fn(*mut c_void, u32) -> u8;
+    let f: FnSystemFunction036 = resolve_in_module(
+        &hide_bytes!(b"advapi32.dll"),
+        &hide_bytes!(b"SystemFunction036\0"),
+    )?;
+    let mut buffer = [0u8; 8];
+    // SAFETY: `buffer` 为 8 字节可写栈内存，函数写入至多 8 字节并返回非零表示成功。
+    let ok = unsafe { f(buffer.as_mut_ptr().cast::<c_void>(), 8) };
+    (ok != 0).then(|| u64::from_ne_bytes(buffer))
 }
 
 impl ProbeFile {
-    /// 在 `dir`（不含结尾 NUL 的 UTF-16 目录）中独占创建唯一文件。
-    ///
-    /// 目录与文件名经 [`join_probe_path`] 拼接（目录末尾缺少分隔符时补齐）。
-    /// 文件名由 64 位随机数生成，并以 `CREATE_NEW` / `O_EXCL` 打开：名称已存在时
-    /// 换随机名重试，绝不截断或复用已有文件。
+    /// 在 `dir`（不含结尾 NUL 的 UTF-16 目录）下创建随机私有子目录并独占创建文件。
     #[poly]
     fn claim_in(dir: &[u16]) -> Option<Self> {
-        use lib_unknown_sys::fs::OpenOptions;
-        use lib_unknown_sys::io::ErrorKind;
+        use lib_unknown_sys::fs::{OpenOptions, create_dir, remove_dir, remove_file};
 
         for _ in 0..PROBE_PATH_ATTEMPTS {
-            let mut path = join_probe_path(dir, &probe_file_name());
+            let dir_token = random_u64_os()?;
+            let file_token = random_u64_os()?;
+            let dir_name = probe_dir_name(dir_token);
+            let mut dir_path = join_probe_path(dir, &dir_name);
+            dir_path.resize(dir_path.len() + 1, 0);
+            let wide_dir = WideStr::from_slice_with_nul(&dir_path)?;
+            match create_dir(wide_dir) {
+                Ok(()) => {}
+                Err(_) => continue,
+            }
+            let file_name = probe_file_name_from(file_token);
+            let mut path = join_probe_path(&dir_path[..dir_path.len() - 1], &file_name);
             path.resize(path.len() + 1, 0);
-            let wide = WideStr::from_slice_with_nul(&path)?;
-            match OpenOptions::new().write(true).create_new(true).open(wide) {
+            let Some(wide_file) = WideStr::from_slice_with_nul(&path) else {
+                let _ = remove_dir(wide_dir);
+                continue;
+            };
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(wide_file)
+            {
                 Ok(file) => {
-                    // 立即关闭：Media Foundation 随后以自己的句柄打开同一路径。
-                    drop(file);
-                    return Some(Self { path });
+                    let mut dir_trimmed = dir_path;
+                    dir_trimmed.pop();
+                    return Some(Self {
+                        dir: dir_trimmed,
+                        path,
+                        file: Some(file),
+                    });
                 }
-                // 随机名碰撞：换一个名字重试，绝不复用已有文件。
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(_) => return None,
+                Err(_) => {
+                    let _ = remove_file(wide_file);
+                    let _ = remove_dir(wide_dir);
+                    continue;
+                }
             }
         }
         None
@@ -759,18 +806,20 @@ impl ProbeFile {
 impl Drop for ProbeFile {
     #[poly]
     fn drop(&mut self) {
+        // 先关闭句柄再由私有目录内删除文件与目录（共享删除标志允许顺序删除）。
+        drop(self.file.take());
         if let Some(path) = WideStr::from_slice_with_nul(&self.path) {
             let _ = fs::remove_file(path);
+        }
+        if let Some(dir) = WideStr::from_slice_with_nul(&self.dir) {
+            let _ = fs::remove_dir(dir);
         }
     }
 }
 
-/// 生成 `hw_probe_<16 位十六进制>.mp4`（ASCII 转为 UTF-16，不含 NUL）。
-///
-/// 只使用 `core` 的 UTF-16 编码能力，不依赖标准库。
+/// 生成 `hw_probe_<16 位十六进制>` 文件名的 UTF-16 编码（不含 NUL）。
 #[poly]
-fn probe_file_name() -> Vec<u16> {
-    let random: u64 = lib_unknown_rand::core::random();
+fn probe_file_name_from(random: u64) -> Vec<u16> {
     let prefix = hide_bytes!(b"hw_probe_");
     let suffix = hide_bytes!(b".mp4");
 
@@ -789,37 +838,59 @@ fn probe_file_name() -> Vec<u16> {
     name
 }
 
-/// 选择目录并以独占方式创建探针文件（NUL 结尾 UTF-16 路径）。
+/// 生成 `hw_probe_dir_<16 位十六进制>` 子目录名（ASCII 转 UTF-16，不含 NUL）。
+#[poly]
+fn probe_dir_name(random: u64) -> Vec<u16> {
+    let prefix = hide_bytes!(b"hw_probe_dir_");
+    let mut name = Vec::with_capacity(prefix.len() + 16);
+    name.extend(prefix.iter().map(|&byte| u16::from(byte)));
+    for shift in (0..16).rev() {
+        let nibble = ((random >> (shift * 4)) & 0xF) as u8;
+        let digit = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
+        name.push(u16::from(digit));
+    }
+    name
+}
+
+/// 在用户临时目录下创建随机私有子目录与探针文件。
 ///
-/// 优先 `C:\Windows\Temp`，不可写时回退 `GetTempPathW`（`%TEMP%`）；目录与
-/// 文件名交给 [`join_probe_path`] 补齐分隔符。文件名每次随机，因此并发探测不会
-/// 互相覆盖或误删。
+/// 使用 `GetTempPathW`（用户 `%TEMP%`）并限制路径长度；不再优先共享的
+/// `C:\Windows\Temp`。文件名与目录名均由系统熵生成。
 #[poly]
 fn claim_probe_path() -> Option<ProbeFile> {
-    let windows_temp = wide_with_nul(&hide_bytes!(b"C:\\Windows\\Temp"))?;
-    if let Some(probe) = ProbeFile::claim_in(&windows_temp[..windows_temp.len() - 1]) {
-        return Some(probe);
-    }
-
     // SAFETY: `FnGetTempPathW` 与 kernel32!GetTempPathW 的 system ABI 签名一致。
     let get_temp_path: FnGetTempPathW =
         unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetTempPathW\0"))?) }?;
-    let mut buffer = alloc::vec![0u16; 1024];
-    // SAFETY: `buffer` 提供可写的 `buffer.len()` 个 u16 单元（可转换为 u32，初始
-    // 为 1024），函数按 `GetTempPathW` 约定最多写入缓冲区长度个 UTF-16 单元。
+    let initial = 1024usize;
+    let mut buffer = alloc::vec![0u16; initial];
+    // SAFETY: `buffer` 提供可写的 `buffer.len()` 个 u16 单元。
     let mut len = unsafe { get_temp_path(buffer.len() as u32, buffer.as_mut_ptr()) };
+    if len == 0 {
+        return None;
+    }
     if len as usize >= buffer.len() {
-        buffer.resize(len as usize, 0);
-        // SAFETY: `buffer` 已扩容到 `len` 个可写 u16 单元，长度来自上一次
-        // `GetTempPathW` 返回的 u32 需求值。
+        let needed = len as usize;
+        if needed > MAX_TEMP_PATH_CHARS {
+            return None;
+        }
+        if buffer
+            .try_reserve_exact(needed.saturating_sub(buffer.len()))
+            .is_err()
+        {
+            return None;
+        }
+        buffer.resize(needed, 0);
+        // SAFETY: `buffer` 已扩容到 `needed` 个可写 u16 单元。
         len = unsafe { get_temp_path(buffer.len() as u32, buffer.as_mut_ptr()) };
     }
-    if len == 0 || len as usize >= buffer.len() {
+    if len == 0 || len as usize >= buffer.len() || len as usize > MAX_TEMP_PATH_CHARS {
         return None;
     }
     buffer.truncate(len as usize);
-    // 保留 `GetTempPathW` 返回的尾部路径分隔符（若有）；缺少时由
-    // `join_probe_path` 补齐，避免拼出 `...\Temphw_probe_...` 或双分隔符。
     ProbeFile::claim_in(&buffer)
 }
 
@@ -851,6 +922,9 @@ fn check_hardware_authenticity() -> bool {
     unsafe { check_hardware_authenticity_inner() }
 }
 
+/// # Safety
+///
+/// 仅要求运行在正常 Windows 用户态；内部所有动态解析指针均按精确签名使用。
 #[poly]
 unsafe fn check_hardware_authenticity_inner() -> bool {
     // SAFETY: `MfSession::new` 只调用按精确签名解析的 COM/MF 初始化入口，并
@@ -877,6 +951,10 @@ unsafe fn check_hardware_authenticity_inner() -> bool {
 struct MfSession {
     com_initialized: bool,
     mf_started: bool,
+    co_uninit: FnCoUninitialize,
+    mf_shutdown: FnMFShutdown,
+    // COM / Media Foundation 初始化与线程绑定：显式 !Send + !Sync。
+    _marker: core::marker::PhantomData<*mut c_void>,
 }
 
 impl MfSession {
@@ -886,10 +964,18 @@ impl MfSession {
             &hide_bytes!(b"ole32.dll"),
             &hide_bytes!(b"CoInitializeEx\0"),
         )
-        .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+        .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+        let co_uninit: FnCoUninitialize = resolve_in_module(
+            &hide_bytes!(b"ole32.dll"),
+            &hide_bytes!(b"CoUninitialize\0"),
+        )
+        .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         let mf_startup: FnMFStartup =
             resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFStartup\0"))
-                .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+                .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+        let mf_shutdown: FnMFShutdown =
+            resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFShutdown\0"))
+                .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
 
         // SAFETY: `co_init` 按 `FnCoInitializeEx` 解析自 `ole32!CoInitializeEx`；
         // 保留参数为空、并发模型为 `COINIT_MULTITHREADED`，符合函数契约。
@@ -901,16 +987,13 @@ impl MfSession {
             Ok(_) => Ok(Self {
                 com_initialized: true,
                 mf_started: true,
+                co_uninit,
+                mf_shutdown,
+                _marker: core::marker::PhantomData,
             }),
             Err(e) => {
-                if let Some(co_uninit) = resolve_in_module::<FnCoUninitialize>(
-                    &hide_bytes!(b"ole32.dll"),
-                    &hide_bytes!(b"CoUninitialize\0"),
-                ) {
-                    // SAFETY: `CoInitializeEx` 已成功，且 `MFStartup` 失败需回退
-                    // COM 初始化；`co_uninit` 按 `FnCoUninitialize` 解析。
-                    unsafe { co_uninit() };
-                }
+                // SAFETY: `CoInitializeEx` 已成功且尚未反初始化。
+                unsafe { co_uninit() };
                 Err(e)
             }
         }
@@ -920,31 +1003,22 @@ impl MfSession {
 impl Drop for MfSession {
     #[poly]
     fn drop(&mut self) {
-        if self.mf_started
-            && let Some(mf_shutdown) = resolve_in_module::<FnMFShutdown>(
-                &hide_bytes!(b"mfplat.dll"),
-                &hide_bytes!(b"MFShutdown\0"),
-            )
-        {
-            // SAFETY: `MFStartup` 已成功且尚未关闭；`mf_shutdown` 按
-            // `FnMFShutdown` 解析自 `mfplat!MFShutdown`。
-            let _ = unsafe { mf_shutdown() };
+        if self.mf_started {
+            // SAFETY: `MFStartup` 已成功且尚未关闭，函数指针在构造时已解析。
+            let _ = unsafe { (self.mf_shutdown)() };
         }
-        if self.com_initialized
-            && let Some(co_uninit) = resolve_in_module::<FnCoUninitialize>(
-                &hide_bytes!(b"ole32.dll"),
-                &hide_bytes!(b"CoUninitialize\0"),
-            )
-        {
-            // SAFETY: 本线程上 `CoInitializeEx` 已成功且尚未反初始化；
-            // `co_uninit` 按 `FnCoUninitialize` 解析。
-            unsafe { co_uninit() };
+        if self.com_initialized {
+            // SAFETY: 本线程上 `CoInitializeEx` 已成功且尚未反初始化，函数指针
+            // 在构造时已解析。
+            unsafe { (self.co_uninit)() };
         }
     }
 }
 
 #[poly]
 unsafe fn check_hw_encoders() -> Result<u32> {
+    const MAX_MFT_ACTIVATES: usize = 4096;
+
     let mut count: u32 = 0;
     let mut activates: *mut *mut IMFActivate = ptr::null_mut();
 
@@ -955,7 +1029,11 @@ unsafe fn check_hw_encoders() -> Result<u32> {
 
     let mft_enum_ex: FnMFTEnumEx =
         resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFTEnumEx\0"))
-            .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+            .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+    // 在调用前先解析释放函数，避免失败路径残留任务内存。
+    let co_task_mem_free: FnCoTaskMemFree =
+        resolve_in_module(&hide_bytes!(b"ole32.dll"), &hide_bytes!(b"CoTaskMemFree\0"))
+            .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
 
     // SAFETY: `mft_enum_ex` 按 `FnMFTEnumEx` 解析自 `mfplat!MFTEnumEx`；
     // `output_info` 为栈上有效结构，`activates`/`count` 为可写输出位置。
@@ -969,28 +1047,24 @@ unsafe fn check_hw_encoders() -> Result<u32> {
             &mut count,
         )
     };
-
-    let res = HRESULT(hr).ok();
-
-    // `MFTEnumEx` 只要返回了 activate 数组，调用方就拥有每个 `IMFActivate`
-    // 引用以及数组本身的 `CoTaskMem` 所有权，必须全部释放（无论 HRESULT 成功与否）。
-    if !activates.is_null() {
-        for i in 0..count as usize {
-            // SAFETY: `MFTEnumEx` 成功返回非空数组时，`activates` 指向 `count`
-            // 个指针元素；`i < count` 保证元素可读，非空指针交给守卫释放。
-            let _activate = unsafe { ComGuard::new(*activates.add(i)) };
-        }
-        if let Some(co_task_mem_free) = resolve_in_module::<FnCoTaskMemFree>(
-            &hide_bytes!(b"ole32.dll"),
-            &hide_bytes!(b"CoTaskMemFree\0"),
-        ) {
-            // SAFETY: `activates` 数组由 `MFTEnumEx` 以任务内存分配器分配，
-            // `co_task_mem_free` 按 `FnCoTaskMemFree` 解析自 `ole32!CoTaskMemFree`。
-            unsafe { co_task_mem_free(activates as *mut c_void) };
-        }
-        // 解析不到 `CoTaskMemFree` 时：所有 `IMFActivate` 已释放，但数组本身可能残留。
+    HRESULT(hr).ok()?;
+    if activates.is_null() {
+        return Ok(0);
     }
-    res.map(|_| count)
+    let count = usize::try_from(count).map_err(|_| hresult_error(E_FAIL_HRESULT))?;
+    if count > MAX_MFT_ACTIVATES {
+        // 释放数组本身，但不信任异常 count 下标的元素。
+        // SAFETY: `activates` 由成功的 MFTEnumEx 调用返回任务内存数组。
+        unsafe { co_task_mem_free(activates as *mut c_void) };
+        return Err(hresult_error(E_FAIL_HRESULT));
+    }
+    for index in 0..count {
+        // SAFETY: `activates` 指向 `count` 个指针元素，`index < count`。
+        let _activate = unsafe { ComGuard::new(*activates.add(index)) };
+    }
+    // SAFETY: 数组由 `MFTEnumEx` 以任务内存分配器分配，函数指针已解析。
+    unsafe { co_task_mem_free(activates as *mut c_void) };
+    Ok(u32::try_from(count).unwrap_or(0))
 }
 
 #[poly]
@@ -999,12 +1073,12 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
         &hide_bytes!(b"mfplat.dll"),
         &hide_bytes!(b"MFCreateAttributes\0"),
     )
-    .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
     let mf_create_sink_writer: FnMFCreateSinkWriterFromURL = resolve_in_module(
         &hide_bytes!(b"mfreadwrite.dll"),
         &hide_bytes!(b"MFCreateSinkWriterFromURL\0"),
     )
-    .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
 
     // 先接管所有权再检查 HRESULT：失败时即使 out 参数非空也不会泄漏接口。
     let mut attributes: *mut IMFAttributes = ptr::null_mut();
@@ -1080,7 +1154,7 @@ unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
         &hide_bytes!(b"mfplat.dll"),
         &hide_bytes!(b"MFCreateMediaType\0"),
     )
-    .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
     let mut mt: *mut IMFMediaType = ptr::null_mut();
 
     // 先接管所有权：HRESULT 失败或属性设置失败时也不会泄漏 `IMFMediaType`。
@@ -1093,7 +1167,7 @@ unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
     created.ok()?;
 
     let Some(media_type) = mt.as_ref() else {
-        return Err(hresult_error(0x80004005u32 as i32));
+        return Err(hresult_error(E_FAIL_HRESULT));
     };
 
     // SAFETY: `media_type` 指向守卫持有的有效 IMFMediaType；各属性键与值均为
@@ -1116,7 +1190,7 @@ unsafe fn create_input_type() -> Result<*mut IMFMediaType> {
         &hide_bytes!(b"mfplat.dll"),
         &hide_bytes!(b"MFCreateMediaType\0"),
     )
-    .ok_or_else(|| hresult_error(0x80004005u32 as i32))?;
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
     let mut mt: *mut IMFMediaType = ptr::null_mut();
 
     // 先接管所有权：HRESULT 失败或属性设置失败时也不会泄漏 `IMFMediaType`。
@@ -1129,7 +1203,7 @@ unsafe fn create_input_type() -> Result<*mut IMFMediaType> {
     created.ok()?;
 
     let Some(media_type) = mt.as_ref() else {
-        return Err(hresult_error(0x80004005u32 as i32));
+        return Err(hresult_error(E_FAIL_HRESULT));
     };
 
     // SAFETY: `media_type` 指向守卫持有的有效 IMFMediaType；各属性键与值均为

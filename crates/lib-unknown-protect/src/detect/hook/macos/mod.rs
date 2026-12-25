@@ -17,6 +17,79 @@ struct OwnImage {
     slide: u64,
 }
 
+/// `mach_vm_region` 函数指针类型（64 位 Mach ABI）。
+#[cfg(target_os = "macos")]
+type MachVmRegionFn =
+    unsafe extern "C" fn(u32, *mut u64, *mut u64, u32, *mut u32, *mut u32, *mut u32) -> i32;
+
+#[cfg(target_os = "macos")]
+const VM_REGION_BASIC_INFO_64: u32 = 9;
+#[cfg(target_os = "macos")]
+const VM_PROT_READ: u32 = 1;
+#[cfg(target_os = "macos")]
+const VM_PROT_WRITE: u32 = 2;
+#[cfg(target_os = "macos")]
+const VM_PROT_EXECUTE: u32 = 4;
+
+/// 通过 `mach_vm_region` 查询运行时段权限，要求 `R+X` 且不可写。
+#[cfg(target_os = "macos")]
+#[poly]
+fn runtime_text_permissions(slide: u64, image: &macho::MachOImage) -> Option<bool> {
+    // SAFETY: 两个符号均为 libSystem 已加载导出的有效数据/函数；类型为指针/
+    // 函数指针且与对应 Mach ABI 宽度一致。
+    let task_ptr =
+        unsafe { lib_unknown_sys::resolve::resolve_now::<*const u32>(c"mach_task_self_") }?;
+    if task_ptr.is_null() {
+        return None;
+    }
+    let task = unsafe { task_ptr.read() };
+    // SAFETY: `MachVmRegionFn` 与 `mach_vm_region` 的 Mach C ABI 一致。
+    let get_region =
+        unsafe { lib_unknown_sys::resolve::resolve_now::<MachVmRegionFn>(c"mach_vm_region") }?;
+
+    let mut saw_text = false;
+    for segment_name in [&b"__TEXT"[..], &b"__TEXT_EXEC"[..]] {
+        let Some(segment) = image.segment(segment_name) else {
+            continue;
+        };
+        saw_text = true;
+        let addr = segment.vmaddr.checked_add(slide)?;
+        let mut region_addr = addr;
+        let mut region_size = 0u64;
+        let mut info = [0u32; 16];
+        let mut info_count = u32::try_from(info.len()).ok()?;
+        let mut object_name = 0u32;
+        // SAFETY: 所有输出指针均指向本栈帧上的有效可写对象；task 为当前任务端口；
+        // info_count 初值等于缓冲区容量（u32 元素数），内核最多写入该数量。
+        let kr = unsafe {
+            get_region(
+                task,
+                &mut region_addr,
+                &mut region_size,
+                VM_REGION_BASIC_INFO_64,
+                info.as_mut_ptr(),
+                &mut info_count,
+                &mut object_name,
+            )
+        };
+        if kr != 0 || region_size == 0 || info_count == 0 {
+            return None;
+        }
+        let region_end = region_addr.checked_add(region_size)?;
+        if addr < region_addr || addr >= region_end {
+            return None;
+        }
+        let protection = info[0];
+        let ok = protection & VM_PROT_READ != 0
+            && protection & VM_PROT_EXECUTE != 0
+            && protection & VM_PROT_WRITE == 0;
+        if !ok {
+            return Some(false);
+        }
+    }
+    if saw_text { Some(true) } else { None }
+}
+
 /// 判断 Mach-O 图像中 `__TEXT`（及可选 `__TEXT_EXEC`）段权限是否符合预期。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[poly]
@@ -66,14 +139,15 @@ fn own_image() -> Option<OwnImage> {
     Some(OwnImage { image, slide })
 }
 
-/// 执行 `__TEXT` 权限检查；`Some(true)` 表示通过，`Some(false)` 表示权限异常。
+/// 执行 `__TEXT` 权限检查（静态头校验 + 运行时 `mach_vm_region` 校验）。
 #[cfg(target_os = "macos")]
 #[poly]
 fn macos_text_permissions() -> Option<bool> {
     let own = own_image()?;
-    // slide 字段保留用于核对自身镜像布局；权限检查只依赖 unslid 段权限位。
-    let _ = own.slide;
-    text_permissions_ok(&own.image)
+    if text_permissions_ok(&own.image)? != true {
+        return Some(false);
+    }
+    runtime_text_permissions(own.slide, &own.image)
 }
 
 #[cfg(not(target_os = "macos"))]

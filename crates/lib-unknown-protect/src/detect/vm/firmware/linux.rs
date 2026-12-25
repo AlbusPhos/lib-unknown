@@ -4,10 +4,10 @@
 //! 去除尾部 NUL / ASCII 空白 / 换行后与已知虚拟平台标识做精确匹配。
 //!
 //! 关键字段（`sys_vendor`、`product_name`、`bios_vendor`、`bios_version`）
-//! 缺失、为空或仅含空白时按空值参与匹配；任一关键字段出现非 `NotFound`
-//! 读取错误或可能被截断时无法判定，返回 `None`。辅助字段 `board_vendor`
-//! 读取失败时忽略并按空值处理。至少一个关键字段成功读取且非空时才给出
-//! 判定，否则返回 `None`；不把空字符串或读取失败当作命中或通过。
+//! 与辅助字段 `board_vendor` 缺失、为空或仅含空白时按空值参与匹配；任一
+//! 字段出现非 `NotFound` 读取错误或可能被截断时无法判定，返回 `None`。
+//! 至少一个关键字段成功读取且非空时才给出判定，否则返回 `None`；不把
+//! 空字符串或读取失败当作命中或通过。
 
 use core::ffi::CStr;
 
@@ -113,9 +113,10 @@ fn classify(fields: &DmiFields<'_>) -> bool {
             && equals(bios_version, &hide_bytes!(b"VirtualBox")));
 
     // 单独的 SeaBIOS 在真机上也常见，不作为虚拟化证据。
-    let qemu = equals(bios_vendor, &hide_bytes!(b"QEMU"))
-        || (equals(sys_vendor, &hide_bytes!(b"QEMU"))
-            && starts_with(product_name, &hide_bytes!(b"Standard PC")));
+    let qemu = equals_ignore_ascii_case(bios_vendor, &hide_bytes!(b"QEMU"))
+        || equals_ignore_ascii_case(board_vendor, &hide_bytes!(b"QEMU"))
+        || (equals_ignore_ascii_case(sys_vendor, &hide_bytes!(b"QEMU"))
+            && starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"Standard PC")));
 
     let vmware = equals(sys_vendor, &hide_bytes!(b"VMware, Inc."))
         || starts_with(product_name, &hide_bytes!(b"VMware"))
@@ -138,8 +139,8 @@ fn classify(fields: &DmiFields<'_>) -> bool {
     let bochs =
         equals(sys_vendor, &hide_bytes!(b"Bochs")) || equals(product_name, &hide_bytes!(b"Bochs"));
 
-    let kvm =
-        equals(sys_vendor, &hide_bytes!(b"KVM")) || equals(product_name, &hide_bytes!(b"KVM"));
+    let kvm = equals_ignore_ascii_case(sys_vendor, &hide_bytes!(b"KVM"))
+        || equals_ignore_ascii_case(product_name, &hide_bytes!(b"KVM"));
 
     let openstack = starts_with_ignore_ascii_case(sys_vendor, &hide_bytes!(b"OpenStack"))
         || starts_with_ignore_ascii_case(product_name, &hide_bytes!(b"OpenStack"));
@@ -204,7 +205,8 @@ fn read_field<'a>(path: &[u8], buf: &'a mut [u8]) -> FieldRead<'a> {
         Err(error) if error.kind() == ErrorKind::NotFound => return FieldRead::Empty,
         Err(_) => return FieldRead::Error,
     };
-    if len == buf.len() {
+    let content_limit = buf.len().saturating_sub(1);
+    if len > content_limit {
         return FieldRead::Error;
     }
     let trimmed = trim_trailing(&buf[..len]);
@@ -228,11 +230,11 @@ fn read_field<'a>(path: &[u8], buf: &'a mut [u8]) -> FieldRead<'a> {
 ///   全部关键字段缺失 / 为空时返回 `None`。
 #[poly]
 pub(super) fn dmi_fingerprint() -> Option<u64> {
-    let mut sys_vendor_buf = [0u8; FIELD_LIMIT];
-    let mut product_name_buf = [0u8; FIELD_LIMIT];
-    let mut bios_vendor_buf = [0u8; FIELD_LIMIT];
-    let mut bios_version_buf = [0u8; FIELD_LIMIT];
-    let mut board_vendor_buf = [0u8; FIELD_LIMIT];
+    let mut sys_vendor_buf = [0u8; FIELD_LIMIT + 1];
+    let mut product_name_buf = [0u8; FIELD_LIMIT + 1];
+    let mut bios_vendor_buf = [0u8; FIELD_LIMIT + 1];
+    let mut bios_version_buf = [0u8; FIELD_LIMIT + 1];
+    let mut board_vendor_buf = [0u8; FIELD_LIMIT + 1];
 
     let mut saw_key_value = false;
 
@@ -280,13 +282,13 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
         FieldRead::Empty => &[],
         FieldRead::Error => return None,
     };
-    // `board_vendor` 为辅助字段：读取失败时忽略并按空值处理，不单独决定结论。
     let board_vendor = match read_field(
         &hide_bytes!(b"/sys/class/dmi/id/board_vendor\0"),
         &mut board_vendor_buf,
     ) {
         FieldRead::Value(value) => value,
-        FieldRead::Empty | FieldRead::Error => &[],
+        FieldRead::Empty => &[],
+        FieldRead::Error => return None,
     };
 
     // 关键字段全部不可读/为空时无法判定；仅读到非关键字段也不足以下结论。
@@ -444,7 +446,7 @@ mod tests {
         assert!(matches(b"", b"OVIRT Engine\n", b"", b"", b""));
         assert!(matches(b"alibaba cloud\n", b"", b"", b"", b""));
         assert!(matches(b"", b"DIGITALOCEAN Droplet\n", b"", b"", b""));
-        assert!(!matches(b"kvm\n", b"", b"", b"", b""));
+        assert!(matches(b"kvm\n", b"", b"", b"", b""));
         assert!(!matches(
             b"LENOVO\n",
             b"KVM Laptop\n",

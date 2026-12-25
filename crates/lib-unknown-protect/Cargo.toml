@@ -68,9 +68,7 @@ protect-vm = [
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
     "dep:lib-unknown-opaque",
-    "dep:lib-unknown-rand",
     "dep:lib-unknown-sys",
-    "lib-unknown-rand/rand-core",
     "lib-unknown-sys/fs",
     "lib-unknown-sys/sys-auto-open",
 ]

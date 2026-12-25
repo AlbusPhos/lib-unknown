@@ -96,6 +96,21 @@ fn read_flags_after_add_bt_set_bit() -> (u32, u32) {
     (lahf as u32, overflow as u32)
 }
 
+/// 执行 `LAHF` 前检查 CPUID 是否声明 64 位 `LAHF/SAHF` 支持（LAHF_LM）。
+#[cfg(target_arch = "x86_64")]
+#[poly]
+fn lahf_lm_supported() -> bool {
+    use core::arch::x86_64::__cpuid;
+    // SAFETY: CPUID 指令不访问内存；扩展叶上限检查避免读取不支持的叶。
+    let max_extended = __cpuid(0x8000_0000).eax;
+    if max_extended < 0x8000_0001 {
+        return false;
+    }
+    // SAFETY: 同上。
+    let features = __cpuid(0x8000_0001).ecx;
+    features & 1 != 0
+}
+
 /// 检查 `BT` 未定义标志行为指纹。
 ///
 /// Intel SDM 中 `BT` 仅定义 `CF = 所选位` 且不影响 `ZF`，`OF/SF/AF/PF` 均为
@@ -109,6 +124,9 @@ fn read_flags_after_add_bt_set_bit() -> (u32, u32) {
 pub fn bt_flags() -> Option<u64> {
     #[cfg(target_arch = "x86_64")]
     {
+        if !lahf_lm_supported() {
+            return None;
+        }
         let (lahf, overflow) = read_flags_after_add_bt();
         Some(crate::step_token(matches_native_fingerprint(
             lahf, overflow,

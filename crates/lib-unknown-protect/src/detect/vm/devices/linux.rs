@@ -33,6 +33,8 @@ const VENDOR_QEMU_REDHAT: u16 = 0x1b36;
 
 /// 读取 `vendor` / `device` 时使用的定长缓冲区大小。
 const ID_BUFFER_LEN: usize = 32;
+/// 单次枚举的最大 PCI 设备目录数。
+const MAX_PCI_DEVICES: usize = 4096;
 
 /// 判断 PCI `vendor:device` 是否命中已知高置信虚拟设备。
 ///
@@ -115,6 +117,7 @@ fn pci_virtual_device_in(root: &CStr) -> Option<u64> {
     let device_name = CStr::from_bytes_with_nul(&device_bytes).ok()?;
 
     let mut saw_any_device = false;
+    let mut scanned = 0usize;
     while let Some(entry) = entries.next() {
         let Ok(entry) = entry else {
             return None;
@@ -123,12 +126,19 @@ fn pci_virtual_device_in(root: &CStr) -> Option<u64> {
         if name.is_empty() || name == &b"."[..] || name == &b".."[..] {
             continue;
         }
+        scanned += 1;
+        if scanned > MAX_PCI_DEVICES {
+            return Some(crate::step_token(false));
+        }
 
         let dir = entry.path();
         let vendor_path = dir.join(vendor_name);
         let vendor = read_u16_hex(vendor_path.as_path())?;
         let device_path = dir.join(device_name);
         let device = read_u16_hex(device_path.as_path())?;
+        if vendor == 0 || vendor == 0xffff || device == 0 || device == 0xffff {
+            return None;
+        }
 
         saw_any_device = true;
         if is_virtual_pci_device(vendor, device) {

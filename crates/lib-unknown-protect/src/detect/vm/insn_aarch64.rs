@@ -85,8 +85,13 @@ mod probe {
     /// 读取 `/proc/self/auxv` 并返回 `AT_HWCAP`。
     #[poly]
     fn read_hwcap() -> Option<u64> {
-        let bytes = lib_unknown_sys::fs::read(c"/proc/self/auxv").ok()?;
-        parse_auxv_hwcap(&bytes)
+        const AUXV_LIMIT: usize = 4096;
+        let mut buffer = [0u8; AUXV_LIMIT];
+        let len = lib_unknown_sys::fs::read_into(c"/proc/self/auxv", &mut buffer).ok()?;
+        if len == 0 || len == AUXV_LIMIT {
+            return None;
+        }
+        parse_auxv_hwcap(&buffer[..len])
     }
 
     /// 当前进程运行环境是否声明支持 LSE 原子指令（`HWCAP_ATOMICS`）。
@@ -117,11 +122,11 @@ mod probe {
         let src3: u64 = 0xD2A9_A464;
         let src4: u64 = 0xFFFF_FFFF_FFFF_FFB4;
 
-        let addr0 = core::ptr::addr_of_mut!(mem0) as u64;
-        let addr1 = core::ptr::addr_of_mut!(mem1) as u64;
-        let addr2 = core::ptr::addr_of_mut!(mem2) as u64;
-        let addr3 = core::ptr::addr_of_mut!(mem3) as u64;
-        let addr4 = core::ptr::addr_of_mut!(mem4) as u64;
+        let addr0 = core::ptr::addr_of_mut!(mem0);
+        let addr1 = core::ptr::addr_of_mut!(mem1);
+        let addr2 = core::ptr::addr_of_mut!(mem2);
+        let addr3 = core::ptr::addr_of_mut!(mem3);
+        let addr4 = core::ptr::addr_of_mut!(mem4);
 
         let old0: u64;
         // SAFETY: 调用方已通过 `/proc/self/auxv` 的 `HWCAP_ATOMICS` 门控保证
@@ -261,7 +266,7 @@ mod tests {
             assert!(
                 lib_unknown_opaque::verify(token)
                     .expect("LSE token must verify")
-                    .0
+                    .is_ok()
             );
         } else {
             assert!(lse_signed_minmax().is_none());

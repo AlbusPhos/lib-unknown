@@ -3,15 +3,15 @@
 //! 通过只读调用 CfgMgr32（`cfgmgr32.dll`）的 `CM_Get_Device_ID_List_SizeW` /
 //! `CM_Get_Device_ID_ListW`，枚举当前存在的 PCI 设备并匹配已知虚拟化厂商 /
 //! 设备组合。全程只读、无需管理员权限，不依赖外部命令，也不修改注册表或系统
-//! 配置；`cfgmgr32.dll` 的导出经 [`lib_unknown_sys::resolve::resolve`] 动态解析
-//! （未加载时从系统目录按需加载）。
+//! 配置；`cfgmgr32.dll` 的导出经 [`lib_unknown_sys::resolve::resolve_now`]
+//! 仅从已加载模块动态解析。
 
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::resolve::resolve;
+use lib_unknown_sys::resolve::resolve_now;
 
 /// `CM_Get_Device_ID_List_SizeW` 的函数指针类型。
 type CmGetDeviceIdListSizeWFn = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
@@ -49,7 +49,7 @@ const DEVICE_LIST_QUERY_ATTEMPTS: usize = 2;
 unsafe fn resolve_hidden<T: Copy>(name: &[u8]) -> Option<T> {
     let name = CStr::from_bytes_with_nul(name).ok()?;
     // SAFETY: 名称已校验为 NUL 结尾 C 字符串；调用方保证 `T` 与目标导出签名一致。
-    unsafe { resolve(name) }
+    unsafe { resolve_now(name) }
 }
 
 /// `PCI` 过滤器的 NUL 结尾 UTF-16 单元序列。
@@ -135,9 +135,14 @@ fn device_id_list_has_virtual_pci(list: &[u16]) -> Option<bool> {
         let terminator = tail.iter().position(|&unit| unit == 0)?;
         let end = start + terminator;
         if end == start {
-            // 空列表按 REG_MULTI_SZ 约定同样需要双 NUL 终止。
-            if start == 0 && list.get(1) != Some(&0) {
-                return None;
+            if start == 0 {
+                // 部分实现（含 Wine）空列表仅返回单个 NUL；按空列表处理。
+                if list.len() == 1 {
+                    return Some(false);
+                }
+                if list.get(1) != Some(&0) {
+                    return None;
+                }
             }
             if list[start + 1..].iter().any(|&unit| unit != 0) {
                 return None;
@@ -358,7 +363,7 @@ mod tests {
     #[test]
     fn device_id_list_rejects_malformed_termination() {
         assert_eq!(device_id_list_has_virtual_pci(&[]), None);
-        assert_eq!(device_id_list_has_virtual_pci(&[0]), None);
+        assert_eq!(device_id_list_has_virtual_pci(&[0]), Some(false));
         assert_eq!(device_id_list_has_virtual_pci(&device_list(&[])), None);
         assert_eq!(
             device_id_list_has_virtual_pci(&wide(r"PCI\VEN_80EE&DEV_CAFE")),

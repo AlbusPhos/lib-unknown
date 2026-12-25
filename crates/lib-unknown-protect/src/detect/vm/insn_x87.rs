@@ -211,8 +211,8 @@ fn fsin_once(exponent: u16) -> (Fp80, u16) {
             "fldcw word ptr [{cw}]",
             "fld tbyte ptr [{input}]",
             "fsin",
-            "fstp tbyte ptr [{output}]",
             "fnstsw word ptr [{sw}]",
+            "fstp tbyte ptr [{output}]",
             cw = in(reg) &cw,
             input = in(reg) &input,
             output = in(reg) &mut output,
@@ -255,8 +255,8 @@ fn fcos_once(exponent: u16) -> (Fp80, u16) {
             "fldcw word ptr [{cw}]",
             "fld tbyte ptr [{input}]",
             "fcos",
-            "fstp tbyte ptr [{output}]",
             "fnstsw word ptr [{sw}]",
+            "fstp tbyte ptr [{output}]",
             cw = in(reg) &cw,
             input = in(reg) &input,
             output = in(reg) &mut output,
@@ -299,8 +299,8 @@ fn fsqrt_neg_one_once() -> (Fp80, u16) {
             "fldcw word ptr [{cw}]",
             "fld tbyte ptr [{input}]",
             "fsqrt",
-            "fstp tbyte ptr [{output}]",
             "fnstsw word ptr [{sw}]",
+            "fstp tbyte ptr [{output}]",
             cw = in(reg) &cw,
             input = in(reg) &input,
             output = in(reg) &mut output,
@@ -348,8 +348,8 @@ fn fprem_once(cw: u16) -> (Fp80, u16) {
             "fld tbyte ptr [{divisor}]",
             "fld tbyte ptr [{dividend}]",
             "fprem",
-            "fstp tbyte ptr [{output}]",
             "fnstsw word ptr [{sw}]",
+            "fstp tbyte ptr [{output}]",
             "fstp st(0)",
             cw = in(reg) &cw,
             divisor = in(reg) &divisor,
@@ -650,8 +650,15 @@ mod tests {
                 "fninit",
                 "fldcw word ptr [{cw}]",
                 "ldmxcsr dword ptr [{mxcsr}]",
+                "fld1",
+                "mov rax, 0x1122334455667788",
+                "movq xmm0, rax",
+                "movq xmm15, rax",
                 cw = in(reg) &cw,
                 mxcsr = in(reg) &mxcsr,
+                out("rax") _,
+                out("xmm0") _,
+                out("xmm15") _,
                 out("st(0)") _,
                 out("st(1)") _,
                 out("st(2)") _,
@@ -665,13 +672,10 @@ mod tests {
         }
     }
 
-    /// 比较两个 `FXSAVE64` 快照的区域 `[0..160]`。
-    ///
-    /// 涵盖 FCW/FSW/FTW/FOP/FIP/FDP/MXCSR/MXCSR_MASK 与 x87 数据寄存器；
-    /// XMM 区域（`[160..]`）为 caller-saved，不参与比较。
+    /// 比较两个 `FXSAVE64` 快照的区域 `[0..416]`（x87/MXCSR + XMM0-15）。
     #[poly]
     fn x87_mxcsr_equal(left: &FxArea, right: &FxArea) -> bool {
-        left.0[..160] == right.0[..160]
+        left.0[..416] == right.0[..416]
     }
 
     #[test]
@@ -739,6 +743,20 @@ mod tests {
             x87_control_word_anomaly(),
         ] {
             let token = token.expect("x86_64 x87 probe must be decidable");
+            assert!(verify(token).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a native, SDM-compliant x86_64 host (not QEMU/Unicorn)"]
+    fn native_probes_pass_on_compliant_host() {
+        for token in [
+            fsin_inf(),
+            fprem_pc(),
+            stack_overflow(),
+            x87_control_word_anomaly(),
+        ] {
+            let token = token.expect("x86_64 x87 probe must be decidable");
             assert!(verify(token).expect("x87 probe token must verify").0);
         }
     }
@@ -772,7 +790,7 @@ mod tests {
 
         for token in [token_fsin, token_fprem, token_stack, token_cw] {
             let token = token.expect("x86_64 x87 probe must be decidable");
-            assert!(verify(token).expect("x87 probe token must verify").0);
+            assert!(verify(token).is_ok());
         }
         assert!(
             x87_mxcsr_equal(&after_fsin, &expected),
