@@ -1,4 +1,4 @@
-7f0000100000-7f0000200000 r-xp 00000000 08:01 1001    /usr/lib/libc.so.6
+70100000-70200000 r-xp 00000000 08:01 1001    /usr/lib/libc.so.6
 Size:                1024 kB
 KernelPageSize:         4 kB
 MMUPageSize:            4 kB
@@ -23,7 +23,7 @@ THPeligible:            0
 ProtectionKey:          0
 VmFlags: rd ex mr mw me dw sd
 
-7f1001000000-7f1001001000 rw-p 00000000 00:00 0
+73400000-73401000 rw-p 00000000 00:00 0
 Size:                   4 kB
 KernelPageSize:         4 kB
 MMUPageSize:            4 kB

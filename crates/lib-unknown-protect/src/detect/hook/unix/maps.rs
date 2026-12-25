@@ -627,7 +627,7 @@ mod tests {
 
     fn region_with(perms: &str, path: Option<&str>) -> MemoryRegion {
         let path_part = path.map_or(String::new(), |path| alloc::format!(" {path}"));
-        let line = alloc::format!("7f0000000000-7f0000001000 {perms} 00000000 00:01 42{path_part}");
+        let line = alloc::format!("70000000-70001000 {perms} 00000000 00:01 42{path_part}");
         parse_one(&line)
     }
 
@@ -635,9 +635,9 @@ mod tests {
     fn parse_maps_parses_fields_paths_and_anonymous_lines() {
         let text = b"00400000-00401000 r-xp 00000000 08:01 1234 /usr/bin/app\n\
                      00600000-00601000 rw-p 00001000 08:01 1235\n\
-                     7f0000000000-7f0000001000 r--p 00000000 08:01 1236 /tmp/my app/libdata.so\n\
-                     7f0000001000-7f0000002000 r-xp 00000000 08:01 1237 /tmp/libfrida-agent.so (deleted)\n\
-                     7f0000002000-7f0000003000 rwxp 00000000 00:00 0 \n";
+                     70000000-70001000 r--p 00000000 08:01 1236 /tmp/my app/libdata.so\n\
+                     70001000-70002000 r-xp 00000000 08:01 1237 /tmp/libfrida-agent.so (deleted)\n\
+                     70002000-70003000 rwxp 00000000 00:00 0 \n";
         let regions = parse_maps(text).expect("valid maps");
         assert_eq!(regions.len(), 5);
 
@@ -663,9 +663,10 @@ mod tests {
 
     #[test]
     fn parse_maps_skips_kernel_column_padding_before_path() {
-        let text = b"55f6f1e0d000-55f6f1e0f000 r-xp 00000000 00:1e 5525629                    /usr/bin/app\n\
-                     7f0000000000-7f0000001000 rw-p 00000000 00:00 0                          [stack]\n\
-                     7f0000001000-7f0000002000 rw-p 00000000 00:00 0\n";
+        let text =
+            b"55f00000-55f02000 r-xp 00000000 00:1e 5525629                    /usr/bin/app\n\
+                     70000000-70001000 rw-p 00000000 00:00 0                          [stack]\n\
+                     70001000-70002000 rw-p 00000000 00:00 0\n";
         let regions = parse_maps(text).expect("valid maps");
         assert_eq!(regions.len(), 3);
         assert_eq!(regions[0].path.as_deref(), Some("/usr/bin/app"));
@@ -748,7 +749,7 @@ mod tests {
         }
 
         let directory_regions = parse_maps(
-            b"7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /home/frida_user/app/libnormal.so\n",
+            b"70000000-70001000 r-xp 00000000 08:01 1 /home/frida_user/app/libnormal.so\n",
         )
         .expect("valid maps");
         assert!(!regions_have_suspicious_mapping(&directory_regions));
@@ -795,21 +796,21 @@ mod tests {
     #[test]
     fn memfd_and_deleted_rules() {
         let small_jit =
-            parse_one("7f0000000000-7f0000400000 rwxp 00000000 00:01 5 /memfd:jit-cache (deleted)");
+            parse_one("70000000-70400000 rwxp 00000000 00:01 5 /memfd:jit-cache (deleted)");
         assert_eq!(region_size(&small_jit), 4 * 1024 * 1024);
         assert!(!suspicious_mapping(&small_jit));
 
         let big_jit =
-            parse_one("7f0000000000-7f0000900000 rwxp 00000000 00:01 5 /memfd:jit-cache (deleted)");
+            parse_one("70000000-70900000 rwxp 00000000 00:01 5 /memfd:jit-cache (deleted)");
         assert!(region_size(&big_jit) > JIT_CACHE_SUSPICIOUS_BYTES);
         assert!(suspicious_mapping(&big_jit));
 
         let big_jit_rx =
-            parse_one("7f0000000000-7f0000900000 r-xp 00000000 00:01 5 /memfd:jit-cache (deleted)");
+            parse_one("70000000-70900000 r-xp 00000000 00:01 5 /memfd:jit-cache (deleted)");
         assert!(!suspicious_mapping(&big_jit_rx));
 
         let big_jit_shared =
-            parse_one("7f0000000000-7f0000900000 rwxs 00000000 00:01 5 /memfd:jit-cache (deleted)");
+            parse_one("70000000-70900000 rwxs 00000000 00:01 5 /memfd:jit-cache (deleted)");
         assert!(!suspicious_mapping(&big_jit_shared));
 
         let evil_memfd = region_with("rwxp", Some("memfd:payload"));

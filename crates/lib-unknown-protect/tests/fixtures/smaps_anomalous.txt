@@ -1,4 +1,4 @@
-7f0000100000-7f0000200000 r-xp 00000000 08:01 1001    /usr/lib/libc.so.6
+70100000-70200000 r-xp 00000000 08:01 1001    /usr/lib/libc.so.6
 Size:                1024 kB
 KernelPageSize:         4 kB
 MMUPageSize:            4 kB

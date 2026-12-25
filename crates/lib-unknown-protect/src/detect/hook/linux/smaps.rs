@@ -639,17 +639,17 @@ mod tests {
         let mut bytes = Vec::new();
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00001000 08:01 12345 /usr/lib/libc.so.6",
+            "70000000-70001000 r-xp 00001000 08:01 12345 /usr/lib/libc.so.6",
             clean_body(),
         );
         append_block(
             &mut bytes,
-            "7f0000001000-7f0000004000 r--p 00000000 08:01 12345 /usr/lib/libc.so.6",
+            "70001000-70004000 r--p 00000000 08:01 12345 /usr/lib/libc.so.6",
             clean_body(),
         );
         append_block(
             &mut bytes,
-            "7f0000004000-7f0000005000 rw-p 00000000 00:00 0 [heap]",
+            "70004000-70005000 rw-p 00000000 00:00 0 [heap]",
             clean_body(),
         );
 
@@ -672,7 +672,7 @@ mod tests {
             clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:         4 kB");
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /usr/lib/libc.so.6",
+            "70000000-70001000 r-xp 00000000 08:01 1 /usr/lib/libc.so.6",
             &dirty,
         );
         let regions = parse_smaps(&bytes).expect("dirty smaps parses");
@@ -686,7 +686,7 @@ mod tests {
             clean_body().replace("Anonymous:             0 kB", "Anonymous:             4 kB");
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00000000 08:01 7 /usr/lib/libdemo.so",
+            "70000000-70001000 r-xp 00000000 08:01 7 /usr/lib/libdemo.so",
             &anon,
         );
         let regions = parse_smaps(&bytes).expect("anonymous smaps parses");
@@ -698,7 +698,7 @@ mod tests {
         let mut bytes = Vec::new();
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 rwxp 00000000 08:01 7 /usr/lib/libdemo.so",
+            "70000000-70001000 rwxp 00000000 08:01 7 /usr/lib/libdemo.so",
             clean_body(),
         );
         let regions = parse_smaps(&bytes).expect("rwx smaps parses");
@@ -712,28 +712,28 @@ mod tests {
             clean_body().replace("Anonymous:             0 kB", "Anonymous:            32 kB");
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
+            "70000000-70001000 r-xp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
             &dirty,
         );
         append_block(
             &mut bytes,
-            "7f0000002000-7f0000003000 r-xp 00000000 00:00 0 /memfd:jit-cache (deleted)",
+            "70002000-70003000 r-xp 00000000 00:00 0 /memfd:jit-cache (deleted)",
             &dirty,
         );
         append_block(
             &mut bytes,
-            "7f0000003000-7f0000004000 r-xp 00000000 00:00 0 [vdso]",
+            "70003000-70004000 r-xp 00000000 00:00 0 [vdso]",
             &dirty,
         );
         let regions = parse_smaps(&bytes).expect("jit smaps parses");
         assert!(smaps_regions_are_clean(&regions, None));
 
         for header in [
-            "7f0000001000-7f0000002000 rwxp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
-            "7f0000002000-7f0000002500 r-xp 00000000 00:00 0 [anon:jit-cache]",
-            "7f0000003000-7f0000004000 r-xp 00000000 00:00 0 /anon:benign-code]",
-            "7f0000004000-7f0000005000 r-xp 00000000 00:00 0 /tmp/libfoo-jit.so",
-            "7f0000005000-7f0000006000 rwxp 00000000 08:01 1 /tmp/libfoo.so",
+            "70001000-70002000 rwxp 00000000 00:00 0 [anon:dalvik-jit-code-cache]",
+            "70002000-70002500 r-xp 00000000 00:00 0 [anon:jit-cache]",
+            "70003000-70004000 r-xp 00000000 00:00 0 /anon:benign-code]",
+            "70004000-70005000 r-xp 00000000 00:00 0 /tmp/libfoo-jit.so",
+            "70005000-70006000 rwxp 00000000 08:01 1 /tmp/libfoo.so",
         ] {
             let mut one = Vec::new();
             append_block(&mut one, header, &dirty);
@@ -750,7 +750,7 @@ mod tests {
         let mut bytes = Vec::new();
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 rw-p 00000000 08:01 9 /usr/lib/libdata.so",
+            "70000000-70001000 rw-p 00000000 08:01 9 /usr/lib/libdata.so",
             &clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:       100 kB"),
         );
         let regions = parse_smaps(&bytes).expect("rw smaps parses");
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn incomplete_or_malformed_smaps_returns_none() {
-        let header = b"7f0000000000-7f0000001000 r-xp 00001000 08:01 12345 /usr/lib/libc.so.6\n";
+        let header = b"70000000-70001000 r-xp 00001000 08:01 12345 /usr/lib/libc.so.6\n";
         let mut without_pd = Vec::new();
         without_pd.extend_from_slice(header);
         for line in clean_body().lines() {
@@ -780,7 +780,7 @@ mod tests {
         let mut bad_value = Vec::new();
         append_block(
             &mut bad_value,
-            "7f0000000000-7f0000001000 r-xp 00001000 08:01 1 /usr/lib/libc.so.6",
+            "70000000-70001000 r-xp 00001000 08:01 1 /usr/lib/libc.so.6",
             &clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:         ? kB"),
         );
         assert!(parse_smaps(&bad_value).is_none());
@@ -792,7 +792,7 @@ mod tests {
         let mut missing_unit = Vec::new();
         append_block(
             &mut missing_unit,
-            "7f0000000000-7f0000001000 r-xp 00001000 08:01 1 /usr/lib/libc.so.6",
+            "70000000-70001000 r-xp 00001000 08:01 1 /usr/lib/libc.so.6",
             &clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:         0"),
         );
         assert!(parse_smaps(&missing_unit).is_none());
@@ -855,7 +855,7 @@ mod tests {
         let exe = b"/tmp/self-exe".as_slice();
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /tmp/self-exe",
+            "70000000-70001000 r-xp 00000000 08:01 1 /tmp/self-exe",
             &dirty,
         );
         let regions = parse_smaps(&bytes).expect("dirty smaps parses");
@@ -866,7 +866,7 @@ mod tests {
         let anon = dirty.replace("Anonymous:             0 kB", "Anonymous:             4 kB");
         append_block(
             &mut with_anon,
-            "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /tmp/self-exe",
+            "70000000-70001000 r-xp 00000000 08:01 1 /tmp/self-exe",
             &anon,
         );
         let regions = parse_smaps(&with_anon).expect("anon smaps parses");
@@ -880,12 +880,12 @@ mod tests {
         let mut bytes = Vec::new();
         append_block(
             &mut bytes,
-            "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /tmp/self-exe",
+            "70000000-70001000 r-xp 00000000 08:01 1 /tmp/self-exe",
             &dirty,
         );
         append_block(
             &mut bytes,
-            "7f0000001000-7f0000002000 r-xp 00000000 08:02 2 /tmp/self-exe",
+            "70001000-70002000 r-xp 00000000 08:02 2 /tmp/self-exe",
             clean_body(),
         );
         let regions = parse_smaps(&bytes).expect("ambiguous smaps parses");
