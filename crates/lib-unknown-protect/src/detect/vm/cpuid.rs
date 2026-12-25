@@ -154,9 +154,9 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
 /// 读取 CPUID 扩展功能最大叶 `0x8000_0000`，小于 `0x8000_0004` 时返回
 /// `None`；否则读取 `0x8000_0002..=0x8000_0004` 拼出 48 字节品牌串，去除
 /// 首尾 ASCII 空白与 NUL。去除后为空时返回 `None`；命中保守的已知虚拟/
-/// 模拟器品牌前缀（`QEMU TCG CPU`、`QEMU Virtual CPU`、`Bochs`、
-/// `VirtualBox`、`VMware Virtual Platform`）时令牌校验为 `false`（命中风险），
-/// 其他非空品牌串令牌校验为 `true`（未发现风险）。
+/// 模拟器品牌前缀（ASCII 大小写不敏感：`QEMU`、`KVM`、`XEN`、`BOCHS`、
+/// `VIRTUALBOX`、`VMWARE`、`TCG`、`BHYVE`、`ACRN`、`MICROSOFT HV`）时令牌
+/// 校验为 `false`（命中风险），其他非空品牌串令牌校验为 `true`（未发现风险）。
 ///
 /// 非 x86/x86_64 平台返回 `None`。
 #[poly]

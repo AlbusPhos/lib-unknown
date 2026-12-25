@@ -923,6 +923,21 @@ a000-b000 --xp 00000000 00:00 0\n";
     }
 
     #[test]
+    fn fixture_maps_cover_suspicious_and_clean_views() {
+        let suspicious = parse_maps(include_bytes!("../../../../tests/fixtures/self_maps.txt"))
+            .expect("suspicious maps fixture parses");
+        assert!(regions_have_suspicious_mapping(&suspicious));
+        assert!(regions_have_anonymous_rwx(&suspicious));
+
+        let clean = parse_maps(include_bytes!(
+            "../../../../tests/fixtures/self_maps_clean.txt"
+        ))
+        .expect("clean maps fixture parses");
+        assert!(!regions_have_suspicious_mapping(&clean));
+        assert!(!regions_have_anonymous_rwx(&clean));
+    }
+
+    #[test]
     fn unexpected_libs_requires_explicit_baseline() {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {

@@ -384,12 +384,13 @@ mod tests {
 
     #[test]
     fn read_limited_handles_exact_limit() {
-        // `/proc/self/status` 等 procfs 文件长度可变；用 /proc/self/stat 读取一次取得精确长度。
-        let path = c"/proc/self/stat";
-        let full = read_limited(path, 8192).expect("read stat");
+        // 使用内容与长度稳定的 `/proc/self/comm`，避免 `/proc/self/stat` 的计数位宽变化导致抖动。
+        let path = c"/proc/self/comm";
+        let full = read_limited(path, 8192).expect("read comm");
         assert!(full.is_complete());
         let exact = read_limited(path, full.bytes.len()).expect("read exact length");
         assert_eq!(exact.status, ReadStatus::Complete);
+        assert_eq!(exact.bytes, full.bytes);
         let shorter = read_limited(path, full.bytes.len().saturating_sub(1)).expect("read shorter");
         if full.bytes.len() > 1 {
             assert_eq!(shorter.status, ReadStatus::LimitReached);

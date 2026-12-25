@@ -23,6 +23,7 @@
 //!
 //! 每个探针的详细语义、误报边界与验证状态见 `HOOK_PROBES.md`。
 
+use lib_unknown_sys as _;
 mod contracts;
 
 pub mod pattern;

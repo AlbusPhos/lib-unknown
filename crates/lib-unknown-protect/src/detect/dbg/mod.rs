@@ -53,6 +53,7 @@ use lib_unknown_hide::hide_bytes;
 ))]
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
+use lib_unknown_sys as _;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "android"),
@@ -277,8 +278,6 @@ fn env_injection_enabled(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[cfg(all(
         unix,
         any(
@@ -300,6 +299,7 @@ mod tests {
     ))]
     #[test]
     fn env_injection_mapping_handles_values_and_errors() {
+        use super::env_injection_enabled;
         use lib_unknown_sys::io::{Error, ErrorKind};
 
         assert_eq!(env_injection_enabled(Ok(None)), Some(false));

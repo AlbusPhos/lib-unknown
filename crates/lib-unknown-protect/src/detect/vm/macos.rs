@@ -31,10 +31,10 @@ fn vmm_present_passes(present: i32) -> bool {
     present == 0
 }
 
-/// 判定 `hw.model` 字节串是否精确命中 Apple Virtualization 机型标识。
+/// 判定 `hw.model` 字节串是否命中 Apple Virtualization 机型前缀。
 ///
 /// 先去除尾部 NUL 与 ASCII 空白；去除后为空时返回 `None`（无法判定），
-/// 精确等于 `VirtualMac2,1` 时返回 `Some(true)`，其余非空型号返回
+/// 以 `VirtualMac` 开头（大小写敏感）时返回 `Some(true)`，其余非空型号返回
 /// `Some(false)`。
 #[cfg(any(target_os = "macos", test))]
 #[poly]
@@ -112,14 +112,14 @@ fn read_model_verdict(sysctlbyname: SysctlbynameFn) -> Option<bool> {
 
 /// 检查 macOS 是否报告当前进程运行在虚拟化环境中。
 ///
-/// 先通过已加载镜像解析 `sysctlbyname` 并查询 `kern.hv_vmm_present`：
-/// `0` 判定为未虚拟化，非 `0` 判定为存在 hypervisor。该键不可用（解析失败、
-/// 调用失败或写入长度不符）时回退到 `hw.model`，仅当型号精确等于
-/// `VirtualMac2,1` 时判定为虚拟化。
+/// 先通过已加载镜像解析 `sysctlbyname`，同时评估 `kern.hv_vmm_present`
+/// （仅 `0` 为安全，非 `0` 为风险）与 `hw.model`（`VirtualMac` 前缀为风险）：
+/// 任一信号命中即判风险；两个键都不可用（解析/调用失败、值不可读或为空）时
+/// 返回 `None`，仅一个可用且未命中时按未发现风险通过。
 ///
 /// 返回 `Some(token)` 时，令牌校验为 `true` 表示未发现虚拟化，`false` 表示
 /// 检测到 hypervisor 或 Apple Virtualization 机型标识；`sysctlbyname`
-/// 无法解析、两个键都不可读或值为空时返回 `None`。非 macOS 平台返回 `None`。
+/// 无法解析或两个键都不可判定时返回 `None`。非 macOS 平台返回 `None`。
 #[poly]
 pub fn hypervisor_present() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -160,9 +160,9 @@ mod tests {
         assert!(!vmm_present_passes(i32::MIN));
     }
 
-    /// 仅精确的 `VirtualMac2,1`（允许尾部 NUL 与空白）视为虚拟机型。
+    /// 以 `VirtualMac` 前缀开头（允许尾部 NUL 与空白）视为虚拟机型。
     #[test]
-    fn model_verdict_matches_virtualmac_exactly() {
+    fn model_verdict_matches_virtualmac_prefix() {
         assert_eq!(model_verdict(b"VirtualMac2,1"), Some(true));
         assert_eq!(model_verdict(b"VirtualMac2,1\0"), Some(true));
         assert_eq!(model_verdict(b"VirtualMac2,1 \r\n\0"), Some(true));

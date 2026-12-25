@@ -4,8 +4,8 @@
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
-//! 时钟漂移探针连续 3 次快照采样失败时返回 `None`（无法判定），不会把采样
-//! 失败误报为风险或通过。
+//! 时钟漂移探针两轮窗口各自最多尝试 3 次；仅当某一轮全部尝试均无法判定时
+//! 返回 `None`（不会把采样失败误报为风险或通过）。
 //!
 //! # 平台支持
 //!
@@ -13,6 +13,11 @@
 //! `lib-unknown-sys` 支持的 Linux / Android / macOS / Windows 目标上有真实实现；
 //! 其它目标（如 `wasm32-unknown-unknown`、`x86_64-unknown-none` 等裸机目标）
 //! 上 [`clock_drift()`](crate::detect::sandbox::clock_drift) 仍可正常编译，但返回 `None`（无法判定）。
+
+// 显式引用可选依赖，避免在不受支持的目标上启用 protect-sandbox 时被判定为
+// 未使用依赖；支持目标上的真实实现同样使用这两个 crate。
+use lib_unknown_rand as _;
+use lib_unknown_sys as _;
 
 /// 时钟探针的真实实现。
 ///
@@ -153,9 +158,9 @@ mod imp {
 
     /// 带抢占重试的单轮窗口探测。
     ///
-    /// 返回 `Some(true)` 表示窗口正常（无时钟异常），`Some(false)` 表示窗口内
-    /// 发现时钟异常。快照采样失败（例如单调时钟倒退或单次采样耗时超过上限）
-    /// 时最多重试 3 次；全部失败时返回 `None`（无法判定），不把采样失败当作
+    /// 每个窗口最多尝试 3 次：任一次判定通过即返回 `Some(true)`；没有通过但
+    /// 至少一次发现时钟异常时返回 `Some(false)`；全部尝试均无法判定（快照
+    /// 采样失败或时钟全零/单端硬件计数为 0）时返回 `None`，不把采样失败当作
     /// 风险或通过。
     #[poly(inline = 1.0)]
     fn measure_sleep_round(segments: u32, total_ms: u64) -> Option<bool> {
@@ -196,18 +201,29 @@ mod imp {
     /// 时钟漂移检测：时间源被加速、停滞或与硬件计时器不一致即命中风险。
     ///
     /// 返回 `Some(token)`：校验为 `true` 表示未发现时钟异常（通过），
-    /// `false` 表示检测到时钟漂移风险。快照采样连续失败或任一轮无法判定时
-    /// 返回 `None`，不会在缺少有效窗口时生成令牌：
+    /// `false` 表示检测到时钟漂移风险。每轮最多尝试 3 次，任一次通过即通过、
+    /// 无通过但有风险则为风险；某轮全部尝试均无法判定时返回 `None`，不会在
+    /// 缺少有效窗口时生成令牌：
     ///
-    /// - 第一轮 `Some(false)` 立即返回风险令牌，`None` 返回 `None`；
-    /// - 第一轮 `Some(true)` 才执行第二轮：`Some(false)` 风险、`Some(true)` 通过、
-    ///   `None` 返回 `None`。
+    /// - 第一轮为风险立即返回风险令牌，第一轮无法判定返回 `None`；
+    /// - 仅第一轮通过后执行第二轮：风险、通过或无法判定按同上规则返回。
+    ///
+    /// # 已知边界
+    ///
+    /// 墙钟与单调时钟的允许偏差为 `20ms + expected/50`（窗口长度的 2%），
+    /// 用于覆盖旧 Windows 15.6ms 墙钟粒度、调度抖动与 NTP slew。硬件计时器
+    /// 读数来自 [`lib_unknown_rand::seed::probe`] 的固定标称频率归一化，未做
+    /// 运行时频率校准；若沙箱/虚拟化同时按相同比例缩放单调时钟、墙钟与硬件
+    /// 计数（或同步加速休眠与所有时钟），三者保持一致且单调耗时仍匹配请求
+    /// 休眠时长时无法识别，存在均匀加速盲区。时钟倒退、停滞、显著快于或慢于
+    /// 请求休眠、墙钟与单调时钟偏差超限、硬件计数不前进或超过 3 倍单调时钟
+    /// 时仍会命中风险。
     ///
     /// # 阻塞
     ///
-    /// 本函数通过同步休眠采样（两轮，每轮最多重试 3 次快照）：典型阻塞约
-    /// 60–120ms，最坏情况约 360ms。不要在异步执行器线程、实时线程或 UI 线程
-    /// 调用；需要时请放到专用阻塞线程。
+    /// 本函数通过同步休眠采样（两轮，每轮最多尝试 3 次）：典型阻塞约
+    /// 60–120ms，最坏情况约 360ms（另加少量调度/快照开销）。不要在异步执行器
+    /// 线程、实时线程或 UI 线程调用；需要时请放到专用阻塞线程。
     #[must_use]
     #[poly]
     pub fn clock_drift() -> Option<u64> {
@@ -348,7 +364,8 @@ mod imp {
             assert_eq!(eval(110, 110, (0, 0), 100, 10), Some(true));
         }
 
-        /// 硬件计时器读数为 0 时跳过交叉校验；非零但不前进视为停滞风险。
+        /// 仅单端硬件计时器为 0 属无效样本；两端均为 0 跳过交叉校验；
+        /// 非零但不前进视为停滞风险。
         #[test]
         fn evaluate_window_handles_zero_and_stalled_hardware_clock() {
             // 仅单端为 0 属无效样本，不静默关闭硬件校验。
@@ -367,6 +384,49 @@ mod imp {
             assert_eq!(eval(100, 100, (1, 1 + 4 * mono_ns), 100, 10), Some(false));
             assert_eq!(eval(100, 100, (1, 1 + mono_ns), 100, 10), Some(true));
             assert_eq!(eval(100, 100, (1, 1 + mono_ns / 10), 100, 10), Some(true));
+        }
+
+        #[test]
+        fn evaluate_window_returns_none_when_all_clocks_are_zero() {
+            let now = Instant::now();
+            let zero = now
+                .checked_sub(Duration::from_nanos(now.as_nanos()))
+                .expect("subtract monotonic uptime");
+            let start = ClockSnapshot {
+                mono: zero,
+                wall: UNIX_EPOCH,
+                hw_ticks: 0,
+            };
+            let end = ClockSnapshot {
+                mono: zero,
+                wall: UNIX_EPOCH,
+                hw_ticks: 0,
+            };
+            assert_eq!(
+                evaluate_window(
+                    &start,
+                    &end,
+                    Duration::from_millis(100),
+                    Duration::from_millis(10),
+                ),
+                None
+            );
+        }
+
+        #[test]
+        fn wall_slack_is_20ms_plus_two_percent() {
+            assert_eq!(
+                wall_slack(Duration::from_millis(0)),
+                Duration::from_millis(20)
+            );
+            assert_eq!(
+                wall_slack(Duration::from_millis(100)),
+                Duration::from_millis(22)
+            );
+            assert_eq!(
+                wall_slack(Duration::from_millis(1000)),
+                Duration::from_millis(40)
+            );
         }
     }
 }

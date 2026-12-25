@@ -1,15 +1,16 @@
 # Hook 检测夹具（`tests/fixtures/`）
 
-本目录提供后续 `hook` 探针测试可复用的静态数据；除 `tests/hook_smoke.rs` 的
-API/夹具自检外，具体分类与解析断言由各探针实现方在集成后补充。
+本目录提供 `hook` 探针测试复用的静态数据；`tests/hook_smoke.rs` 断言黄金向量
+的形态/框架/歧义与头/maps 夹具，`unix::maps`、`linux::smaps` 单元测试与
+`android` 解析器测试也直接接入以下夹具。
 
 ## 文件
 
 | 文件 | 内容 | 预期用途 |
 |:-----|:-----|:---------|
 | `golden_patches.rs` | x86/x64、ARM64、ARM 的 patch / trampoline 黄金字节数组，以及干净序言负样本 | `pattern::classify_patch` / trampoline 解码测试 |
-| `headers.rs` | 最小 ELF64 头、PE32+ 头（含一个 `.text` 节表项）、Mach-O 64 ARM64 头 | ELF/PE/Mach-O 解析原语冒烟测试；不是完整可加载文件 |
-| `self_maps.txt` | 合成 `/proc/self/maps`：frida-agent memfd、fd/helper、命名页（bytehook/shadowhook）、匿名 `rwxp`、JIT 豁免、deleted 数据映射 | `unix::maps` / DBI / Android 命名页测试 |
+| `headers.rs` | 最小 ELF64 头、PE32+ 头（含一个 `.text` 节表项）、Mach-O 64 ARM64 头 | `lib-unknown-binfmt` 解析器与字段断言；ELF 头需补程序头才完整，不是完整可加载文件 |
+| `self_maps.txt` | 合成 `/proc/self/maps`：frida-agent memfd、命名页（bytehook/shadowhook）、匿名 `rwxp`、JIT 豁免、deleted 数据映射 | `unix::maps` / Android 解析器与命名页测试 |
 | `self_maps_clean.txt` | 合成干净 `/proc/self/maps`（普通库、堆、栈、vvar、vdso） | 负样本 / 低误报测试 |
 | `smaps_clean.txt` | 合成 `/proc/self/smaps`：干净 `r-xp` 代码页 + 正常脏的 `rw-p` 堆页 | `linux::smaps` 负样本（不得把数据页误报为代码页 CoW） |
 | `smaps_anomalous.txt` | 合成 `/proc/self/smaps`：`r-xp` 代码页 `Private_Dirty: 4 kB` / `Anonymous: 4 kB` | `linux::smaps` 瞬态 patch / 页私有残留正样本 |
@@ -49,4 +50,5 @@ API/夹具自检外，具体分类与解析断言由各探针实现方在集成�
 - `PE32_PLUS_HEADER_432B` 包含 DOS 头、PE 签名、COFF 头、PE32+ 可选头（240B）
   与一个 `.text` 节表项；`PointerToRawData = 0x400` 超出数组长度，节数据未提供。
 - `MACHO64_ARM64_HEADER_32B` 仅 32 字节头，无 load command。
-- 断言解析器字段时请以这些头内字段为准，不要假设数组是完整 PE/Mach-O 文件。
+- `tests/hook_smoke.rs` 使用共享解析器读取 PE/Mach-O 头字段，并验证纯 ELF64 头被拒绝、
+  补上一个 `PT_LOAD` 程序头后可完整解析；不要假设数组本身是完整可加载文件。

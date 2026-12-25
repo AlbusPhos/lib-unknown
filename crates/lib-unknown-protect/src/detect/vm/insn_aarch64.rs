@@ -263,14 +263,29 @@ mod tests {
     fn returns_token_only_when_lse_is_advertised() {
         if probe::supported() {
             let token = lse_signed_minmax().expect("HWCAP_ATOMICS 置位时应返回令牌");
-            assert!(
-                lib_unknown_opaque::verify(token)
-                    .expect("LSE token must verify")
-                    .is_ok()
-            );
+            assert!(lib_unknown_opaque::verify(token).is_ok());
         } else {
             assert!(lse_signed_minmax().is_none());
         }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "android"),
+        target_endian = "little"
+    ))]
+    #[test]
+    #[ignore = "requires a native AArch64 host with HWCAP_ATOMICS (not Unicorn)"]
+    fn native_lse_probe_passes_on_compliant_host() {
+        if !probe::supported() {
+            return;
+        }
+        let token = lse_signed_minmax().expect("HWCAP_ATOMICS advertised");
+        assert!(
+            lib_unknown_opaque::verify(token)
+                .expect("LSE token must verify")
+                .0
+        );
     }
 
     #[test]

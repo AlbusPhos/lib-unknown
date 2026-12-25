@@ -70,7 +70,6 @@ protect-vm = [
     "dep:lib-unknown-opaque",
     "dep:lib-unknown-sys",
     "lib-unknown-sys/fs",
-    "lib-unknown-sys/sys-auto-open",
 ]
 
 # 运行时 hook / 完整性探针；默认关闭的高危对抗特性。

@@ -15,7 +15,8 @@ mod headers;
 
 use lib_unknown_opaque::verify;
 use lib_unknown_protect::detect::hook::pattern::{
-    Arch, Confidence, Framework, PatchInfo, PatchShape, classify_patch,
+    Arch, Confidence, Framework, FrameworkContext, PatchInfo, PatchShape, classify_patch,
+    decode_arm64, match_framework,
 };
 
 const ARCHES: [Arch; 6] = [
@@ -219,6 +220,147 @@ fn classify_patch_handles_golden_vectors_without_panicking() {
 }
 
 #[test]
+fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
+    struct Expected {
+        name: &'static str,
+        bytes: &'static [u8],
+        arch: Arch,
+        shape: PatchShape,
+        patch_len: u8,
+        target: Option<usize>,
+        framework: Option<Framework>,
+        confidence: Confidence,
+    }
+
+    let cases = [
+        Expected {
+            name: "subhook_14b",
+            bytes: &golden_patches::SUBHOOK_14B,
+            arch: Arch::X86_64,
+            shape: PatchShape::SubhookJmp64,
+            patch_len: 14,
+            target: Some(0x0000_1000_0000_0000),
+            framework: Some(Framework::Subhook),
+            confidence: Confidence::High,
+        },
+        Expected {
+            name: "frida_gum_16b",
+            bytes: &golden_patches::FRIDA_GUM_16B,
+            arch: Arch::X86_64,
+            shape: PatchShape::FridaGumFull,
+            patch_len: 16,
+            target: Some(0x0000_7F12_3456_7890),
+            framework: Some(Framework::FridaGum),
+            confidence: Confidence::High,
+        },
+        Expected {
+            name: "polyhook_inplace_23b",
+            bytes: &golden_patches::POLYHOOK_INPLACE_23B,
+            arch: Arch::X86_64,
+            shape: PatchShape::PolyHookInplace,
+            patch_len: 23,
+            target: Some(0x0000_7F12_3456_78A0),
+            framework: Some(Framework::PolyHook),
+            confidence: Confidence::High,
+        },
+        Expected {
+            name: "safetyhook_ff_14b",
+            bytes: &golden_patches::SAFETYHOOK_FF_14B,
+            arch: Arch::X86_64,
+            shape: PatchShape::SafetyHookFf,
+            patch_len: 14,
+            target: Some(0x0000_7F12_3456_78B0),
+            framework: Some(Framework::SafetyHook),
+            confidence: Confidence::High,
+        },
+        Expected {
+            name: "minhook_relay_14b",
+            bytes: &golden_patches::MINHOOK_RELAY_14B,
+            arch: Arch::X86_64,
+            shape: PatchShape::SafetyHookFf,
+            patch_len: 14,
+            target: Some(0x0000_7F12_3456_78C0),
+            framework: Some(Framework::SafetyHook),
+            confidence: Confidence::High,
+        },
+    ];
+    for case in cases {
+        let info = classify_patch(case.bytes, case.arch);
+        assert_eq!(info.shape, case.shape, "{}", case.name);
+        assert_eq!(info.patch_len, case.patch_len, "{}", case.name);
+        assert_eq!(info.target, case.target, "{}", case.name);
+        assert_eq!(info.framework, case.framework, "{}", case.name);
+        assert_eq!(info.confidence, case.confidence, "{}", case.name);
+    }
+
+    // FF 25 00..00 <abs64> 在字节层面同时匹配 SafetyHook 与 MinHook relay：
+    // 缺少槽位上下文时不得强行定名；明确 minhook_slot 才归为 MinHook。
+    let generic = FrameworkContext {
+        arch: Arch::X86_64,
+        ..FrameworkContext::default()
+    };
+    let matched = match_framework(&golden_patches::SAFETYHOOK_FF_14B, &generic)
+        .expect("ambiguous FF shape still matches a shape");
+    assert_eq!(matched.shape, PatchShape::SafetyHookFf);
+    assert_eq!(matched.framework, None);
+    assert_eq!(matched.confidence, Confidence::Medium);
+
+    let minhook_ctx = FrameworkContext {
+        arch: Arch::X86_64,
+        minhook_slot: true,
+        ..FrameworkContext::default()
+    };
+    let matched = match_framework(&golden_patches::MINHOOK_RELAY_14B, &minhook_ctx)
+        .expect("minhook slot context");
+    assert_eq!(matched.shape, PatchShape::SafetyHookFf);
+    assert_eq!(matched.framework, Some(Framework::MinHook));
+    assert_eq!(matched.confidence, Confidence::High);
+
+    // ARM64 黄金前缀仅 8 字节，不含尾部 abs64；ADRP 模板可独立解出目标。
+    let info = classify_patch(&golden_patches::ARM64_LDR_X16_BR_X16_8B, Arch::Aarch64);
+    assert_eq!(info.shape, PatchShape::AbsRegJump);
+    assert_eq!(info.patch_len, 8);
+    assert_eq!(info.target, None);
+    assert_eq!(info.confidence, Confidence::High);
+
+    let info = classify_patch(&golden_patches::ARM64_LDR_X16_RET_X16_8B, Arch::Aarch64);
+    assert_eq!(info.shape, PatchShape::AbsRegJump);
+    assert_eq!(info.patch_len, 8);
+    assert_eq!(info.target, None);
+
+    let info = classify_patch(
+        &golden_patches::ARM64_ADRP_X17_ADD_X17_BR_X17_12B,
+        Arch::Aarch64,
+    );
+    assert_eq!(info.shape, PatchShape::AbsRegJump);
+    assert_eq!(info.patch_len, 12);
+    assert_eq!(info.target, Some(0x8008));
+    assert_eq!(
+        decode_arm64(&golden_patches::ARM64_ADRP_X17_ADD_X17_BR_X17_12B)
+            .expect("decode_arm64")
+            .target,
+        Some(0x8008)
+    );
+
+    let info = classify_patch(&golden_patches::ARM_LDR_PC_PC_M4_4B, Arch::Arm);
+    assert_eq!(info.shape, PatchShape::RipIndirectJump);
+    assert_eq!(info.patch_len, 4);
+    assert_eq!(info.target, None);
+    assert_eq!(info.confidence, Confidence::High);
+
+    let info = classify_patch(&golden_patches::CLEAN_X64_PROLOGUE_16B, Arch::X86_64);
+    assert_eq!(info.shape, PatchShape::Unknown);
+    assert_eq!(info.patch_len, 0);
+    assert_eq!(info.target, None);
+    assert_eq!(info.framework, None);
+
+    let info = classify_patch(&golden_patches::CLEAN_ARM64_PROLOGUE_16B, Arch::Aarch64);
+    assert_eq!(info.shape, PatchShape::Unknown);
+    assert_eq!(info.patch_len, 0);
+    assert_eq!(info.target, None);
+}
+
+#[test]
 fn classify_patch_accepts_empty_short_and_unknown_inputs() {
     for arch in ARCHES {
         let empty = classify_patch(&[], arch);
@@ -302,6 +444,85 @@ fn header_fixtures_have_expected_magic_and_lengths() {
         &headers::MACHO64_ARM64_HEADER_32B[..4],
         &[0xCF, 0xFA, 0xED, 0xFE]
     );
+}
+
+#[test]
+fn header_fixtures_parse_with_shared_binfmt_parsers() {
+    use lib_unknown_binfmt::elf::{ElfImage, PF_R, PF_X, PT_LOAD};
+    use lib_unknown_binfmt::macho;
+    use lib_unknown_binfmt::pe::parse_pe_headers;
+
+    // ELF 夹具只有 64 字节头，声明 1 个程序头但缺少表体，必须被解析器拒绝。
+    assert!(ElfImage::parse(&headers::ELF64_HEADER_64B).is_none());
+    // 补上一个最小 PT_LOAD 程序头后即可通过解析器读取头部字段。
+    let mut elf = headers::ELF64_HEADER_64B.to_vec();
+    elf.resize(64 + 56, 0);
+    let ph = &mut elf[64..120];
+    ph[0..4].copy_from_slice(&PT_LOAD.to_le_bytes());
+    ph[4..8].copy_from_slice(&(PF_R | PF_X).to_le_bytes());
+    ph[8..16].copy_from_slice(&0u64.to_le_bytes());
+    ph[16..24].copy_from_slice(&0x40_0000u64.to_le_bytes());
+    ph[24..32].copy_from_slice(&0x40_0000u64.to_le_bytes());
+    ph[32..40].copy_from_slice(&64u64.to_le_bytes());
+    ph[40..48].copy_from_slice(&64u64.to_le_bytes());
+    ph[48..56].copy_from_slice(&0x1000u64.to_le_bytes());
+    let image = ElfImage::parse(&elf).expect("ELF header + PT_LOAD parses");
+    assert_eq!(image.header().entry, 0x40_1000);
+    assert_eq!(image.header().phnum, 1);
+    assert_eq!(image.program_headers().len(), 1);
+    assert_eq!(image.program_headers()[0].p_type, PT_LOAD);
+    assert_eq!(image.program_headers()[0].p_flags, PF_R | PF_X);
+
+    let pe = parse_pe_headers(&headers::PE32_PLUS_HEADER_432B).expect("PE headers parse");
+    assert!(pe.is_pe32_plus);
+    assert_eq!(pe.image_base, 0x1_4000_0000);
+    assert_eq!(pe.size_of_image, 0x2000);
+    assert_eq!(pe.entry_point, 0x1000);
+    let text = pe.section_by_name(b".text").expect(".text section present");
+    assert_eq!(text.virtual_address, 0x1000);
+    assert_eq!(text.virtual_size, 0x200);
+    assert_eq!(text.raw_size, 0x200);
+    assert_eq!(text.raw_offset, 0x400);
+
+    let macho = macho::parse(&headers::MACHO64_ARM64_HEADER_32B).expect("Mach-O header parses");
+    assert_eq!(macho.header.cputype, 0x0100_000C);
+    assert_eq!(macho.header.filetype, 2);
+    assert_eq!(macho.header.ncmds, 0);
+    assert!(macho.segments.is_empty());
+}
+
+#[test]
+fn maps_fixtures_drive_android_parsers() {
+    use lib_unknown_protect::detect::hook::android::{
+        has_maps_features, has_named_pages, parse_maps,
+    };
+
+    let suspicious = parse_maps(include_bytes!("fixtures/self_maps.txt")).expect("maps fixture");
+    assert!(has_named_pages(&suspicious));
+    assert!(has_maps_features(&suspicious, None));
+
+    let clean =
+        parse_maps(include_bytes!("fixtures/self_maps_clean.txt")).expect("clean maps fixture");
+    assert!(!has_named_pages(&clean));
+    assert!(!has_maps_features(&clean, Some("/usr/bin/app")));
+}
+
+#[test]
+fn unix_baseline_requires_explicit_init_and_reset() {
+    use lib_unknown_protect::detect::hook::unix::maps::{
+        init_baseline, reset_baseline, unexpected_libs,
+    };
+
+    let _ = reset_baseline();
+    assert!(unexpected_libs().is_none());
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        if init_baseline().is_some() {
+            let token = unexpected_libs().expect("initialized baseline yields token");
+            assert!(verify(token).is_ok());
+        }
+        let _ = reset_baseline();
+        assert!(unexpected_libs().is_none());
+    }
 }
 
 #[test]

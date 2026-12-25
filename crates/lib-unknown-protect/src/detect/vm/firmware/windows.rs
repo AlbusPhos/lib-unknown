@@ -713,7 +713,7 @@ mod tests {
         assert!(matches(b"", b"OVIRT Engine", b"", b"", b"", b""));
         assert!(matches(b"alibaba cloud", b"", b"", b"", b"", b""));
         assert!(matches(b"", b"DIGITALOCEAN Droplet", b"", b"", b"", b""));
-        assert!(!matches(b"kvm", b"", b"", b"", b"", b""));
+        assert!(matches(b"kvm", b"", b"", b"", b"", b""));
         assert!(!matches(
             b"LENOVO",
             b"KVM Laptop",

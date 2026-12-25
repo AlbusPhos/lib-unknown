@@ -819,6 +819,21 @@ mod tests {
     }
 
     #[test]
+    fn fixture_smaps_cover_clean_and_anomalous_pages() {
+        let clean = parse_smaps(include_bytes!("../../../../tests/fixtures/smaps_clean.txt"))
+            .expect("clean smaps fixture parses");
+        assert_eq!(clean.len(), 2);
+        assert!(smaps_regions_are_clean(&clean, None));
+
+        let anomalous = parse_smaps(include_bytes!(
+            "../../../../tests/fixtures/smaps_anomalous.txt"
+        ))
+        .expect("anomalous smaps fixture parses");
+        assert_eq!(anomalous.len(), 1);
+        assert!(!smaps_regions_are_clean(&anomalous, None));
+    }
+
+    #[test]
     fn page_private_token_verifies_when_decidable() {
         if let Some(token) = page_private() {
             assert!(verify(token).is_ok());
@@ -856,5 +871,24 @@ mod tests {
         );
         let regions = parse_smaps(&with_anon).expect("anon smaps parses");
         assert!(!smaps_regions_are_clean(&regions, Some(exe)));
+    }
+
+    #[test]
+    fn ambiguous_self_exe_dev_inode_disables_exemption() {
+        let dirty =
+            clean_body().replace("Private_Dirty:         0 kB", "Private_Dirty:         4 kB");
+        let mut bytes = Vec::new();
+        append_block(
+            &mut bytes,
+            "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /tmp/self-exe",
+            &dirty,
+        );
+        append_block(
+            &mut bytes,
+            "7f0000001000-7f0000002000 r-xp 00000000 08:02 2 /tmp/self-exe",
+            clean_body(),
+        );
+        let regions = parse_smaps(&bytes).expect("ambiguous smaps parses");
+        assert!(!smaps_regions_are_clean(&regions, Some(b"/tmp/self-exe")));
     }
 }

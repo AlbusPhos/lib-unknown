@@ -160,6 +160,58 @@ fn x86_mov_imm_jump_and_call_register() {
 }
 
 #[test]
+fn x86_prefix_recursion_and_push_ret_sign_are_bounded() {
+    let mut four_prefixes = Vec::new();
+    for _ in 0..4 {
+        four_prefixes.extend_from_slice(&[0x4C, 0x8B, 0xD1]);
+    }
+    four_prefixes.push(0xE9);
+    push_u32(&mut four_prefixes, 4);
+    let info = classify_patch(&four_prefixes, Arch::X86_64);
+    assert_eq!(info.shape, PatchShape::Rel32Jump);
+    assert_eq!(info.patch_len, 17);
+    assert_eq!(info.target, Some(21));
+
+    let mut five_prefixes = Vec::new();
+    for _ in 0..5 {
+        five_prefixes.extend_from_slice(&[0x4C, 0x8B, 0xD1]);
+    }
+    five_prefixes.push(0xE9);
+    push_u32(&mut five_prefixes, 4);
+    let info = classify_patch(&five_prefixes, Arch::X86_64);
+    assert_eq!(info.shape, PatchShape::Unknown);
+    assert_eq!(info.patch_len, 0);
+
+    let push_negative = [0x68, 0x00, 0x00, 0x00, 0x80, 0xC3];
+    let x86_64 = classify_patch(&push_negative, Arch::X86_64);
+    assert_eq!(x86_64.shape, PatchShape::PushRet);
+    assert_eq!(x86_64.patch_len, 6);
+    if usize::BITS == 64 {
+        assert_eq!(x86_64.target, Some(0xffff_ffff_8000_0000usize));
+    }
+    let x86 = classify_patch(&push_negative, Arch::X86);
+    assert_eq!(x86.shape, PatchShape::PushRet);
+    assert_eq!(x86.target, Some(0x8000_0000usize));
+}
+
+#[test]
+fn truncated_frida_template_is_not_misclassified() {
+    let truncated = [0xFF, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0F, 0x0B];
+    let info = classify_patch(&truncated, Arch::X86_64);
+    assert_eq!(info.shape, PatchShape::RipIndirectJump);
+    assert_eq!(info.patch_len, 6);
+    assert_eq!(info.target, None);
+    assert_eq!(info.framework, None);
+
+    let mut almost = truncated.to_vec();
+    almost.extend_from_slice(&[0x11; 7]);
+    let info = classify_patch(&almost, Arch::X86_64);
+    assert_eq!(info.shape, PatchShape::RipIndirectJump);
+    assert_eq!(info.patch_len, 6);
+    assert_eq!(info.target, None);
+}
+
+#[test]
 fn x86_push_ret_int3_and_normal_prologue() {
     let info = classify_patch(&[0x68, 0x78, 0x56, 0x34, 0x12, 0xC3], Arch::X86_64);
     assert_eq!(info.shape, PatchShape::PushRet);
@@ -500,6 +552,13 @@ fn arm_and_thumb_patterns() {
         classify_patch(&[0x00, 0xB5], Arch::Thumb).shape,
         PatchShape::Unknown
     );
+
+    // 4 字节输入没有字面量池目标：target 为 None，patch_len 保持指令长度 4。
+    let short_thumb = [0xDF, 0xF8, 0x00, 0xF0];
+    let info = classify_patch(&short_thumb, Arch::Thumb);
+    assert_eq!(info.shape, PatchShape::RipIndirectJump);
+    assert_eq!(info.target, None);
+    assert_eq!(info.patch_len, 4);
 }
 
 #[test]

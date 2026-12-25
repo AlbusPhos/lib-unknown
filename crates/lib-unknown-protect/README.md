@@ -77,7 +77,7 @@ let _ = hook::unix::fd::fd();
 可运行示例报告已启用探针：
 
 ```bash
-# detect::dbg / detect::sandbox / detect::vm 探针
+# detect::dbg / detect::sandbox / detect::vm / detect::hook 探针
 cargo run -p lib-unknown-protect --example report --all-features
 # detect::hook 独立探针与 pattern 分类示例（含合成样本，预期输出 risk）
 cargo run -p lib-unknown-protect --example hook_report --features protect-hook
@@ -115,9 +115,17 @@ cargo run -p lib-unknown-protect --example hook_report --features protect-hook
 
 - **MSRV**：1.92（Edition 2024）；始终 `#![no_std]`，测试使用标准库。
 - **`detect::dbg`**：Linux / Android 与 Windows 提供平台实现；`env` 探针仅在受支持的 Linux / Android 架构与 macOS 可用，其它目标返回 `None`。`ptrace_traceme` 需在单线程启动阶段调用。
-- **`detect::sandbox`**：时钟漂移探针会同步休眠（典型约 60–120ms，最坏约 360ms），不要放在异步执行器或实时线程中。
-- **`detect::vm`**：仅做用户态只读探测；x87 / AVX 探针会保存并恢复线程浮点状态。`wmf::check` 会初始化 COM / Media Foundation 并在临时目录创建临时文件，应在专用阻塞线程调用。
-- **`detect::hook`**：只读、有界读取，不修改内存或安装信号处理器。核心进程视图被截断/畸形或扫描预算耗尽时返回风险令牌；单个辅助模块缺失/版本漂移或平台不支持时返回 `None`。`unexpected_libs` 需先显式调用 `unix::maps::init_baseline()`，未初始化时返回 `None`。`protect-hook-advanced`、`linux::snapshot`、Android trampoline/线程名与 macOS 断点字/trampoline/匿名 RWX 探针已整体移除。
+- **`detect::sandbox`**：时钟漂移探针会同步休眠并在失败时重试（两轮各至多 3 次，典型约 60–120ms，最坏约 360ms），不要放在异步执行器或实时线程中。
+- **`detect::vm`**：仅做用户态只读探测；x87 / AVX 探针会保存并恢复线程浮点状态。`wmf::check` 会初始化 COM / Media Foundation，在用户临时目录的随机私有子目录创建并清理临时文件，并在缺少硬件编码器/初始化失败时返回 risk（`false`），应在专用阻塞线程调用。`protect-vm` 在不受 `lib-unknown-sys` 支持的 Linux/Android 架构（如 armv7、powerpc）上相关探针返回 `None`（模块按 arch cfg 降级）。
+- **`detect::hook`**：只读、有界读取，不修改内存或安装信号处理器。核心进程视图被截断/畸形或扫描预算耗尽时返回风险令牌（`false`）；单个辅助模块缺失/版本漂移、解析失败或平台不支持时返回 `None`。`unexpected_libs` 需先显式调用 `unix::maps::init_baseline()`，未初始化时返回 `None`。详细探针语义与已知边界（IFUNC、lazy binding、JIT、Windows 版本门控/内存 EAT、Android ns 策略等）见 [HOOK_PROBES.md](HOOK_PROBES.md)。
+
+## 探针语义勘误与已知边界
+
+- **`bt_flags` 与 Intel SDM 勘误**：Intel SDM 对 `BT` 仅定义 `CF = 所选位`、`ZF` 不受影响，`OF`/`SF`/`AF`/`PF` 均为 **undefined**；此前研究材料中“SDM 要求 `BT` 保持这些标志不变”的表述是规范误读。本探针仍保留既定 risk 语义，比较的是原生 x86_64 实现恰好保留前序算术指令未定义标志的行为指纹，因此任何合法实现（其它物理 CPU 或模拟器）改写这些未定义位都可能得到 `false`，应视为弱证据而非规范违例。x86_64 上入口先检查 `CPUID.80000001H:ECX[0]`（LAHF_LM），未声明 64 位 `LAHF/SAHF` 时返回 `None`。
+- **`x87_control_word_anomaly`**：仅把全零控制字 `0x0000` 判为风险并保留 risk 语义；但 `0x0000` 本身是合法 x87 配置（24 位精度、异常未屏蔽），应用主动设置时会产生误报，不能单独作为虚拟化结论。
+- **`clock_drift` 加速盲区**：墙钟容差为 `20ms + expected/50`；未做硬件计时器频率运行时校准。若沙箱/虚拟化按同一比例缩放单调时钟、墙钟、硬件计数与休眠时长，三者保持一致且单调耗时仍匹配请求休眠时长时无法识别，存在均匀加速盲区。详见源码文档 `detect::sandbox`。
+- **`wmf::check`**：仅验证枚举到硬件 H.264 MFT 且 SinkWriter 输入配置与 `BeginWriting` 成功，不验证真实硬件编码帧输出；能力缺失、COM/MF 初始化失败或管线失败均编码为 risk（`false`），`check()` 永不返回 `None`。
+- **hook 探针**：`detect::hook` 只读、有界，核心视图失败/预算截断按风险编码；单个辅助模块缺失/版本漂移/解析失败返回 `None`。各探针残余绕过与边界见 [HOOK_PROBES.md](HOOK_PROBES.md)。
 
 ## 安全性
 

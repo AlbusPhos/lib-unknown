@@ -123,9 +123,10 @@ fn is_virtual_pci_device_id(name: &[u16]) -> bool {
 /// 检查 REG_MULTI_SZ 形式的设备 ID 列表是否包含虚拟 PCI 设备。
 ///
 /// 列表由 NUL 分隔的 UTF-16 device ID 组成并以双 NUL 结尾。`Some(true)` 表示
-/// 至少一个完整条目命中，`Some(false)` 表示列表格式完整且未命中。缺少终止符、
-/// 空列表只有单个 NUL、终止符后仍有非零数据等畸形情况返回 `None`。所有完整
-/// 条目都会被检查，单个条目内容畸形不会中断后续条目的匹配。
+/// 至少一个完整条目命中，`Some(false)` 表示列表格式完整且未命中（空列表兼容
+/// 单 NUL 返回的 Wine 等实现）。缺少终止符、单个 NUL 后还有非零数据、双 NUL
+/// 终止符后仍有非零数据等畸形情况返回 `None`。所有完整条目都会被检查，单个
+/// 条目内容畸形不会中断后续条目的匹配。
 #[poly]
 fn device_id_list_has_virtual_pci(list: &[u16]) -> Option<bool> {
     let mut start = 0usize;
@@ -359,7 +360,7 @@ mod tests {
         assert_eq!(device_id_list_has_virtual_pci(&[0, 0, 0, 0]), Some(false));
     }
 
-    /// 缺少双 NUL 终止、尾随非零数据或命中后终止畸形均返回 `None`。
+    /// 非空列表缺少双 NUL 终止、尾随非零数据或命中后终止畸形均返回 `None`。
     #[test]
     fn device_id_list_rejects_malformed_termination() {
         assert_eq!(device_id_list_has_virtual_pci(&[]), None);

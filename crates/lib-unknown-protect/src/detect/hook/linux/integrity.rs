@@ -593,6 +593,70 @@ mod imp {
         }
         Some(encode_pass(true))
     }
+
+    #[cfg(test)]
+    mod internal_tests {
+        use super::*;
+        use crate::detect::hook::contracts::Perms;
+        use crate::detect::hook::linux::smaps::MapEntry;
+        use alloc::vec::Vec;
+
+        fn map(path: &str, start: usize, read: bool, exec: bool) -> MapEntry {
+            MapEntry {
+                start,
+                end: start + 0x1000,
+                perms: Perms {
+                    read,
+                    write: false,
+                    exec,
+                    shared: false,
+                },
+                offset: 0,
+                dev_major: 8,
+                dev_minor: 1,
+                inode: 1,
+                path: Some(path.as_bytes().to_vec()),
+            }
+        }
+
+        #[test]
+        fn xom_executable_unreadable_mapping_marks_overflow() {
+            let xom = map("/usr/lib/libxom.so", 0x1000, false, true);
+            let (modules, overflow) = collect_executable_modules(&[xom]);
+            assert!(modules.is_empty());
+            assert!(overflow);
+
+            let readable = map("/usr/lib/libxom.so", 0x1000, true, true);
+            let (modules, overflow) = collect_executable_modules(&[readable]);
+            assert_eq!(modules.len(), 1);
+            assert!(!overflow);
+        }
+
+        #[test]
+        fn module_and_region_budgets_mark_truncation() {
+            let mut many = Vec::new();
+            for index in 0..=MAX_MODULES {
+                let path = alloc::format!("/usr/lib/lib{index}.so");
+                many.push(map(&path, 0x1000 + index * 0x1000, true, true));
+            }
+            let (modules, overflow) = collect_executable_modules(&many);
+            assert_eq!(modules.len(), MAX_MODULES);
+            assert!(overflow);
+
+            let mut regions = Vec::new();
+            for index in 0..=MAX_REGIONS_PER_MODULE {
+                regions.push(map(
+                    "/usr/lib/librepeated.so",
+                    0x1000 + index * 0x1000,
+                    true,
+                    true,
+                ));
+            }
+            let (modules, overflow) = collect_executable_modules(&regions);
+            assert!(modules.is_empty());
+            assert!(overflow);
+        }
+    }
 }
 
 /// 将自身哨兵函数入口前 32 字节与磁盘映像比较。

@@ -1,10 +1,11 @@
 //! 虚拟化、模拟执行与 Windows 硬件编码器探针。
 //!
-//! 除 Windows 独有的 `wmf::check`（会初始化 COM / Media Foundation 并在临时
-//! 目录创建临时文件）外，其余公开函数均为独立纯探针，统一返回 `Option<u64>`：`Some(token)` 经
-//! [`lib_unknown_opaque::verify`] 校验后，`true` 表示未发现目标特征，
-//! `false` 表示命中目标特征；`None` 表示平台不支持、CPU 特性不满足或
-//! 环境无法安全判定，调用方不得将 `None` 当作检查通过。
+//! 除 Windows 独有的 `wmf::check`（会初始化 COM / Media Foundation 并在用户
+//! 临时目录创建临时文件；能力缺失或初始化失败编码为 risk，永不返回 `None`）
+//! 外，其余公开函数均为独立用户态纯探针，统一返回 `Option<u64>`：
+//! `Some(token)` 经 [`lib_unknown_opaque::verify`] 校验后，`true` 表示未发现
+//! 目标特征，`false` 表示命中目标特征；`None` 表示平台不支持、CPU 特性不满足
+//! 或环境无法安全判定，调用方不得将 `None` 当作检查通过。
 //!
 //! 本模块不提供权重、评分、启发式阈值或聚合函数；需要组合多个探针时，
 //! 由调用方自行合并令牌并决定策略。

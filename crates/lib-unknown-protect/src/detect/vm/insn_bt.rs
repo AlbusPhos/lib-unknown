@@ -101,13 +101,15 @@ fn read_flags_after_add_bt_set_bit() -> (u32, u32) {
 #[poly]
 fn lahf_lm_supported() -> bool {
     use core::arch::x86_64::__cpuid;
-    // SAFETY: CPUID 指令不访问内存；扩展叶上限检查避免读取不支持的叶。
-    let max_extended = __cpuid(0x8000_0000).eax;
+    // SAFETY: CPUID 不访问内存且不修改架构状态；先检查最大扩展叶，避免读取不支持的叶。
+    #[allow(unused_unsafe)]
+    let max_extended = unsafe { __cpuid(0x8000_0000) }.eax;
     if max_extended < 0x8000_0001 {
         return false;
     }
     // SAFETY: 同上。
-    let features = __cpuid(0x8000_0001).ecx;
+    #[allow(unused_unsafe)]
+    let features = unsafe { __cpuid(0x8000_0001) }.ecx;
     features & 1 != 0
 }
 
@@ -119,7 +121,9 @@ fn lahf_lm_supported() -> bool {
 /// 恰好保留 `ADD` 建立的 `OF/SF/AF/PF`，本探针以此行为指纹判定，令牌为
 /// `true` 表示命中原生行为指纹，`false` 表示 `BT` 改写了这些未定义位（例如
 /// QEMU 丢弃 `AF` 会命中 `false`）。任何合法改写未定义位的模拟器或异构 CPU
-/// 都可能命中 `false`，存在误报边界。非 x86_64 平台返回 `None`。
+/// 都可能命中 `false`，存在误报边界。非 x86_64 平台返回 `None`；x86_64 上
+/// 入口先检查 `CPUID.80000001H:ECX[0]`（LAHF_LM），未声明 64 位 `LAHF/SAHF`
+/// 时返回 `None`。
 #[poly]
 pub fn bt_flags() -> Option<u64> {
     #[cfg(target_arch = "x86_64")]
