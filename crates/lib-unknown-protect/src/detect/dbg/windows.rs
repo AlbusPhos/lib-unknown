@@ -2,7 +2,7 @@
 //!
 //! 函数通过零导入的 `resolve` 从已加载模块解析 Win32 / NT 导出，
 //! 不产生导入表项；PEB 读取与硬件断点检查走原始 ABI。硬件断点探针在
-//! x86_64 上通过 VEH 捕获自定义异常，读取异常上下文的调试寄存器。
+//! x86_64 上通过 `ntdll!NtGetContextThread` 读取当前线程上下文的调试寄存器。
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
@@ -16,7 +16,7 @@ use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::win::handle as win_handle;
 #[cfg(target_arch = "x86_64")]
-use lib_unknown_sys::os::win::veh::{self, ExceptionPointers, consts as veh_consts};
+use lib_unknown_sys::os::win::veh::Context;
 use lib_unknown_sys::resolve::resolve_now;
 
 type Handle = *mut c_void;
@@ -26,7 +26,9 @@ type IsDbgFn = unsafe extern "system" fn() -> i32;
 type RemoteDbgFn = unsafe extern "system" fn(Handle, *mut i32) -> i32;
 type NtQueryFn = unsafe extern "system" fn(Handle, u32, *mut c_void, u32, *mut u32) -> i32;
 #[cfg(target_arch = "x86_64")]
-type RaiseExceptionFn = unsafe extern "system" fn(u32, u32, u32, *const usize);
+type GetCurrentThreadFn = unsafe extern "system" fn() -> Handle;
+#[cfg(target_arch = "x86_64")]
+type NtGetContextThreadFn = unsafe extern "system" fn(Handle, *mut Context) -> i32;
 
 struct Api {
     current_process: Option<CurrentProcessFn>,
@@ -304,10 +306,6 @@ pub fn peb_nt_global_flag() -> Option<u64> {
     Some(ret)
 }
 
-/// 自定义可继续异常码（`0xE0000000` 应用保留区间内），仅用于读取异常上下文。
-#[cfg(target_arch = "x86_64")]
-const HARDWARE_BREAKPOINT_EXCEPTION_CODE: u32 = 0xE000_0001;
-
 /// x86_64 `CONTEXT.ContextFlags` 中的调试寄存器有效位
 /// （`CONTEXT_AMD64 | CONTEXT_DEBUG_REGISTERS`）。
 #[cfg(target_arch = "x86_64")]
@@ -327,224 +325,53 @@ fn hardware_breakpoint_verdict(dr0: u64, dr1: u64, dr2: u64, dr3: u64, dr7: u64)
     dr0 == 0 && dr1 == 0 && dr2 == 0 && dr3 == 0 && (dr7 & DR7_ENABLE_MASK) == 0
 }
 
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_BUSY: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_CAPTURED: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_OWNER_THREAD: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_GET_THREAD_ID: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR0: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR1: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR2: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR3: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "x86_64")]
-static HW_BP_PROBE_DR7: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-/// 异常回调中保存的调试寄存器状态。
-#[cfg(target_arch = "x86_64")]
-struct CapturedDebugRegisters {
-    dr0: u64,
-    dr1: u64,
-    dr2: u64,
-    dr3: u64,
-    dr7: u64,
-}
-
-/// VEH 回调：仅过滤自定义异常码并保存上下文的调试寄存器。
+/// 通过 `ntdll!NtGetContextThread` 读取当前线程的调试寄存器。
 ///
-/// 回调运行在异常派发上下文，只做原始只读访问与原子写，不分配、不加锁、
-/// 不解析符号；匹配异常返回 `EXCEPTION_CONTINUE_EXECUTION` 使调用点继续执行，
-/// 其余异常返回 `EXCEPTION_CONTINUE_SEARCH`。
-#[cfg(target_arch = "x86_64")]
-type GetCurrentThreadIdFn = unsafe extern "system" fn() -> u32;
-
-#[cfg(target_arch = "x86_64")]
-unsafe extern "system" fn hardware_breakpoint_veh(info: *mut ExceptionPointers) -> i32 {
-    use core::sync::atomic::Ordering;
-
-    if info.is_null() {
-        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
-    }
-    // SAFETY: 系统在回调期间保证 `info` 非空且指向有效的 EXCEPTION_POINTERS。
-    let info = unsafe { &*info };
-    if info.exception_record.is_null() {
-        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
-    }
-    // SAFETY: 非空 `exception_record` 在回调期间指向有效的 EXCEPTION_RECORD。
-    let record = unsafe { &*info.exception_record };
-    if record.exception_code != HARDWARE_BREAKPOINT_EXCEPTION_CODE
-        || record.exception_flags & veh_consts::EXCEPTION_NONCONTINUABLE != 0
-    {
-        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
-    }
-    // 仅接受本探针发起线程抛出的异常，避免吞掉其他线程/组件的同码异常。
-    let get_tid_ptr = HW_BP_GET_THREAD_ID.load(Ordering::Acquire);
-    if get_tid_ptr == 0 {
-        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
-    }
-    // SAFETY: 指针仅在探针激活期间由 resolve_now 得到的 GetCurrentThreadId 函数指针写入，
-    // 读取前 owner 与指针均已发布；类型匹配 system ABI。
-    let get_tid: GetCurrentThreadIdFn = unsafe { core::mem::transmute(get_tid_ptr) };
-    // SAFETY: GetCurrentThreadId 无参数、线程安全且不分配。
-    let current_tid = unsafe { get_tid() };
-    if current_tid != HW_BP_PROBE_OWNER_THREAD.load(Ordering::Acquire) {
-        return veh_consts::EXCEPTION_CONTINUE_SEARCH;
-    }
-    if info.context_record.is_null() {
-        return veh_consts::EXCEPTION_CONTINUE_EXECUTION;
-    }
-    // SAFETY: 非空 `context_record` 在回调期间指向有效的 CONTEXT。
-    let context = unsafe { &*info.context_record };
-    // 先验证 ContextFlags 再读取调试寄存器字段，避免读取未保存/未初始化的值。
-    if context.context_flags & CONTEXT_DEBUG_REGISTERS == CONTEXT_DEBUG_REGISTERS {
-        HW_BP_PROBE_DR0.store(context.dr0, Ordering::Relaxed);
-        HW_BP_PROBE_DR1.store(context.dr1, Ordering::Relaxed);
-        HW_BP_PROBE_DR2.store(context.dr2, Ordering::Relaxed);
-        HW_BP_PROBE_DR3.store(context.dr3, Ordering::Relaxed);
-        HW_BP_PROBE_DR7.store(context.dr7, Ordering::Relaxed);
-        HW_BP_PROBE_CAPTURED.store(true, Ordering::Release);
-    }
-    veh_consts::EXCEPTION_CONTINUE_EXECUTION
-}
-
-/// 并发探测保护：同一时刻只允许一个线程使用全局调试寄存器捕获槽。
-#[cfg(target_arch = "x86_64")]
-struct HardwareBreakpointProbeGuard;
-
-#[cfg(target_arch = "x86_64")]
-impl Drop for HardwareBreakpointProbeGuard {
-    #[poly]
-    fn drop(&mut self) {
-        use core::sync::atomic::Ordering;
-
-        HW_BP_PROBE_BUSY.store(false, Ordering::Release);
-    }
-}
-
-/// VEH 注册句柄的 RAII 守卫：任意返回/早退路径都尝试卸载，避免永久残留处理器。
-#[cfg(target_arch = "x86_64")]
-struct VehGuard {
-    handle: *mut c_void,
-}
-
-#[cfg(target_arch = "x86_64")]
-impl VehGuard {
-    #[poly]
-    fn remove(mut self) -> bool {
-        // SAFETY: `handle` 来自成功的 add 调用且本函数只调用一次；调用后置空
-        // 避免 Drop 重复卸载。
-        let ok = unsafe { veh::remove_vectored_exception_handler(self.handle) }.is_ok();
-        self.handle = core::ptr::null_mut();
-        ok
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-impl Drop for VehGuard {
-    #[poly]
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: `handle` 来自成功的 add 调用且尚未卸载。
-            let _ = unsafe { veh::remove_vectored_exception_handler(self.handle) };
-        }
-    }
-}
-
-/// 安装 VEH、触发自定义异常并读取捕获的调试寄存器。
+/// 不依赖异常上下文（`RtlCaptureContext` 默认不保存调试寄存器），每次调用
+/// 使用独立栈上 `Context`，无全局共享状态，可安全并发调用。任一隐藏导出
+/// 解析失败、系统调用返回失败或返回的 `ContextFlags` 未包含调试寄存器位时
+/// 返回 `None`。
 #[cfg(target_arch = "x86_64")]
 #[poly]
 fn probe_hardware_breakpoints() -> Option<bool> {
-    use core::sync::atomic::Ordering;
-
-    let name_bytes = hide_bytes!(b"RaiseException\0");
+    let name_bytes = hide_bytes!(b"NtGetContextThread\0");
     let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
-    // SAFETY: `RaiseExceptionFn` 与 kernel32!RaiseException 的 system ABI 签名一致。
-    let raise_exception: RaiseExceptionFn = unsafe { resolve_now(name) }?;
-    let tid_name = hide_bytes!(b"GetCurrentThreadId\0");
-    let tid_cstr = CStr::from_bytes_with_nul(&tid_name).ok()?;
-    // SAFETY: `GetCurrentThreadIdFn` 与 kernel32!GetCurrentThreadId 的 system ABI 一致。
-    let get_tid: GetCurrentThreadIdFn = unsafe { resolve_now(tid_cstr) }?;
-
-    if HW_BP_PROBE_BUSY
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    // SAFETY: `NtGetContextThreadFn` 与 ntdll!NtGetContextThread 的 system ABI 一致。
+    let nt_get_context: NtGetContextThreadFn = unsafe { resolve_now(name) }?;
+    let thread_name_bytes = hide_bytes!(b"GetCurrentThread\0");
+    let thread_name = CStr::from_bytes_with_nul(&thread_name_bytes).ok()?;
+    // SAFETY: `GetCurrentThreadFn` 与 kernel32!GetCurrentThread 的 system ABI 一致。
+    let get_current_thread: GetCurrentThreadFn = unsafe { resolve_now(thread_name) }?;
+    // SAFETY: `Context` 是纯 C 布局 POD 结构，全零位模式有效。
+    let mut context: Context = unsafe { core::mem::zeroed() };
+    context.context_flags = CONTEXT_DEBUG_REGISTERS;
+    // SAFETY: `get_current_thread` 返回当前线程伪句柄；`context` 对齐且为完整
+    // 的 `Context` 可写缓冲，类型与 `NtGetContextThread` 的 `PCONTEXT` 参数匹配。
+    let status = unsafe { nt_get_context(get_current_thread(), &mut context) };
+    if status < 0 {
         return None;
     }
-    let _busy = HardwareBreakpointProbeGuard;
-
-    HW_BP_PROBE_CAPTURED.store(false, Ordering::Relaxed);
-    HW_BP_PROBE_DR0.store(0, Ordering::Relaxed);
-    HW_BP_PROBE_DR1.store(0, Ordering::Relaxed);
-    HW_BP_PROBE_DR2.store(0, Ordering::Relaxed);
-    HW_BP_PROBE_DR3.store(0, Ordering::Relaxed);
-    HW_BP_PROBE_DR7.store(0, Ordering::Relaxed);
-    // SAFETY: GetCurrentThreadId 无参数且线程安全。
-    let owner_tid = unsafe { get_tid() };
-    HW_BP_PROBE_OWNER_THREAD.store(owner_tid, Ordering::Relaxed);
-    HW_BP_GET_THREAD_ID.store(get_tid as usize, Ordering::Release);
-
-    // SAFETY: 回调使用 system ABI、签名与 VectoredExceptionHandlerFn 一致，
-    // 且只执行原子写与只读结构访问，满足 VEH 回调的异步安全约束。
-    let Ok(handle) =
-        (unsafe { veh::add_vectored_exception_handler(true, hardware_breakpoint_veh) })
-    else {
-        HW_BP_GET_THREAD_ID.store(0, Ordering::Release);
-        HW_BP_PROBE_OWNER_THREAD.store(0, Ordering::Relaxed);
-        return None;
-    };
-    let guard = VehGuard { handle };
-
-    // SAFETY: 自定义异常码不带 EXCEPTION_NONCONTINUABLE，参数个数为 0 且参数
-    // 指针为空；匹配异常的 VEH 回调返回 EXCEPTION_CONTINUE_EXECUTION，使本调用
-    // 点继续执行而不是再次抛出异常。
-    unsafe {
-        raise_exception(HARDWARE_BREAKPOINT_EXCEPTION_CODE, 0, 0, core::ptr::null());
-    }
-
-    let removed = guard.remove();
-    HW_BP_GET_THREAD_ID.store(0, Ordering::Release);
-    HW_BP_PROBE_OWNER_THREAD.store(0, Ordering::Relaxed);
-    if !removed {
+    if context.context_flags & CONTEXT_DEBUG_REGISTERS != CONTEXT_DEBUG_REGISTERS {
         return None;
     }
-    if !HW_BP_PROBE_CAPTURED.swap(false, Ordering::Acquire) {
-        return None;
-    }
-    let registers = CapturedDebugRegisters {
-        dr0: HW_BP_PROBE_DR0.load(Ordering::Relaxed),
-        dr1: HW_BP_PROBE_DR1.load(Ordering::Relaxed),
-        dr2: HW_BP_PROBE_DR2.load(Ordering::Relaxed),
-        dr3: HW_BP_PROBE_DR3.load(Ordering::Relaxed),
-        dr7: HW_BP_PROBE_DR7.load(Ordering::Relaxed),
-    };
     Some(hardware_breakpoint_verdict(
-        registers.dr0,
-        registers.dr1,
-        registers.dr2,
-        registers.dr3,
-        registers.dr7,
+        context.dr0,
+        context.dr1,
+        context.dr2,
+        context.dr3,
+        context.dr7,
     ))
 }
 
-/// 通过 VEH + `RaiseException` 检查硬件断点调试寄存器。
+/// 通过 `ntdll!NtGetContextThread` 检查当前线程的硬件断点调试寄存器。
 ///
-/// 仅 Windows x86_64 编译：解析 `kernel32!RaiseException`，安装 VEH 并触发自定义
-/// 异常码 `0xE000_0001`，在回调中从异常上下文读取 `DR0`–`DR3`、`DR6`、`DR7`，
-/// 返回 `EXCEPTION_CONTINUE_EXECUTION` 后移除 VEH。`DR0`–`DR3` 任一非零或
-/// `DR7` 低 8 位（`L0`/`G0`–`L3`/`G3`）任一使能位被置位即命中风险。VEH 无法
-/// 安装、异常未被捕获或卸载失败时返回 `None`。
+/// 仅 Windows x86_64 编译：解析 `ntdll!NtGetContextThread` 与
+/// `kernel32!GetCurrentThread`，以 `CONTEXT_AMD64 | CONTEXT_DEBUG_REGISTERS`
+/// 读取当前线程的 `DR0`–`DR3`、`DR7`。`DR0`–`DR3` 任一非零或 `DR7` 低 8 位
+/// （`L0`/`G0`–`L3`/`G3`）任一使能位被置位即命中风险；导出解析失败、系统
+/// 调用失败或上下文未包含调试寄存器时返回 `None`。
 ///
+/// 校验令牌为 `true` 表示未发现硬件断点。
 /// 校验令牌为 `true` 表示未发现硬件断点。
 #[cfg(target_arch = "x86_64")]
 #[poly]
@@ -591,6 +418,14 @@ mod tests {
             );
         }
         assert!(hardware_breakpoint_verdict(0, 0, 0, 0, 0xFFFF_FF00));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn debug_context_flags_and_layout_match_windows_abi() {
+        assert_eq!(CONTEXT_DEBUG_REGISTERS, 0x0010_0010);
+        assert_eq!(core::mem::size_of::<Context>(), 1232);
+        assert_eq!(core::mem::align_of::<Context>(), 16);
     }
 
     /// 当前 Windows 架构上实际编译的探针集合。
