@@ -172,7 +172,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及可选的低层信号/VEH/Mach 异常原语（`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc`） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
-| [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241` 与无 `std` 定容开放寻址 `SHashMap` |
+| [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241`（5 字节滑窗 + 四分位 2 位量化）与无 `std` 定容开放寻址 `SHashMap` |
 | [`binfmt`] | [`lib-unknown-binfmt`](https://docs.rs/lib-unknown-binfmt) | ❌ | **二进制格式解析**：安全的 `no_std` ELF32/64、PE32/PE32+、Mach-O64 解析（头/段/节/符号/导入导出/重定位/Export Trie），零分配 Reader 核心与可选 `alloc` 拥有型接口，供 `sys` 与 `protect` 共用 |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
@@ -261,7 +261,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `crypto-chacha20` | ✅ | `crypto-core` | RFC 8439 ChaCha20 |
 | `hash` | ✅ | `hash-core`, `hash-fh2612241`, `hash-hashmap`, `lib-unknown-hash/hash-seed` | 轻量哈希、模糊哈希与定容哈希表 |
 | `hash-core` | ✅ | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core` | `Hasher2612181` 轻量哈希与 `BuildHasher` 便捷接口 |
-| `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`） |
+| `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（5 字节滑窗/四分位量化，`calc` / `diff`） |
 | `hash-hashmap` | ✅ | `hash-core`, `lib-unknown-hash/hash-hashmap` | 无 `std` 定容 `SHashMap` |
 | `binfmt` | ❌ | `binfmt-elf`, `binfmt-pe`, `binfmt-macho` | ELF / PE / Mach-O 二进制解析原语（子 crate 默认启用，门面默认不启用） |
 | `binfmt-elf` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-elf` | ELF32/ELF64 小端解析与运行时内存符号解析 |

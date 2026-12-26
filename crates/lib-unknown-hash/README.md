@@ -48,11 +48,15 @@ fn main() {}
 fn main() {
     use lib_unknown_hash::fh2612241::{fh2612241_calc, fh2612241_diff};
 
-    let h1 = fh2612241_calc(b"0123456789abcdef0123456789abcdef").unwrap();
-    let h2 = fh2612241_calc(b"0123456789abcdef0123456789abcdee").unwrap();
+    let h1 = fh2612241_calc(b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-")
+        .unwrap();
+    let h2 = fh2612241_calc(b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+!")
+        .unwrap();
     assert_ne!(h1, h2);
     assert!(fh2612241_diff(h1, h2) > 0);
     assert!(fh2612241_calc(b"short").is_none());
+    // 纯重复/短周期输入桶计数退化，与 TLSH TNULL 一致返回 None。
+    assert!(fh2612241_calc(&[b'A'; 128]).is_none());
 }
 
 #[cfg(not(feature = "hash-fh2612241"))]
@@ -65,7 +69,7 @@ fn main() {}
 |:-------|:-------------|:---------|
 | `Hasher2612181` | `hash-core` | 实现 `core::hash::Hasher` 的 4 泳道 32 字节分块哈希器；提供 `new`、`hash`、`hash_with_seed` |
 | `BuildHasher2612181` | `hash-core` | 实现 `core::hash::BuildHasher` 的种子构造器 |
-| `fh2612241::fh2612241_calc` / `fh2612241_diff` | `hash-fh2612241` | 128 位轻量模糊哈希计算（长度 < 32 字节返回 `None`）与 `0..=255` 差异度度量 |
+| `fh2612241::fh2612241_calc` / `fh2612241_diff` | `hash-fh2612241` | 128 位轻量模糊哈希（5 字节滑窗 + 56 桶四分位 2 位量化 + 长度/分位数比值头；长度 < 32 字节或桶计数退化时返回 `None`）与 `0..=255` 差异度度量 |
 | `hashmap::SHashMap<K, V, N>` | `hash-hashmap` | 编译期校验容量 `N` 为非零 2 的幂的线性探测开放寻址表（支持 `insert`/`get`/`remove`） |
 
 ## 特性标志 (Feature Flags)
@@ -87,7 +91,7 @@ fn main() {}
 
 - `Hasher2612181` 为非密码学哈希，不得用于签名、MAC 或口令存储；
 - `Hasher2612181` / `BuildHasher2612181` 中的 `2612181` 为开发日期编号（`26` 年 `12` 月 `18` 日第 `1` 个同类实现，格式 `年年月月日日X`）。该非标准自研实现**不承诺跨版本稳定**，哈希算法与输出结果可能随版本变化，持久化校验值或跨版本协议须固定版本或提供转换层；
-- `fh2612241` 为轻量模糊哈希，不是密码学哈希；`2612241` 为开发日期编号（`26` 年 `12` 月 `24` 日第 `1` 个同类实现），该非标准自研实现的输出与量化参数**不承诺跨版本稳定**，持久化摘要或跨版本比较须固定版本或提供转换层；
+- `fh2612241` 为轻量模糊哈希，不是密码学哈希；`2612241` 为开发日期编号（`26` 年 `12` 月 `24` 日第 `1` 个同类实现），该非标准自研实现的输出与量化参数**不承诺跨版本稳定**，持久化摘要或跨版本比较须固定版本或提供转换层。纯重复、短周期等低多样性输入的桶计数退化时会返回 `None`（语义对应 TLSH 的 `TNULL`），不产生摘要；
 - `SHashMap` 面向泛型 `K`/`V`，`Drop` 时不会对其做按位清零；存储敏感数据时请配合 `lib-unknown-types` 中的擦除式容器使用。
 
 ## 开源协议 (License)

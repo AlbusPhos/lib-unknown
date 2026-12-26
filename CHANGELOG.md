@@ -16,7 +16,7 @@
 ### Added
 - 新增 `lib-unknown-binfmt` 子 crate（`no_std`，零分配 Reader 核心 + 可选 `alloc`）：统一提供 ELF32/64、PE32/PE32+、Mach-O64 只读解析（头/段/节/符号/导入导出/重定位/Export Trie 等）；`lib-unknown-sys::resolve` 的 ELF/Mach-O/PE 动态符号解析迁移至共享解析器；门面新增 `binfmt` 特性族与 `alloc` 弱转发。
 - 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，需堆分配的探针经 `alloc`）：提供相互独立、返回不透明令牌 `Option<u64>` 的运行时保护探针，不提供跨探针聚合或评分。`protect-dbg`（反调试，默认）与 `protect-sandbox`（时钟漂移）、`protect-vm`（虚拟化/模拟执行及 Windows WMF 探针）、`protect-hook`（进程内只读 hook/完整性检测）为独立特性，后三者为默认关闭的 opt-in 特性；门面新增 `protect` 转发，并补充 `examples/report.rs` 与测试夹具。
-- `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`）及 `hash-fh2612241` 特性；算法为自研非密码学实现，不承诺跨版本稳定。
+- `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`）及 `hash-fh2612241` 特性；算法为自研非密码学实现，不承诺跨版本稳定。迭代优化后采用 5 字节滑窗 + 56 桶四分位 2 位量化 + 8 位对数长度码与两个 4 位分位数比值头，差异度使用 TLSH 风格 `{0,1,2,6}` 桶差权重及长度/比值代价并映射到 `0..=255`；长度 < 32 字节或桶计数退化（纯重复/短周期数据）返回 `None`（对应 TLSH `TNULL`）。
 - `lib-unknown-hide` 新增 `hide_bytes!` 与惰性变体 `hide_bytes_lazy!`（`hide-lazy`，门面 `lock` 下导出）；`hide_bytes!` 支持编译期 XOR 掩码隐藏字节串并在运行时经 `black_box` 还原；`lib-unknown-protect` 的路径、导出名、指纹与热点关键词表改用隐藏/惰性解密。
 
 ### Changed
