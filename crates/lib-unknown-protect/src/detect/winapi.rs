@@ -1,6 +1,6 @@
 //! Windows 系统 DLL 显式加载与导出解析辅助。
 //!
-//! 仅用于 VM 探针内部：对默认未加载的系统 DLL（`cfgmgr32.dll`、`advapi32.dll`、
+//! 仅用于沙箱/VM 探针内部：对默认未加载的系统 DLL（`cfgmgr32.dll`、`advapi32.dll`、
 //! `iphlpapi.dll`、`ole32.dll`、`mfplat.dll`、`mfreadwrite.dll`）按需从
 //! `System32` / `SysWOW64` 加载并缓存句柄，再通过模块句柄精确解析导出，避免
 //! `resolve_now` 仅查已加载模块导致的漏检，也避免按函数名跨模块扫描引入同名导出顶替。

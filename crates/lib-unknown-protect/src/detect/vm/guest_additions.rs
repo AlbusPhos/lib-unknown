@@ -12,7 +12,7 @@ use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::win::abi::{GetFileAttributesWFn, GetLastErrorFn, GetSystemDirectoryWFn};
 use lib_unknown_sys::os::win::error::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
-use super::winapi;
+use crate::detect::winapi;
 
 use crate::detect::util::wide_contains_ascii_ignore_case;
 

@@ -53,12 +53,15 @@ protect-dbg = [
 
 # 沙箱探针：时钟漂移（支持时钟的目标，其它目标返回 None）。
 protect-sandbox = [
+    "alloc",
     "dep:lib-unknown-hide",
     "dep:lib-unknown-opaque",
     "dep:lib-unknown-rand",
     "dep:lib-unknown-sys",
     "lib-unknown-rand/rand-core",
     "lib-unknown-rand/rand-seed",
+    "lib-unknown-sys/env",
+    "lib-unknown-sys/fs",
     "lib-unknown-sys/time",
     "lib-unknown-sys/thread",
 ]
@@ -70,6 +73,7 @@ protect-vm = [
     "dep:lib-unknown-hide",
     "dep:lib-unknown-opaque",
     "dep:lib-unknown-sys",
+    "lib-unknown-sys/env",
     "lib-unknown-sys/fs",
 ]
 

@@ -13,7 +13,7 @@ use core::ptr;
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
-use super::winapi;
+use crate::detect::winapi;
 
 /// `GetAdaptersAddresses` 的函数指针类型。
 type GetAdaptersAddressesFn =

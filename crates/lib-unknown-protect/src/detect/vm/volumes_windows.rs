@@ -10,7 +10,7 @@ use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::win::abi::GetLastErrorFn;
 use lib_unknown_sys::os::win::error::{ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH, ERROR_NOT_READY};
 
-use super::winapi;
+use crate::detect::winapi;
 
 use crate::detect::util::{wide_eq_ascii_ignore_case, wide_starts_with_ascii_ignore_case};
 

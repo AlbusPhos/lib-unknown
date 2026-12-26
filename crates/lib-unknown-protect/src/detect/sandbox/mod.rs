@@ -1,6 +1,10 @@
 //! 沙箱探针。
 //!
-//! 提供时钟漂移检测探针 [`clock_drift()`](crate::detect::sandbox::clock_drift)：对单调时钟、墙钟与硬件计时器做交叉校验，识别被加速、停滞或虚拟化的时间源。
+//! 提供两个沙箱探针：
+//! - [`clock_drift()`](crate::detect::sandbox::clock_drift)：对单调时钟、墙钟与硬件
+//!   计时器做交叉校验，识别被加速、停滞或虚拟化的时间源；
+//! - [`env_identity_mismatch()`](crate::detect::sandbox::env_identity_mismatch)：
+//!   比较环境变量用户名/主机名与系统 API 当前值的一致性。
 //!
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
@@ -9,13 +13,72 @@
 //!
 //! # 平台支持
 //!
-//! 时钟漂移探针依赖 `lib-unknown-sys` 的 `time` / `thread` 模块，仅在受支持的
-//! Linux / Android / macOS / Windows 架构上编译并导出；其它目标不提供该探针。
+//! 时钟漂移探针依赖 `lib-unknown-sys` 的 `time` / `thread` 模块，
+//! `env_identity_mismatch` 依赖 `env` / `fs` / 条件性 `resolve`；两个探针均仅在受支持
+//! 的 Linux / Android / macOS / Windows 架构上编译并导出，其它目标不提供该探针。
 
 // 显式引用可选依赖，避免在不受支持的目标上启用 protect-sandbox 时被判定为
 // 未使用依赖。
 use lib_unknown_rand as _;
 use lib_unknown_sys as _;
+
+/// 环境变量用户名/主机名与系统 API 不一致检测。
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+mod env_identity;
+
+/// 检查环境变量用户名/主机名是否与系统 API 不一致。
+///
+/// 在支持的 Linux / Android / macOS / Windows 目标上编译：比较环境变量用户名
+/// （Windows `USERNAME`/`USER`；Unix `USER`/`LOGNAME`）与主机名（Windows
+/// `COMPUTERNAME`/`HOSTNAME`；Unix `HOSTNAME`）和当前系统 API 返回值（Windows
+/// `GetUserNameW`/`GetComputerNameW`；Unix `getuid`+`/etc/passwd`/`getpwuid` 与
+/// `gethostname`，Linux/Android 回退 `/proc/sys/kernel/hostname`），按 ASCII
+/// 大小写不敏感比较（主机名归一化为短主机名）。任一值不一致返回风险令牌；
+/// 至少完成一次比较且无风险无错误返回通过令牌；无环境变量可比较、系统值不可用
+/// 或读取错误且无风险命中时返回 `None`。
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+#[lib_unknown_polymorphism::poly]
+pub fn env_identity_mismatch() -> Option<u64> {
+    env_identity::env_identity_mismatch()
+}
 
 /// 时钟探针的真实实现。
 ///

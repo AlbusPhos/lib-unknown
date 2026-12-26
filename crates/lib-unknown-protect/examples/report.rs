@@ -7,15 +7,6 @@
 //! ```text
 //! cargo run --release -p lib-unknown-protect --example report --all-features
 //! ```
-//!
-//! 可通过环境变量自定义并发参数（`REPORT_THREADS=1` 表示跳过并发校验）：
-//!
-//! ```text
-//! REPORT_THREADS=8 REPORT_ROUNDS=5 cargo run --release -p lib-unknown-protect --example report --all-features
-//! ```
-//!
-//! 并发校验只比较与串行基线状态一致的结果：声明为仅串行（如 `ptrace_traceme`）
-//! 或串行基线本身为 `None` 的探针在并发列显示 `n/a`，不参与 mismatch 统计。
 
 #[cfg(any(
     feature = "protect-dbg",
@@ -83,6 +74,7 @@ mod runner {
             }
         }
 
+        #[allow(unused)]
         pub const fn new_serial_only(name: &'static str, run: fn() -> Status) -> Self {
             Self {
                 name,
@@ -572,9 +564,14 @@ fn report_sandbox(global: &mut runner::SuiteSummary) {
     use lib_unknown_protect::detect::sandbox;
     use runner::{Probe, eval_token};
 
-    let probes = [Probe::new("detect.sandbox.clock_drift", || {
-        eval_token(sandbox::clock_drift())
-    })];
+    let probes = [
+        Probe::new("detect.sandbox.clock_drift", || {
+            eval_token(sandbox::clock_drift())
+        }),
+        Probe::new("detect.sandbox.env_identity_mismatch", || {
+            eval_token(sandbox::env_identity_mismatch())
+        }),
+    ];
     runner::run_and_print("detect::sandbox", &probes, global);
 }
 
@@ -584,6 +581,29 @@ fn report_vm(global: &mut runner::SuiteSummary) {
     use runner::{Probe, eval_token};
 
     let mut probes = Vec::new();
+    #[cfg(any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "loongarch64"
+            )
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ))]
+    probes.push(Probe::new("detect.vm.env_fingerprint", || {
+        eval_token(vm::env_fingerprint())
+    }));
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         probes.push(Probe::new("detect.vm.hypervisor_signature", || {
@@ -695,6 +715,9 @@ fn report_vm(global: &mut runner::SuiteSummary) {
         }));
         probes.push(Probe::new("detect.vm.windows_vbox_ga_iso_label", || {
             eval_token(vm::windows_vbox_ga_iso_label())
+        }));
+        probes.push(Probe::new("detect.vm.wine_signature", || {
+            eval_token(vm::wine_signature())
         }));
         probes.push(Probe::new("detect.vm.wmf.check", || {
             eval_token(vm::wmf::check())
@@ -908,5 +931,10 @@ fn main() {
         if global.mismatches > 0 {
             std::process::exit(1);
         }
+    }
+
+    if std::env::var("nopause").is_err() {
+        println!("Press the Enter key to exit");
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }

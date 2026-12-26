@@ -564,7 +564,7 @@ fn random_u64_os() -> Option<u64> {
     type FnSystemFunction036 = unsafe extern "system" fn(*mut c_void, u32) -> u8;
     // SAFETY: `FnSystemFunction036` 与 advapi32!SystemFunction036 的 ABI 一致。
     let f: FnSystemFunction036 = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"advapi32.dll\0"),
             &hide_bytes!(b"SystemFunction036\0"),
         )
@@ -691,7 +691,7 @@ fn probe_dir_name(random: u64) -> Vec<u16> {
 fn claim_probe_path() -> Option<ProbeFile> {
     // SAFETY: `FnGetTempPathW` 与 kernel32!GetTempPathW 的 system ABI 签名一致。
     let get_temp_path: FnGetTempPathW =
-        unsafe { super::winapi::resolve_kernel32(&hide_bytes!(b"GetTempPathW\0")) }?;
+        unsafe { crate::detect::winapi::resolve_kernel32(&hide_bytes!(b"GetTempPathW\0")) }?;
     let initial = 1024usize;
     let mut buffer = alloc::vec![0u16; initial];
     // SAFETY: `buffer` 提供可写的 `buffer.len()` 个 u16 单元。
@@ -790,7 +790,7 @@ impl MfSession {
         // SAFETY: 四个函数指针类型分别与 ole32!CoInitializeEx /
         // CoUninitialize 与 mfplat!MFStartup / MFShutdown 的真实 ABI 一致。
         let co_init: FnCoInitializeEx = unsafe {
-            super::winapi::resolve_system_dll(
+            crate::detect::winapi::resolve_system_dll(
                 &hide_bytes!(b"ole32.dll\0"),
                 &hide_bytes!(b"CoInitializeEx\0"),
             )
@@ -798,7 +798,7 @@ impl MfSession {
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: 同上，`FnCoUninitialize` 与 ole32!CoUninitialize 的 ABI 一致。
         let co_uninit: FnCoUninitialize = unsafe {
-            super::winapi::resolve_system_dll(
+            crate::detect::winapi::resolve_system_dll(
                 &hide_bytes!(b"ole32.dll\0"),
                 &hide_bytes!(b"CoUninitialize\0"),
             )
@@ -806,7 +806,7 @@ impl MfSession {
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: `FnMFStartup` 与 mfplat!MFStartup 的真实 ABI 一致。
         let mf_startup: FnMFStartup = unsafe {
-            super::winapi::resolve_system_dll(
+            crate::detect::winapi::resolve_system_dll(
                 &hide_bytes!(b"mfplat.dll\0"),
                 &hide_bytes!(b"MFStartup\0"),
             )
@@ -814,7 +814,7 @@ impl MfSession {
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: `FnMFShutdown` 与 mfplat!MFShutdown 的真实 ABI 一致。
         let mf_shutdown: FnMFShutdown = unsafe {
-            super::winapi::resolve_system_dll(
+            crate::detect::winapi::resolve_system_dll(
                 &hide_bytes!(b"mfplat.dll\0"),
                 &hide_bytes!(b"MFShutdown\0"),
             )
@@ -873,7 +873,7 @@ unsafe fn check_hw_encoders() -> Result<u32> {
 
     // SAFETY: `FnMFTEnumEx` 与 mfplat!MFTEnumEx 的真实 ABI 一致。
     let mft_enum_ex: FnMFTEnumEx = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFTEnumEx\0"),
         )
@@ -882,7 +882,7 @@ unsafe fn check_hw_encoders() -> Result<u32> {
     // 在调用前先解析释放函数，避免失败路径残留任务内存。
     // SAFETY: `FnCoTaskMemFree` 与 ole32!CoTaskMemFree 的真实 ABI 一致。
     let co_task_mem_free: FnCoTaskMemFree = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"ole32.dll\0"),
             &hide_bytes!(b"CoTaskMemFree\0"),
         )
@@ -925,7 +925,7 @@ unsafe fn check_hw_encoders() -> Result<u32> {
 unsafe fn try_hw_h264_pipeline() -> Result<bool> {
     // SAFETY: `FnMFCreateAttributes` 与 mfplat!MFCreateAttributes 的 ABI 一致。
     let mf_create_attrs: FnMFCreateAttributes = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateAttributes\0"),
         )
@@ -934,7 +934,7 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
     // SAFETY: `FnMFCreateSinkWriterFromURL` 与 mfreadwrite!MFCreateSinkWriterFromURL
     // 的 ABI 一致。
     let mf_create_sink_writer: FnMFCreateSinkWriterFromURL = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"mfreadwrite.dll\0"),
             &hide_bytes!(b"MFCreateSinkWriterFromURL\0"),
         )
@@ -1013,7 +1013,7 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
 unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
     // SAFETY: `FnMFCreateMediaType` 与 mfplat!MFCreateMediaType 的 ABI 一致。
     let mf_create_media_type: FnMFCreateMediaType = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateMediaType\0"),
         )
@@ -1052,7 +1052,7 @@ unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
 unsafe fn create_input_type() -> Result<*mut IMFMediaType> {
     // SAFETY: `FnMFCreateMediaType` 与 mfplat!MFCreateMediaType 的 ABI 一致。
     let mf_create_media_type: FnMFCreateMediaType = unsafe {
-        super::winapi::resolve_system_dll(
+        crate::detect::winapi::resolve_system_dll(
             &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateMediaType\0"),
         )

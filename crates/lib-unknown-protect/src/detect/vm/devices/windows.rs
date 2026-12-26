@@ -3,7 +3,7 @@
 //! 通过只读调用 CfgMgr32（`cfgmgr32.dll`）的 `CM_Get_Device_ID_List_SizeW` /
 //! `CM_Get_Device_ID_ListW`，枚举当前存在的 PCI 设备并匹配已知虚拟化厂商 /
 //! 设备组合。全程只读、无需管理员权限，不依赖外部命令，也不修改注册表或系统
-//! 配置；`cfgmgr32.dll` 的导出通过 [`super::super::winapi`] 按需从系统目录加载
+//! 配置；`cfgmgr32.dll` 的导出通过 `winapi` 按需从系统目录加载
 //! 目标模块后精确解析，避免全新进程未预加载 `cfgmgr32.dll` 时返回 `None`。
 
 use alloc::vec::Vec;
@@ -69,7 +69,7 @@ const DEVICE_LIST_QUERY_ATTEMPTS: usize = 2;
 unsafe fn resolve_hidden<T: Copy>(name: &[u8]) -> Option<T> {
     // SAFETY: 调用方保证 `T` 与目标导出签名一致；解析路径固定在系统目录的
     // cfgmgr32.dll 中精确查找导出，缺失时按需加载该 DLL。
-    unsafe { super::super::winapi::resolve_system_dll(&hide_bytes!(b"cfgmgr32.dll\0"), name) }
+    unsafe { crate::detect::winapi::resolve_system_dll(&hide_bytes!(b"cfgmgr32.dll\0"), name) }
 }
 
 /// `PCI` 过滤器的 NUL 结尾 UTF-16 单元序列。
@@ -576,16 +576,16 @@ unsafe fn probe_storage_devices(
 pub(super) fn storage_vbox_ident() -> Option<u64> {
     // SAFETY: 解析 kernel32 导出并与对应 ABI 类型一致。
     let create_file: CreateFileWFn =
-        unsafe { crate::detect::vm::winapi::resolve_kernel32(&hide_bytes!(b"CreateFileW\0")) }?;
+        unsafe { crate::detect::winapi::resolve_kernel32(&hide_bytes!(b"CreateFileW\0")) }?;
     // SAFETY: 同上。
     let device_io: DeviceIoControlFn =
-        unsafe { crate::detect::vm::winapi::resolve_kernel32(&hide_bytes!(b"DeviceIoControl\0")) }?;
+        unsafe { crate::detect::winapi::resolve_kernel32(&hide_bytes!(b"DeviceIoControl\0")) }?;
     // SAFETY: 同上。
     let close_handle: CloseHandleFn =
-        unsafe { crate::detect::vm::winapi::resolve_kernel32(&hide_bytes!(b"CloseHandle\0")) }?;
+        unsafe { crate::detect::winapi::resolve_kernel32(&hide_bytes!(b"CloseHandle\0")) }?;
     // SAFETY: 同上。
     let get_last_error: GetLastErrorFn =
-        unsafe { crate::detect::vm::winapi::resolve_kernel32(&hide_bytes!(b"GetLastError\0")) }?;
+        unsafe { crate::detect::winapi::resolve_kernel32(&hide_bytes!(b"GetLastError\0")) }?;
 
     let disk_prefix = hide_bytes!(b"\\\\.\\PhysicalDrive");
     let cdrom_prefix = hide_bytes!(b"\\\\.\\CdRom");

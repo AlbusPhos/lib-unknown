@@ -16,6 +16,27 @@ use lib_unknown_sys as _;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod cpuid;
 mod devices;
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+mod env_fingerprint;
 mod firmware;
 #[cfg(all(
     windows,
@@ -53,7 +74,7 @@ mod volumes_windows;
     windows,
     any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
 ))]
-mod winapi;
+mod wine;
 #[cfg(all(
     windows,
     any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
@@ -138,6 +159,39 @@ pub use insn_bt::bt_flags;
 pub use insn_simd::{vex_three_operand, vminss_daz};
 #[cfg(target_arch = "x86_64")]
 pub use insn_x87::{fprem_pc, fsin_inf, stack_overflow, x87_control_word_anomaly};
+/// 检查用户名 / 主机名环境变量是否命中虚拟机、沙箱或分析环境特征。
+///
+/// 在支持的 Linux / Android / macOS / Windows 目标上编译：读取 `USERNAME` /
+/// `USER` / `LOGNAME` 与 `COMPUTERNAME` / `HOSTNAME`，仅按 ASCII 大小写不敏感
+/// 整值精确匹配高确信度特征用户名/主机名（不做子串、前缀、正则或 Docker/Kali
+/// 等启发式匹配）。任一精确命中返回风险令牌（校验为 `false`）；读取到非空且
+/// 无风险无错误时返回通过令牌（`true`）；没有任何相关非空环境变量或仅存在读取
+/// 错误且无命中时返回 `None`。
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+#[lib_unknown_polymorphism::poly]
+pub fn env_fingerprint() -> Option<u64> {
+    env_fingerprint::env_fingerprint()
+}
+
 #[cfg(target_os = "macos")]
 pub use macos::hypervisor_present;
 
@@ -208,4 +262,21 @@ pub fn windows_vbox_shared_folder() -> Option<u64> {
 #[lib_unknown_polymorphism::poly]
 pub fn windows_vbox_ga_iso_label() -> Option<u64> {
     volumes_windows::vbox_ga_iso_label()
+}
+
+/// 检查当前 Windows 进程是否运行在 Wine 兼容层下。
+///
+/// 仅 Windows x86_64/x86/aarch64 编译：通过
+/// [`resolve_now`](lib_unknown_sys::resolve::resolve_now) 在当前已加载模块中
+/// 解析 Wine 特有导出 `wine_get_version`、`wine_get_build_id`、
+/// `wine_get_host_version`（`ntdll.dll`）以及 `wine_get_unix_file_name`、
+/// `wine_get_dos_file_name`（`kernel32.dll`）；任一解析成功返回风险令牌，
+/// 全部未命中返回通过令牌。仅解析导出地址，不调用函数、不自动加载 DLL。
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+#[lib_unknown_polymorphism::poly]
+pub fn wine_signature() -> Option<u64> {
+    wine::wine_signature()
 }

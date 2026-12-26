@@ -2,12 +2,20 @@
 //!
 //! 各子模块按 Cargo 特性独立编译：
 //! `dbg`（`protect-dbg`）：反调试探针；
-//! `sandbox`（`protect-sandbox`）：沙箱探针（时钟漂移）；
+//! `sandbox`（`protect-sandbox`）：沙箱探针（时钟漂移、用户名/主机名不一致）；
 //! `vm`（`protect-vm`）：虚拟化 / 模拟执行与 Windows 硬件编码器探针；
 //! `hook`（`protect-hook`）：运行时 hook 与完整性探针。
 
 /// 探针公共的无分配字节 / 宽字符串匹配与裁剪工具。
 pub(crate) mod util;
+
+/// Windows 系统 DLL 显式加载与导出解析辅助（`protect-sandbox` / `protect-vm` 共用）。
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"),
+    any(feature = "protect-sandbox", feature = "protect-vm")
+))]
+mod winapi;
 
 /// 测试用临时文件/目录夹具与路径辅助。
 #[cfg(test)]
