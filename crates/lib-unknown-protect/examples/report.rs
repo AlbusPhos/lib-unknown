@@ -497,6 +497,19 @@ fn report_dbg(global: &mut runner::SuiteSummary) {
     }
 
     #[cfg(all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        probes.push(Probe::new("detect.dbg.sysctl_ptrace", || {
+            eval_token(dbg::sysctl_ptrace())
+        }));
+        probes.push(Probe::new("detect.dbg.suspicious_dylibs", || {
+            eval_token(dbg::suspicious_dylibs())
+        }));
+    }
+
+    #[cfg(all(
         windows,
         any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
     ))]

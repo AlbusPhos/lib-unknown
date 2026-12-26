@@ -9,7 +9,8 @@
 //!   `ptrace` 探针需要 fork 子进程并要求单线程启动阶段，需单独调用；
 //! - Windows 受支持架构：`IsDebuggerPresent`、远程调试器、调试端口 / 对象 / 标志、
 //!   PEB `BeingDebugged`；`NtGlobalFlag` 仅 x86_64/x86，硬件断点仅 x86_64；
-//! - macOS x86_64 / aarch64：注入环境变量探针（额外检查 `DYLD_INSERT_LIBRARIES`）。
+//! - macOS x86_64 / aarch64：`sysctl(KERN_PROC_PID)` `P_TRACED`、dyld 可疑镜像库、
+//!   注入环境变量（含 `DYLD_INSERT_LIBRARIES` 与 Apple 调试/分配器变量）。
 //!
 //! 不支持当前目标 OS/架构的探针不会编译或导出。
 
@@ -86,6 +87,8 @@ use lib_unknown_sys as _;
     )
 ))]
 mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 #[cfg(all(
     windows,
     any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
@@ -103,6 +106,12 @@ mod windows;
     )
 ))]
 pub use linux::{ptrace_traceme, suspicious_dylibs, tracer_pid, wchan};
+
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use macos::{suspicious_dylibs, sysctl_ptrace};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use windows::hardware_breakpoints;
@@ -125,7 +134,9 @@ pub use windows::{
 /// 全部变量都无法判定时返回 `None`。
 ///
 /// 检查的变量包括 `LD_PRELOAD`、`LD_AUDIT`、`LD_DEBUG`、`FRIDA_SERVER`、
-/// `_JAVA_OPTIONS`、`QEMU_SET_ENV`；macOS 上额外检查 `DYLD_INSERT_LIBRARIES`。
+/// `_JAVA_OPTIONS`、`QEMU_SET_ENV`；macOS 上额外检查 `DYLD_INSERT_LIBRARIES`、
+/// `MallocStackLogging`、`MallocScribble`、`MallocPreScribble`、`MallocGuardEdges`、
+/// `OS_ACTIVITY_DT_MODE` 与 `NSZombiesEnabled`。
 ///
 /// # 并发注意
 ///
@@ -161,7 +172,7 @@ pub fn env() -> Option<u64> {
         env_injection_enabled(lib_unknown_sys::env::var(name))
     };
     #[cfg(target_os = "macos")]
-    let names: [&[u8]; 7] = [
+    let names: [&[u8]; 13] = [
         &hide_bytes!(b"LD_PRELOAD")[..],
         &hide_bytes!(b"LD_AUDIT")[..],
         &hide_bytes!(b"LD_DEBUG")[..],
@@ -169,6 +180,12 @@ pub fn env() -> Option<u64> {
         &hide_bytes!(b"_JAVA_OPTIONS")[..],
         &hide_bytes!(b"QEMU_SET_ENV")[..],
         &hide_bytes!(b"DYLD_INSERT_LIBRARIES")[..],
+        &hide_bytes!(b"MallocStackLogging")[..],
+        &hide_bytes!(b"MallocScribble")[..],
+        &hide_bytes!(b"MallocPreScribble")[..],
+        &hide_bytes!(b"MallocGuardEdges")[..],
+        &hide_bytes!(b"OS_ACTIVITY_DT_MODE")[..],
+        &hide_bytes!(b"NSZombiesEnabled")[..],
     ];
     #[cfg(not(target_os = "macos"))]
     let names: [&[u8]; 6] = [

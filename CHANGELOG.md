@@ -18,6 +18,7 @@
 - 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，需堆分配的探针经 `alloc`）：提供相互独立、返回不透明令牌 `Option<u64>` 的运行时保护探针，不提供跨探针聚合或评分。`protect-dbg`（反调试，默认）与 `protect-sandbox`（时钟漂移）、`protect-vm`（虚拟化/模拟执行及 Windows WMF 探针）、`protect-hook`（进程内只读 hook/完整性检测）为独立特性，后三者为默认关闭的 opt-in 特性；门面新增 `protect` 转发，并补充 `examples/report.rs` 与测试夹具。
 - `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`）及 `hash-fh2612241` 特性；算法为自研非密码学实现，不承诺跨版本稳定。迭代优化后采用 5 字节滑窗 + 56 桶四分位 2 位量化 + 8 位对数长度码与两个 4 位分位数比值头，差异度使用 TLSH 风格 `{0,1,2,6}` 桶差权重及长度/比值代价并映射到 `0..=255`；长度 < 32 字节或桶计数退化（纯重复/短周期数据）返回 `None`（对应 TLSH `TNULL`）。
 - `lib-unknown-hide` 新增 `hide_bytes!` 与惰性变体 `hide_bytes_lazy!`（`hide-lazy`，门面 `lock` 下导出）；`hide_bytes!` 支持编译期 XOR 掩码隐藏字节串并在运行时经 `black_box` 还原；`lib-unknown-protect` 的路径、导出名、指纹与热点关键词表改用隐藏/惰性解密。
+- 补全 `lib-unknown-protect` 的 macOS `detect::dbg` 探针：新增 `sysctl_ptrace`（裸 `SYS_sysctl` 读取 `kern.proc.pid` 的 `P_TRACED`，失败回退 `resolve_now("sysctl")`）与 `suspicious_dylibs`（枚举 dyld 镜像并匹配 `frida`/`cycript`/`cydia`/`substrate`/`substitute`/`tweakinject`/`mobilehooker`/`flex`/`sslkillswitch`/`chisel` 关键字）；macOS `env` 增查 `MallocStackLogging`、`MallocScribble`、`MallocPreScribble`、`MallocGuardEdges`、`OS_ACTIVITY_DT_MODE`、`NSZombiesEnabled`。`examples/report.rs` 与保护文档同步。
 
 ### Changed
 - **BREAKING** `lib-unknown-protect`：公开模块重组为 `detect::{dbg,sandbox,vm,hook}`，特性名统一为 `protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`；移除全部跨探针聚合入口与不受支持平台的 `None` 桩，探针改为按目标 OS/架构条件编译导出；`wmf` 由 `sandbox` 移至 `vm` 并改由 `protect-vm` 启用；`examples/hook_report.rs` 合并入 `examples/report.rs`。

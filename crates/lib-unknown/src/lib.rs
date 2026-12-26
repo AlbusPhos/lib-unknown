@@ -116,9 +116,37 @@ pub use lib_unknown_compiletest as compiletest;
 
 #[cfg(all(test, feature = "protect"))]
 mod tests {
+    #[cfg(all(
+        unix,
+        any(
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "loongarch64"
+                )
+            ),
+            all(
+                target_os = "macos",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )
+    ))]
     #[test]
     fn protect_detect_dbg_probe_is_callable() {
         let _ = crate::protect::detect::dbg::env();
+    }
+
+    #[cfg(all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn protect_detect_dbg_probe_is_callable() {
+        let _ = crate::protect::detect::dbg::is_debugger_present();
     }
 }
 
