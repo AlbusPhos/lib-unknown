@@ -386,40 +386,47 @@ pub(crate) fn unexpected_modules(baseline: &[String], current: &[String]) -> Vec
 /// 显式采集当前可执行模块集合作为后续 [`unexpected_libs()`] 比较基线。
 ///
 /// 应在进程启动早期、第三方库加载前调用；重复调用会覆盖旧基线。
-/// 读取 `/proc/self/maps` 失败、超出读取上限或基线锁竞争时返回 `None`。
+/// 读取 `/proc/self/maps` 失败、超出读取上限或解析失败时返回 `None`；
+/// 写入基线使用阻塞短临界区锁，锁竞争不会导致返回 `None`。
 #[must_use]
 #[poly]
 pub fn init_baseline() -> Option<()> {
     let current = capture_modules(&read_self_maps()?);
-    let mut guard = MODULE_BASELINE.try_lock()?;
+    let mut guard = MODULE_BASELINE.lock();
     *guard = Some(current);
     Some(())
 }
 
 /// 清除已建立的模块基线；之后 [`unexpected_libs()`] 将返回 `None` 直到再次调用
 /// [`init_baseline()`]。
+///
+/// 使用阻塞短临界区锁清除，锁竞争不会导致清除失败；始终返回 `Some(())`。
 #[must_use]
 #[poly]
 pub fn reset_baseline() -> Option<()> {
-    let mut guard = MODULE_BASELINE.try_lock()?;
+    let mut guard = MODULE_BASELINE.lock();
     *guard = None;
     Some(())
 }
 
 /// 比较当前可执行模块与 [`init_baseline()`] 建立的显式基线。
 ///
-/// 未初始化基线（或已 [`reset_baseline()`]）时返回 `None`；基线存在时若发现
-/// 基线之外的新模块返回风险令牌（校验为 `false`），否则返回通过令牌。
+/// 仅在基线未初始化（或已 [`reset_baseline()`]）时返回 `None`；读取并解析
+/// `/proc/self/maps` 在锁外执行，锁内只复制不可变基线快照，因此可安全并发调用。
+/// 基线存在时若发现基线之外的新模块返回风险令牌（校验为 `false`），否则返回
+/// 通过令牌。
 #[must_use]
 #[poly]
 pub fn unexpected_libs() -> Option<u64> {
-    let guard = MODULE_BASELINE.try_lock()?;
-    let baseline = guard.as_ref()?;
+    let baseline = {
+        let guard = MODULE_BASELINE.lock();
+        guard.clone()?
+    };
     let Some(regions) = read_self_maps() else {
         return core_maps_failure();
     };
     let current = capture_modules(&regions);
-    let unexpected = unexpected_modules(baseline, &current);
+    let unexpected = unexpected_modules(&baseline, &current);
     Some(crate::step_token(unexpected.is_empty()))
 }
 
@@ -747,14 +754,72 @@ a000-b000 --xp 00000000 00:00 0\n";
         assert!(!regions_have_anonymous_rwx(&clean));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    static BASELINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn unexpected_libs_requires_explicit_baseline() {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let _guard = BASELINE_TEST_LOCK.lock().expect("baseline test lock");
         let _ = reset_baseline();
         assert!(unexpected_libs().is_none());
         if init_baseline().is_some() {
             let token = unexpected_libs().expect("baseline initialized");
             assert!(verify(token).is_ok());
         }
+        let _ = reset_baseline();
+        assert!(unexpected_libs().is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn unexpected_libs_is_concurrent_safe() {
+        use std::sync::{Arc, Barrier};
+
+        let _guard = BASELINE_TEST_LOCK.lock().expect("baseline test lock");
+        let _ = reset_baseline();
+        assert!(init_baseline().is_some(), "read /proc/self/maps baseline");
+        let threads = 8usize;
+        let rounds = 16usize;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = std::vec::Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..rounds {
+                    let token = unexpected_libs().expect("concurrent call must not return None");
+                    let (pass, _) = verify(token).expect("valid token");
+                    assert!(pass, "no new module expected during concurrent reads");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread");
+        }
+
+        // 并发初始化/重置也必须完整执行（不再因锁竞争静默失败）。
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = std::vec::Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..rounds {
+                    if tid % 2 == 0 {
+                        assert!(reset_baseline().is_some());
+                    } else {
+                        assert!(init_baseline().is_some());
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread");
+        }
+        assert!(init_baseline().is_some());
+        let token = unexpected_libs().expect("baseline initialized");
+        assert!(verify(token).is_ok());
         let _ = reset_baseline();
         assert!(unexpected_libs().is_none());
     }
