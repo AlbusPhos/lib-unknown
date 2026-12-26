@@ -227,6 +227,7 @@ mod runtime {
         addr: usize,
         module: usize,
         kind: u8,
+        version: Option<u16>,
     }
 
     /// 单模块观测结果与不可判定标记。
@@ -284,10 +285,7 @@ mod runtime {
             if region.path.as_deref() != Some(path) {
                 continue;
             }
-            if region.inode != identity.inode
-                || region.dev_major != identity.dev_major
-                || region.dev_minor != identity.dev_minor
-            {
+            if !identity.matches_mapping(region.dev_major, region.dev_minor, region.inode) {
                 return None;
             }
             let Some(candidate) = image.load_bias_for_region(region.start, region.offset) else {
@@ -508,7 +506,7 @@ mod runtime {
                 undecidable = true;
                 continue;
             };
-            if mapped_identity != identity {
+            if !mapped_identity.compatible_with(&identity) {
                 undecidable = true;
                 continue;
             }
@@ -553,13 +551,6 @@ mod runtime {
                 if sym.shndx == 0 || sym.shndx == 0xfff1 || sym.shndx == 0xfff2 {
                     continue;
                 }
-                // 同名符号可能存在默认版本与历史兼容版本；只采用默认版本。
-                if sym
-                    .version
-                    .is_some_and(|version| version & VERSYM_HIDDEN != 0)
-                {
-                    continue;
-                }
                 let bind = sym.binding();
                 if bind != 1 && bind != 2 {
                     continue;
@@ -586,29 +577,54 @@ mod runtime {
                         addr,
                         module: module_index,
                         kind,
+                        version: sym.version,
                     });
             }
         }
         definitions
     }
 
-    /// 解析唯一符号定义；多定义或跨模块不同地址视为歧义并跳过。
+    /// 解析与引用符号版本匹配的唯一符号定义；多定义或跨模块不同地址视为歧义并跳过。
     #[lib_unknown_polymorphism::poly]
     fn unique_definition(
         definitions: &BTreeMap<Vec<u8>, Vec<Definition>>,
         name: &[u8],
+        version: Option<u16>,
     ) -> Option<Definition> {
         let entries = definitions.get(name)?;
-        let mut chosen: Option<Definition> = None;
-        for &entry in entries {
-            match chosen {
-                None => chosen = Some(entry),
-                Some(previous)
-                    if previous.addr == entry.addr && previous.module == entry.module => {}
-                Some(_) => return None,
+        fn pick(
+            entries: &[Definition],
+            pred: impl Fn(&Definition) -> bool,
+        ) -> Option<Option<Definition>> {
+            let mut matched = false;
+            let mut chosen: Option<Definition> = None;
+            for &entry in entries {
+                if !pred(&entry) {
+                    continue;
+                }
+                matched = true;
+                match chosen {
+                    None => chosen = Some(entry),
+                    Some(previous)
+                        if previous.addr == entry.addr && previous.module == entry.module => {}
+                    Some(_) => return Some(None),
+                }
             }
+            matched.then_some(chosen)
         }
-        chosen
+        // 同一模块内版本索引可直接比较；跨模块的版本索引属于各自版本表，
+        // 回退为按“是否默认版本（VERSYM_HIDDEN）”匹配。
+        if let Some(found) = pick(entries, |entry| entry.version == version) {
+            return found;
+        }
+        let hidden = version.is_some_and(|value| value & VERSYM_HIDDEN != 0);
+        pick(entries, |entry| {
+            entry
+                .version
+                .is_some_and(|value| value & VERSYM_HIDDEN != 0)
+                == hidden
+        })
+        .flatten()
     }
 
     /// 观测单个模块的 GOT 槽。
@@ -657,8 +673,8 @@ mod runtime {
                 continue;
             }
             let kind = sym.sym_type();
-            if kind == 10 || kind == 6 {
-                outcome.undecidable = true;
+            if kind == 6 {
+                // TLS 等非代码符号不参与 PLT/GOT 代码指针比较，局部跳过。
                 continue;
             }
             let Some(name) = module.image.symbol_name(&sym) else {
@@ -666,18 +682,6 @@ mod runtime {
                 continue;
             };
             if name.is_empty() {
-                continue;
-            }
-            let Some(definition) = unique_definition(definitions, name) else {
-                outcome.undecidable = true;
-                continue;
-            };
-            if definition.kind == 10 || definition.kind == 6 {
-                outcome.undecidable = true;
-                continue;
-            }
-            let expected = definition.addr;
-            if expected == 0 {
                 continue;
             }
             let Ok(rel_offset) = usize::try_from(reloc.offset) else {
@@ -697,11 +701,77 @@ mod runtime {
                 continue;
             };
             if observed_raw == 0 {
+                // 未解析的弱符号/惰性槽按 0 跳过，不因缺少定义污染整探针。
                 continue;
             }
             let observed = normalize_code_pointer(observed_raw, arch);
+            if observed == 0 {
+                continue;
+            }
+            let Some(definition) = unique_definition(definitions, name, sym.version) else {
+                outcome.undecidable = true;
+                continue;
+            };
+            if definition.kind == 6 {
+                continue;
+            }
+            let ifunc = kind == 10 || definition.kind == 10;
+            let expected = definition.addr;
+            if !ifunc && expected == 0 {
+                continue;
+            }
+            if ifunc {
+                // 未解析的 lazy binding 仍指向调用模块 PLT stub，先按精确 stub 豁免。
+                if !bind_now && reloc.kind == RelocKind::JumpSlot {
+                    match module.image.lazy_plt_target_candidates(&reloc) {
+                        Some(candidates) => {
+                            let is_stub = candidates.iter().any(|&vaddr| {
+                                usize::try_from(vaddr)
+                                    .ok()
+                                    .and_then(|vaddr| module.load_bias.checked_add(vaddr))
+                                    == Some(observed_raw)
+                            });
+                            if is_stub {
+                                continue;
+                            }
+                        }
+                        None => {
+                            outcome.undecidable = true;
+                            continue;
+                        }
+                    }
+                }
+                // GNU IFUNC 运行期解析为实现地址，无法与磁盘 resolver 地址比较；
+                // 改为校验目标必须位于定义模块可执行映射（含匿名 BSS 尾部）。
+                let Some(def_module) = modules.get(definition.module) else {
+                    outcome.undecidable = true;
+                    continue;
+                };
+                let target_owned =
+                    maps::region_containing(regions, observed).is_some_and(|region| {
+                        let same_file = region.path.as_deref() == Some(def_module.path.as_str())
+                            && def_module.identity.matches_mapping(
+                                region.dev_major,
+                                region.dev_minor,
+                                region.inode,
+                            )
+                            && region.perms.exec;
+                        let anonymous_tail = region.path.is_none()
+                            && module_owns_address(def_module, observed, true);
+                        same_file || anonymous_tail
+                    });
+                outcome.observations.push((
+                    name.to_vec(),
+                    SlotObservation {
+                        expected: observed,
+                        observed,
+                        target_owned,
+                    },
+                ));
+                continue;
+            }
             let expected = normalize_code_pointer(expected, arch);
-            if observed == 0 || expected == 0 {
+            if expected == 0 {
                 continue;
             }
             // 未解析的 lazy binding 仅当能精确证明为当前 JUMP_SLOT 的 stub 时豁免；
@@ -739,9 +809,11 @@ mod runtime {
             let require_exec = definition.kind == 2;
             let target_owned = maps::region_containing(regions, observed).is_some_and(|region| {
                 let same_file = region.path.as_deref() == Some(def_module.path.as_str())
-                    && region.dev_major == def_module.identity.dev_major
-                    && region.dev_minor == def_module.identity.dev_minor
-                    && region.inode == def_module.identity.inode
+                    && def_module.identity.matches_mapping(
+                        region.dev_major,
+                        region.dev_minor,
+                        region.inode,
+                    )
                     && (!require_exec || region.perms.exec);
                 let anonymous_tail = region.path.is_none()
                     && module_owns_address(def_module, observed, require_exec);
@@ -975,11 +1047,11 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn runtime_plt_got_policy_all_is_clean_when_decidable_on_linux() {
+    fn runtime_plt_got_policy_all_is_clean_on_linux() {
         use lib_unknown_opaque::verify;
 
-        if let Some(token) = plt_got_with_policy(NamespacePolicy::All) {
-            assert!(verify(token).unwrap().0, "unexpected GOT mismatch on Linux");
-        }
+        let token =
+            plt_got_with_policy(NamespacePolicy::All).expect("plt_got must be decidable on Linux");
+        assert!(verify(token).unwrap().0, "unexpected GOT mismatch on Linux");
     }
 }

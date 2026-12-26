@@ -61,6 +61,25 @@ pub(crate) struct FileIdentity {
     pub(crate) inode: u64,
 }
 
+impl FileIdentity {
+    /// 判断该身份是否与映射记录指向同一文件。
+    ///
+    /// 强匹配要求 dev+inode 相等；在 btrfs 子卷等场景下 `/proc/self/maps` 与
+    /// `statx` 报告的 dev 可能不同，但同一路径的 inode 相同，因此只要 inode
+    /// 非 0 且相等就视为同一文件（调用方已校验路径来自同一 maps 路径）。
+    /// inode 为 0 或不等时始终不匹配。
+    #[poly]
+    pub(crate) fn matches_mapping(&self, _dev_major: u32, _dev_minor: u32, inode: u64) -> bool {
+        self.inode != 0 && self.inode == inode
+    }
+
+    /// 判断两个文件身份是否可视为同一文件（规则同 [`matches_mapping`]）。
+    #[poly]
+    pub(crate) fn compatible_with(&self, other: &Self) -> bool {
+        self.matches_mapping(other.dev_major, other.dev_minor, other.inode)
+    }
+}
+
 /// 目标平台是否支持 `lib-unknown-sys` 的 Unix 文件系统封装。
 mod imp {
     use alloc::vec::Vec;
@@ -341,6 +360,29 @@ pub(crate) fn read_self_exe() -> Option<Vec<u8>> {
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_identity_accepts_same_inode_across_dev_and_rejects_other_inode() {
+        let disk = FileIdentity {
+            dev_major: 0,
+            dev_minor: 34,
+            inode: 1234,
+        };
+        assert!(disk.matches_mapping(0, 32, 1234));
+        assert!(!disk.matches_mapping(0, 34, 1235));
+        assert!(!disk.compatible_with(&FileIdentity {
+            dev_major: 0,
+            dev_minor: 34,
+            inode: 1235,
+        }));
+        let zero_inode = FileIdentity {
+            dev_major: 0,
+            dev_minor: 34,
+            inode: 0,
+        };
+        assert!(!zero_inode.matches_mapping(0, 34, 0));
+        assert!(!disk.matches_mapping(0, 34, 0));
+    }
 
     #[test]
     fn read_limited_reports_complete_and_bounded_reads() {

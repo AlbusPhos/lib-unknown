@@ -97,7 +97,7 @@ mod imp {
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_NOFOLLOW, SEEK_SET};
 
     use crate::detect::hook::linux::smaps::{MapEntry, read_process_memory, read_self_maps};
-    use crate::detect::unix_procfs::errno_of;
+    use crate::detect::unix_procfs::{FileIdentity, errno_of};
 
     /// Linux / Android 上 `EINTR` 的稳定数值。
     const EINTR: isize = 4;
@@ -125,33 +125,6 @@ mod imp {
     /// 每个模块映射记录上限。
     const MAX_REGIONS_PER_MODULE: usize = 512;
 
-    /// 打开文件的 `(dev_major, dev_minor, inode)` 身份。
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct FileIdentity {
-        dev_major: u32,
-        dev_minor: u32,
-        inode: u64,
-    }
-
-    impl FileIdentity {
-        #[poly]
-        fn from_metadata(metadata: &lib_unknown_sys::fs::Metadata) -> Self {
-            let dev = metadata.dev();
-            Self {
-                dev_major: (dev >> 32) as u32,
-                dev_minor: (dev & 0xffff_ffff) as u32,
-                inode: metadata.ino(),
-            }
-        }
-
-        #[poly]
-        fn matches_map(&self, region: &MapEntry) -> bool {
-            self.dev_major == region.dev_major
-                && self.dev_minor == region.dev_minor
-                && self.inode == region.inode
-        }
-    }
-
     /// 已打开并校验过身份的磁盘普通文件。
     struct DiskFile {
         file: File,
@@ -176,7 +149,12 @@ mod imp {
         if !metadata.is_file() {
             return None;
         }
-        let identity = FileIdentity::from_metadata(&metadata);
+        let dev = metadata.dev();
+        let identity = FileIdentity {
+            dev_major: (dev >> 32) as u32,
+            dev_minor: (dev & 0xffff_ffff) as u32,
+            inode: metadata.ino(),
+        };
         Some(DiskFile {
             file,
             identity,
@@ -314,7 +292,10 @@ mod imp {
             let Some(region) = maps.get(region_index) else {
                 return DiffOutcome::Undecidable;
             };
-            if !disk_file.identity.matches_map(region) {
+            if !disk_file
+                .identity
+                .matches_mapping(region.dev_major, region.dev_minor, region.inode)
+            {
                 return DiffOutcome::Undecidable;
             }
             file_regions.push(region);
@@ -421,7 +402,13 @@ mod imp {
                     // 期望的可执行段地址不在任何映射内：运行时映射缺失或被覆盖。
                     return DiffOutcome::Risk;
                 };
-                if region.path.as_deref() != Some(path) || !disk_file.identity.matches_map(region) {
+                if region.path.as_deref() != Some(path)
+                    || !disk_file.identity.matches_mapping(
+                        region.dev_major,
+                        region.dev_minor,
+                        region.inode,
+                    )
+                {
                     // 该地址对应的 VMA 不再是同一路径/同一文件的映射。
                     return DiffOutcome::Risk;
                 }
@@ -536,7 +523,10 @@ mod imp {
         }
         let file_offset = region.file_offset_of(addr)?;
         let disk_file = open_disk_file(path)?;
-        if !disk_file.identity.matches_map(region) {
+        if !disk_file
+            .identity
+            .matches_mapping(region.dev_major, region.dev_minor, region.inode)
+        {
             return None;
         }
         let mut runtime = [0u8; PROLOGUE_LEN];
@@ -763,13 +753,10 @@ mod tests {
     ))]
     #[test]
     fn self_and_libc_prologues_match_disk_on_linux() {
-        // btrfs 等文件系统的 dev 编号可能与 maps 不一致，按强身份绑定会返回 None。
-        if let Some(token) = prologue_self() {
-            assert!(verify(token).unwrap().0, "self prologue mismatch");
-        }
-        if let Some(token) = prologue_libs() {
-            assert!(verify(token).unwrap().0, "libc prologue mismatch");
-        }
+        let token = prologue_self().expect("self prologue must be decidable on Linux");
+        assert!(verify(token).unwrap().0, "self prologue mismatch");
+        let token = prologue_libs().expect("libc prologues must be decidable on Linux");
+        assert!(verify(token).unwrap().0, "libc prologue mismatch");
     }
 
     #[cfg(all(
@@ -784,8 +771,7 @@ mod tests {
     ))]
     #[test]
     fn text_integrity_is_clean_when_decidable_on_linux() {
-        if let Some(token) = text_integrity() {
-            assert!(verify(token).unwrap().0, "executable segment mismatch");
-        }
+        let token = text_integrity().expect("text integrity must be decidable on Linux");
+        assert!(verify(token).unwrap().0, "executable segment mismatch");
     }
 }

@@ -258,7 +258,14 @@ fn classify_slot(observation: &SlotObservation) -> SlotVerdict {
     }
     if observation.symbol_ifunc || observation.target_ifunc {
         // GNU IFUNC 的 GOT 槽在运行期被 loader 解析为 resolver 返回的实现地址，
-        // 与磁盘符号表/版本不直接可比，当前一律按不可判定处理。
+        // 无法与磁盘符号表地址直接比较；改为校验目标必须位于可执行模块映射
+        // 且归属本模块或允许模块。
+        if !observation.target_executable {
+            return SlotVerdict::Risk;
+        }
+        if observation.target_same_module || observation.target_allowed {
+            return SlotVerdict::Clean;
+        }
         return SlotVerdict::Inconclusive;
     }
     let conservative =
@@ -350,7 +357,7 @@ mod platform {
 
     use super::super::super::unix::maps;
     use crate::detect::unix_procfs::errno_of;
-    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol, PT_LOAD, RelocKind};
+    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol, PF_X, PT_LOAD, RelocKind};
 
     const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
     const MAX_GOT_MODULES: usize = 128;
@@ -645,6 +652,39 @@ mod platform {
     }
 
     #[poly]
+    fn module_exec_owns(module: &ParsedModule, addr: usize) -> bool {
+        let Ok(addr_u64) = u64::try_from(addr) else {
+            return false;
+        };
+        let Ok(base) = u64::try_from(module.base) else {
+            return false;
+        };
+        module.image.program_headers().iter().any(|phdr| {
+            phdr.p_type == PT_LOAD
+                && phdr.p_memsz != 0
+                && phdr.p_flags & PF_X != 0
+                && base
+                    .checked_add(phdr.p_vaddr)
+                    .and_then(|start| start.checked_add(phdr.p_memsz).map(|end| (start, end)))
+                    .is_some_and(|(start, end)| addr_u64 >= start && addr_u64 < end)
+        })
+    }
+
+    #[poly]
+    fn region_is_current_module(region: &MemoryRegion, module: &ParsedModule) -> bool {
+        let Some(path) = region.path.as_deref() else {
+            return false;
+        };
+        let (trimmed, deleted) = strip_deleted_suffix(path);
+        !deleted
+            && trimmed == module.path
+            && region.perms.exec
+            && (region.inode == 0 || module.inode == 0 || region.inode == module.inode)
+            && (region.inode == 0
+                || (region.dev_major == module.dev_major && region.dev_minor == module.dev_minor))
+    }
+
+    #[poly]
     fn evaluate_module(
         module: &ParsedModule,
         context: &EvalContext<'_>,
@@ -665,11 +705,8 @@ mod platform {
             .is_some_and(|dynamic| dynamic.bind_now);
         let word_size = module.image.class().word_size();
         for relocation in relocations {
-            if relocation.kind == RelocKind::IRelative {
-                eval.inconclusive += 1;
-                continue;
-            }
-            if !relocation.kind.is_got_slot() {
+            let is_irelative = relocation.kind == RelocKind::IRelative;
+            if !is_irelative && !relocation.kind.is_got_slot() {
                 continue;
             }
             if eval.slots >= slot_budget {
@@ -705,6 +742,38 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             }
+            let Some(raw_value) = context.mem.read_word(slot_addr, word_size) else {
+                eval.inconclusive += 1;
+                continue;
+            };
+            let Ok(value) = usize::try_from(raw_value) else {
+                eval.inconclusive += 1;
+                continue;
+            };
+            if is_irelative {
+                if value == 0 {
+                    // 未解析/未使用的 IRELATIVE 槽为 0，与普通槽位的 0 值一样跳过。
+                    continue;
+                }
+                let region = maps::region_of(context.regions, value);
+                let kind = maps::classify_region(context.regions, value);
+                match profile_region(region, kind) {
+                    RegionProfile::Risky => eval.risky += 1,
+                    RegionProfile::Inconclusive => eval.inconclusive += 1,
+                    RegionProfile::ModuleFile => {
+                        let valid = region.is_some_and(|target| {
+                            region_is_current_module(target, module)
+                                && module_exec_owns(module, value)
+                        });
+                        if valid {
+                            eval.clean += 1;
+                        } else {
+                            eval.risky += 1;
+                        }
+                    }
+                }
+                continue;
+            }
             let Ok(sym_index) = usize::try_from(relocation.sym_index) else {
                 eval.inconclusive += 1;
                 continue;
@@ -725,14 +794,6 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             }
-            let Some(raw_value) = context.mem.read_word(slot_addr, word_size) else {
-                eval.inconclusive += 1;
-                continue;
-            };
-            let Ok(value) = usize::try_from(raw_value) else {
-                eval.inconclusive += 1;
-                continue;
-            };
             let region = maps::region_of(context.regions, value);
             let kind = maps::classify_region(context.regions, value);
             let mut region_profile = profile_region(region, kind);
@@ -1119,6 +1180,13 @@ mod tests {
         };
         ifunc.self_match = Some(SymbolMatch::Mismatch);
         ifunc.target_match = Some(SymbolMatch::Unreliable);
+        // IFUNC 目标位于可执行且允许/本模块映射时按区域校验通过。
+        assert_eq!(classify_slot(&ifunc), SlotVerdict::Clean);
+        ifunc.target_executable = false;
+        assert_eq!(classify_slot(&ifunc), SlotVerdict::Risk);
+        ifunc.target_executable = true;
+        ifunc.target_same_module = false;
+        ifunc.target_allowed = false;
         assert_eq!(classify_slot(&ifunc), SlotVerdict::Inconclusive);
         ifunc.region_profile = RegionProfile::Risky;
         assert_eq!(classify_slot(&ifunc), SlotVerdict::Risk);
@@ -1126,7 +1194,10 @@ mod tests {
         let mut target_ifunc = base_observation();
         target_ifunc.target_ifunc = true;
         target_ifunc.target_match = Some(SymbolMatch::Unreliable);
-        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Inconclusive);
+        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Clean);
+        target_ifunc.target_executable = false;
+        assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Risk);
+        target_ifunc.target_executable = true;
         target_ifunc.region_profile = RegionProfile::Risky;
         assert_eq!(classify_slot(&target_ifunc), SlotVerdict::Risk);
 
@@ -1217,9 +1288,8 @@ mod tests {
     fn got_is_decidable_and_clean_on_linux() {
         use lib_unknown_opaque::verify;
 
-        if let Some(token) = got() {
-            assert!(verify(token).expect("token verifies").0);
-        }
+        let token = got().expect("got must be decidable on a clean Linux process");
+        assert!(verify(token).expect("token verifies").0);
     }
 
     #[test]
