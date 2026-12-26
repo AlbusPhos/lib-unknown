@@ -659,6 +659,11 @@ fn range_index_containing(ranges: &[(usize, usize)], address: usize) -> Option<u
 }
 
 /// 比较单个 IAT 槽值与期望地址集合。
+///
+/// `authoritative` 表示期望地址来自直接命名的已加载模块内存 EAT（含指向命名
+/// 模块的转发器）。对 API-set 契约经启发式候选/全模块扫描解析的结果为 `false`：
+/// 此时槽值落在已加载模块内但不匹配期望时按 [`IatSlotVerdict::Unknown`] 处理，
+/// 避免把另一个合法宿主误报为 Mismatch；槽值为 0 或落在模块外仍按风险处理。
 #[poly]
 fn classify_iat_slot(
     slot: usize,
@@ -666,6 +671,7 @@ fn classify_iat_slot(
     module_ranges: &[(usize, usize)],
     is_delay: bool,
     wow64_exempt: bool,
+    authoritative: bool,
 ) -> IatSlotVerdict {
     if is_delay || wow64_exempt {
         return IatSlotVerdict::Exempt;
@@ -690,6 +696,9 @@ fn classify_iat_slot(
     let Some(slot_module) = range_index_containing(module_ranges, slot) else {
         return IatSlotVerdict::Risk(IatSlotRisk::OutsideModules);
     };
+    if !authoritative {
+        return IatSlotVerdict::Unknown;
+    }
     if expected
         .iter()
         .any(|&address| range_index_containing(module_ranges, address) == Some(slot_module))
@@ -934,8 +943,13 @@ fn load_module_exports(module: &LoadedModule) -> Option<LoadedExports> {
 #[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LookupOutcome {
-    Found(Vec<usize>),
-    Absent,
+    Found {
+        addresses: Vec<usize>,
+        authoritative: bool,
+    },
+    Absent {
+        authoritative: bool,
+    },
     Unavailable,
 }
 
@@ -949,15 +963,19 @@ fn resolve_ordinal_target(
     headers: &PeHeaders,
     entry: &ExportOrdinal,
     depth: u8,
+    authoritative: bool,
 ) -> LookupOutcome {
     match &entry.target {
-        ExportTarget::Unused => LookupOutcome::Absent,
+        ExportTarget::Unused => LookupOutcome::Absent { authoritative },
         ExportTarget::Direct(rva) => {
             if *rva == 0 || *rva >= size_of_image || !headers_rva_mapped(headers, *rva) {
                 return LookupOutcome::Unavailable;
             }
             match base.checked_add(*rva as usize) {
-                Some(address) => LookupOutcome::Found(vec![address]),
+                Some(address) => LookupOutcome::Found {
+                    addresses: vec![address],
+                    authoritative,
+                },
                 None => LookupOutcome::Unavailable,
             }
         }
@@ -969,7 +987,21 @@ fn resolve_ordinal_target(
                 ForwarderSymbol::Name(name) => ExportLookup::Name(name),
                 ForwarderSymbol::Ordinal(ordinal) => ExportLookup::Ordinal(ordinal as u32),
             };
-            resolve_symbol_in_modules(modules, cache, &target.module, &lookup, depth + 1)
+            match resolve_symbol_in_modules(modules, cache, &target.module, &lookup, depth + 1) {
+                LookupOutcome::Found {
+                    addresses,
+                    authoritative: next_authoritative,
+                } => LookupOutcome::Found {
+                    addresses,
+                    authoritative: authoritative && next_authoritative,
+                },
+                LookupOutcome::Absent {
+                    authoritative: next_authoritative,
+                } => LookupOutcome::Absent {
+                    authoritative: authoritative && next_authoritative,
+                },
+                LookupOutcome::Unavailable => LookupOutcome::Unavailable,
+            }
         }
     }
 }
@@ -982,6 +1014,7 @@ fn resolve_export_in_loaded(
     cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     symbol: &ExportLookup,
     depth: u8,
+    authoritative: bool,
 ) -> LookupOutcome {
     if depth > MAX_FORWARDER_DEPTH {
         return LookupOutcome::Unavailable;
@@ -1000,7 +1033,7 @@ fn resolve_export_in_loaded(
             ExportLookup::Ordinal(ordinal) => loaded.exports.lookup_ordinal(*ordinal).cloned(),
         };
         let Some(entry) = entry else {
-            return LookupOutcome::Absent;
+            return LookupOutcome::Absent { authoritative };
         };
         (
             loaded.base,
@@ -1009,7 +1042,16 @@ fn resolve_export_in_loaded(
             entry,
         )
     };
-    resolve_ordinal_target(modules, cache, base, size_of_image, &headers, &entry, depth)
+    resolve_ordinal_target(
+        modules,
+        cache,
+        base,
+        size_of_image,
+        &headers,
+        &entry,
+        depth,
+        authoritative,
+    )
 }
 
 #[cfg(windows)]
@@ -1026,7 +1068,9 @@ fn resolve_symbol_in_modules(
     }
     let base_name = module_basename(module_name);
     if let Some(module) = find_module_named(modules, base_name) {
-        return resolve_export_in_loaded(modules, module, cache, symbol, depth);
+        // 直接命中的已加载模块具有权威基线；若其导出为转发器，转发器目标会继续
+        // 参与权威性合并（指向命名模块仍权威，指向 API-set 启发式则降级）。
+        return resolve_export_in_loaded(modules, module, cache, symbol, depth, true);
     }
     let candidates = apiset_host_candidates(base_name);
     if !candidates.is_empty() {
@@ -1036,33 +1080,40 @@ fn resolve_symbol_in_modules(
             let Some(module) = find_module_named(modules, candidate) else {
                 continue;
             };
-            match resolve_export_in_loaded(modules, module, cache, symbol, depth) {
-                LookupOutcome::Found(found) => {
+            // 候选宿主表是启发式推断而非系统 ApiSet Schema，结果统一标记为非权威。
+            match resolve_export_in_loaded(modules, module, cache, symbol, depth, false) {
+                LookupOutcome::Found { addresses: found, .. } => {
                     for address in found {
                         if !addresses.contains(&address) {
                             addresses.push(address);
                         }
                     }
                 }
-                LookupOutcome::Absent => {}
+                LookupOutcome::Absent { .. } => {}
                 LookupOutcome::Unavailable => unavailable = true,
             }
         }
         if !addresses.is_empty() {
-            return LookupOutcome::Found(addresses);
+            return LookupOutcome::Found {
+                addresses,
+                authoritative: false,
+            };
         }
         return if unavailable {
             LookupOutcome::Unavailable
         } else {
-            LookupOutcome::Absent
+            LookupOutcome::Absent {
+                authoritative: false,
+            }
         };
     }
     if is_apiset_module_name(base_name) {
         let mut addresses = Vec::new();
         let mut unavailable = false;
         for module in modules {
-            match resolve_export_in_loaded(modules, module, cache, symbol, depth) {
-                LookupOutcome::Found(found) => {
+            // 全模块按符号名扫描同样是非权威启发式解析。
+            match resolve_export_in_loaded(modules, module, cache, symbol, depth, false) {
+                LookupOutcome::Found { addresses: found, .. } => {
                     for address in found {
                         if !addresses.contains(&address) {
                             addresses.push(address);
@@ -1072,17 +1123,22 @@ fn resolve_symbol_in_modules(
                         return LookupOutcome::Unavailable;
                     }
                 }
-                LookupOutcome::Absent => {}
+                LookupOutcome::Absent { .. } => {}
                 LookupOutcome::Unavailable => unavailable = true,
             }
         }
         if addresses.len() == 1 {
-            return LookupOutcome::Found(addresses);
+            return LookupOutcome::Found {
+                addresses,
+                authoritative: false,
+            };
         }
         return if unavailable {
             LookupOutcome::Unavailable
         } else {
-            LookupOutcome::Absent
+            LookupOutcome::Absent {
+                authoritative: false,
+            }
         };
     }
     LookupOutcome::Unavailable
@@ -1349,16 +1405,26 @@ fn check_iat_module(
             counts.exempt += 1;
             continue;
         }
-        let expected =
+        let (expected, authoritative) =
             match resolve_symbol_in_modules(modules, cache, import.module.as_bytes(), &lookup, 0) {
-                LookupOutcome::Found(addresses) => addresses,
-                LookupOutcome::Absent => Vec::new(),
+                LookupOutcome::Found {
+                    addresses,
+                    authoritative,
+                } => (addresses, authoritative),
+                LookupOutcome::Absent { authoritative } => (Vec::new(), authoritative),
                 LookupOutcome::Unavailable => {
                     counts.unknown += 1;
                     continue;
                 }
             };
-        match classify_iat_slot(slot, &expected, module_ranges, false, false) {
+        match classify_iat_slot(
+            slot,
+            &expected,
+            module_ranges,
+            false,
+            false,
+            authoritative,
+        ) {
             IatSlotVerdict::Verified => counts.verified += 1,
             IatSlotVerdict::Risk(_) => counts.risk += 1,
             IatSlotVerdict::Exempt => counts.exempt += 1,
@@ -1402,6 +1468,10 @@ pub fn eat() -> Option<u64> {
 ///
 /// 期望地址仍来自内存 EAT（已知残余风险：内存 EAT 与 IAT 同步篡改时本探针
 /// 单独无法发现，建议同时调用 [`eat`]）。未知/被跳过模块按不可判定计。
+///
+/// 通过静态候选表或全模块符号扫描解析的 API-set 契约结果视为非权威：槽值落在
+/// 已加载模块内但与期望地址不匹配时记为 `Unknown`（最终返回 `None`），不再误报
+/// 为 `Risk(Mismatch)`；槽值为 0 或落在所有已加载模块外仍按风险处理。
 #[poly]
 pub fn iat() -> Option<u64> {
     let Some(modules) = pe::enumerate_modules() else {
@@ -1813,44 +1883,88 @@ mod tests {
         let ranges = [(0x1000usize, 0x2000usize), (0x3000, 0x4000)];
         let expected = [0x1100usize];
         assert_eq!(
-            classify_iat_slot(0x1100, &expected, &ranges, false, false),
+            classify_iat_slot(0x1100, &expected, &ranges, false, false, true),
             IatSlotVerdict::Verified
         );
         assert_eq!(
-            classify_iat_slot(0x1104, &expected, &ranges, false, false),
+            classify_iat_slot(0x1104, &expected, &ranges, false, false, true),
             IatSlotVerdict::Risk(IatSlotRisk::SameModuleRedirect)
         );
         assert_eq!(
-            classify_iat_slot(0x3100, &expected, &ranges, false, false),
+            classify_iat_slot(0x3100, &expected, &ranges, false, false, true),
             IatSlotVerdict::Risk(IatSlotRisk::Mismatch)
         );
         assert_eq!(
-            classify_iat_slot(0x9000, &expected, &ranges, false, false),
+            classify_iat_slot(0x9000, &expected, &ranges, false, false, true),
             IatSlotVerdict::Risk(IatSlotRisk::OutsideModules)
         );
         assert_eq!(
-            classify_iat_slot(0, &expected, &ranges, false, false),
+            classify_iat_slot(0, &expected, &ranges, false, false, true),
             IatSlotVerdict::Risk(IatSlotRisk::Zero)
         );
         assert_eq!(
-            classify_iat_slot(0x9000, &expected, &ranges, true, false),
+            classify_iat_slot(0x9000, &expected, &ranges, true, false, true),
             IatSlotVerdict::Exempt
         );
         assert_eq!(
-            classify_iat_slot(0x9000, &expected, &ranges, false, true),
+            classify_iat_slot(0x9000, &expected, &ranges, false, true, true),
             IatSlotVerdict::Exempt
         );
         assert_eq!(
-            classify_iat_slot(0x1100, &[], &ranges, false, false),
+            classify_iat_slot(0x1100, &[], &ranges, false, false, true),
             IatSlotVerdict::Unknown
         );
         assert_eq!(
-            classify_iat_slot(0, &[], &ranges, false, false),
+            classify_iat_slot(0, &[], &ranges, false, false, true),
             IatSlotVerdict::Unknown
         );
         assert_eq!(
-            classify_iat_slot(0x9000, &[], &ranges, false, false),
+            classify_iat_slot(0x9000, &[], &ranges, false, false, true),
             IatSlotVerdict::Risk(IatSlotRisk::OutsideModules)
+        );
+    }
+
+    #[test]
+    fn non_authoritative_apiset_mismatch_is_unknown() {
+        let ranges = [(0x1000usize, 0x2000usize), (0x3000, 0x4000)];
+        let expected = [0x1100usize];
+        // 启发式 ApiSet 解析：槽值落在其它已加载模块内但期望不匹配 -> 不可判定。
+        assert_eq!(
+            classify_iat_slot(0x3100, &expected, &ranges, false, false, false),
+            IatSlotVerdict::Unknown
+        );
+        // 同模块内的非期望地址在非权威解析下也不直接报错误报。
+        assert_eq!(
+            classify_iat_slot(0x1104, &expected, &ranges, false, false, false),
+            IatSlotVerdict::Unknown
+        );
+        // 期望命中仍为通过。
+        assert_eq!(
+            classify_iat_slot(0x1100, &expected, &ranges, false, false, false),
+            IatSlotVerdict::Verified
+        );
+        // 0 或模块外地址在任何宿主解析下都不可能合法，仍按风险处理。
+        assert_eq!(
+            classify_iat_slot(0, &expected, &ranges, false, false, false),
+            IatSlotVerdict::Risk(IatSlotRisk::Zero)
+        );
+        assert_eq!(
+            classify_iat_slot(0x9000, &expected, &ranges, false, false, false),
+            IatSlotVerdict::Risk(IatSlotRisk::OutsideModules)
+        );
+        // 非权威解析返回空期望时：槽在模块内未知、模块外风险。
+        assert_eq!(
+            classify_iat_slot(0x1100, &[], &ranges, false, false, false),
+            IatSlotVerdict::Unknown
+        );
+        assert_eq!(
+            classify_iat_slot(0x9000, &[], &ranges, false, false, false),
+            IatSlotVerdict::Risk(IatSlotRisk::OutsideModules)
+        );
+        // 非权威不影响豁免语义。
+        assert_eq!(
+            classify_iat_slot(0x9000, &expected, &ranges, true, false, false),
+            IatSlotVerdict::Exempt
         );
     }
 
