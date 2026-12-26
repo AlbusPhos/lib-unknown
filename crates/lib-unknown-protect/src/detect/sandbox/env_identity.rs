@@ -196,8 +196,8 @@ fn system_hostname() -> Option<String> {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[poly]
 fn system_username() -> Option<String> {
+    // SAFETY: `GETUID` 为当前目标合法无参系统调用号，不触碰用户内存。
     let uid = unsafe {
-        // SAFETY: `GETUID` 为当前目标合法无参系统调用号，不触碰用户内存。
         lib_unknown_sys::syscall::syscall0(lib_unknown_sys::syscall::constants::GETUID) as u32
     };
     let passwd = lib_unknown_sys::fs::read_to_string(c"/etc/passwd").ok()?;
@@ -220,6 +220,7 @@ fn system_username() -> Option<String> {
     // SAFETY: `resolve_now` 仅在已加载镜像中查找导出；`getuid` 的 ABI 为
     // `uid_t getuid(void)`，与 `GetuidFn` 一致。
     let getuid = unsafe { lib_unknown_sys::resolve::resolve_now::<GetuidFn>(c"getuid") }?;
+    // SAFETY: `getuid` 已按 `uid_t getuid(void)` 的 C ABI 解析，无参数且无副作用。
     let uid = unsafe { getuid() };
     // SAFETY: 同上；`getpwuid` 的 ABI 为
     // `struct passwd *getpwuid(uid_t)`，与 `GetpwuidFn` 一致。
