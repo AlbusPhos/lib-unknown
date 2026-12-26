@@ -5,7 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use lib_unknown_hide::hide_bytes;
+use lib_unknown_hide::hide_bytes_lazy;
 use lib_unknown_lock::Mutex;
 use lib_unknown_polymorphism::poly;
 
@@ -156,28 +156,91 @@ fn has_injection_keyword(path: &str) -> bool {
         return false;
     }
     let candidate = basename.as_bytes();
+    hide_bytes_lazy!(
+        static KW_FRIDA_AGENT = b"frida-agent";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_GADGET = b"frida-gadget";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_SERVER = b"frida-server";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_INJECT = b"frida-inject";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_HELPER = b"frida-helper";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA = b"frida";
+    );
+    hide_bytes_lazy!(
+        static KW_LINJECTOR = b"linjector";
+    );
+    hide_bytes_lazy!(
+        static KW_MEMFD_FRIDA = b"memfd:frida";
+    );
+    hide_bytes_lazy!(
+        static KW_GUM_JS = b"gum-js";
+    );
+    hide_bytes_lazy!(
+        static KW_GADGET_SO = b"gadget.so";
+    );
+    hide_bytes_lazy!(
+        static KW_XPOSED = b"xposed";
+    );
+    hide_bytes_lazy!(
+        static KW_LSPOSED = b"lsposed";
+    );
+    hide_bytes_lazy!(
+        static KW_EDXPOSED = b"edxposed";
+    );
+    hide_bytes_lazy!(
+        static KW_MAGISK = b"magisk";
+    );
+    hide_bytes_lazy!(
+        static KW_RIRU = b"riru";
+    );
+    hide_bytes_lazy!(
+        static KW_ZYGISK = b"zygisk";
+    );
+    hide_bytes_lazy!(
+        static KW_SANDHOOK = b"sandhook";
+    );
+    hide_bytes_lazy!(
+        static KW_XHOOK = b"xhook";
+    );
+    hide_bytes_lazy!(
+        static KW_SUBSTRATE = b"substrate";
+    );
+    hide_bytes_lazy!(
+        static KW_QEMU = b"qemu";
+    );
+    hide_bytes_lazy!(
+        static KW_VALGRIND = b"valgrind";
+    );
     let keywords: [&[u8]; 21] = [
-        &hide_bytes!(b"frida-agent")[..],
-        &hide_bytes!(b"frida-gadget")[..],
-        &hide_bytes!(b"frida-server")[..],
-        &hide_bytes!(b"frida-inject")[..],
-        &hide_bytes!(b"frida-helper")[..],
-        &hide_bytes!(b"frida")[..],
-        &hide_bytes!(b"linjector")[..],
-        &hide_bytes!(b"memfd:frida")[..],
-        &hide_bytes!(b"gum-js")[..],
-        &hide_bytes!(b"gadget.so")[..],
-        &hide_bytes!(b"xposed")[..],
-        &hide_bytes!(b"lsposed")[..],
-        &hide_bytes!(b"edxposed")[..],
-        &hide_bytes!(b"magisk")[..],
-        &hide_bytes!(b"riru")[..],
-        &hide_bytes!(b"zygisk")[..],
-        &hide_bytes!(b"sandhook")[..],
-        &hide_bytes!(b"xhook")[..],
-        &hide_bytes!(b"substrate")[..],
-        &hide_bytes!(b"qemu")[..],
-        &hide_bytes!(b"valgrind")[..],
+        &KW_FRIDA_AGENT[..],
+        &KW_FRIDA_GADGET[..],
+        &KW_FRIDA_SERVER[..],
+        &KW_FRIDA_INJECT[..],
+        &KW_FRIDA_HELPER[..],
+        &KW_FRIDA[..],
+        &KW_LINJECTOR[..],
+        &KW_MEMFD_FRIDA[..],
+        &KW_GUM_JS[..],
+        &KW_GADGET_SO[..],
+        &KW_XPOSED[..],
+        &KW_LSPOSED[..],
+        &KW_EDXPOSED[..],
+        &KW_MAGISK[..],
+        &KW_RIRU[..],
+        &KW_ZYGISK[..],
+        &KW_SANDHOOK[..],
+        &KW_XHOOK[..],
+        &KW_SUBSTRATE[..],
+        &KW_QEMU[..],
+        &KW_VALGRIND[..],
     ];
     keywords
         .iter()
@@ -188,13 +251,31 @@ fn has_injection_keyword(path: &str) -> bool {
 #[poly]
 fn has_android_named_page(path: &str) -> bool {
     let candidate = strip_deleted_suffix(path).as_bytes();
+    hide_bytes_lazy!(
+        static NP_BYTEHOOK_PLT = b"bytehook-plt-trampolines";
+    );
+    hide_bytes_lazy!(
+        static NP_BYTEHOOK_STACK = b"bytehook-stack";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_ENTER = b"shadowhook-enter";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_HUB_TRAMPO = b"shadowhook-hub-trampo";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_HUB_STACK = b"shadowhook-hub-stack";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_ISLAND = b"shadowhook-island";
+    );
     let names: [&[u8]; 6] = [
-        &hide_bytes!(b"bytehook-plt-trampolines")[..],
-        &hide_bytes!(b"bytehook-stack")[..],
-        &hide_bytes!(b"shadowhook-enter")[..],
-        &hide_bytes!(b"shadowhook-hub-trampo")[..],
-        &hide_bytes!(b"shadowhook-hub-stack")[..],
-        &hide_bytes!(b"shadowhook-island")[..],
+        &NP_BYTEHOOK_PLT[..],
+        &NP_BYTEHOOK_STACK[..],
+        &NP_SHADOWHOOK_ENTER[..],
+        &NP_SHADOWHOOK_HUB_TRAMPO[..],
+        &NP_SHADOWHOOK_HUB_STACK[..],
+        &NP_SHADOWHOOK_ISLAND[..],
     ];
     names
         .iter()

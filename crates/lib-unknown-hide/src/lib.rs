@@ -5,6 +5,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 /// 在编译期生成一个由内部种子、调用位置与调用序号共同派生的伪随机整数。
 ///
 /// 支持 `const_random!()`（默认 `u64`）、`const_random!(Type)` 与
@@ -103,6 +106,52 @@ macro_rules! hide_bytes {
     }};
 }
 
+/// 声明或构造一个首次解引用时才由 [`hide_bytes!`] 解密还原的字节惰性容器。
+///
+/// 需要启用 `"hide-lazy"` 特性。支持两种形式：
+///
+/// - 表达式形式返回 `LazyLock<[u8; N]>`（通常用于 `static` 绑定，避免每次
+///   调用都重新创建并解密）；
+/// - `static` 声明形式直接生成 `static NAME: LazyLock<[u8; N]>`，首次访问后
+///   明文会驻留于全局静态内存中。
+///
+/// # Examples
+///
+/// ```rust
+/// # #[cfg(feature = "hide-lazy")]
+/// # fn main() {
+/// use lib_unknown_hide::hide_bytes_lazy;
+///
+/// lib_unknown_hide::hide_bytes_lazy!(
+///     static KEYWORD = b"frida";
+/// );
+/// let lazy = hide_bytes_lazy!(b"hello");
+/// assert_eq!(&lazy[..], b"hello");
+/// assert_eq!(&KEYWORD[..], b"frida");
+/// # }
+/// # #[cfg(not(feature = "hide-lazy"))]
+/// # fn main() {}
+/// ```
+#[cfg(feature = "hide-lazy")]
+#[macro_export]
+macro_rules! hide_bytes_lazy {
+    (
+        $(#[$meta:meta])*
+        $vis:vis static $name:ident = $lit:literal $(;)?
+    ) => {
+        $(#[$meta])*
+        $vis static $name: $crate::lazy::LazyLock<[u8; {
+            const __SRC: &[u8] = $lit;
+            __SRC.len()
+        }]> = $crate::hide_bytes_lazy!($lit);
+    };
+    ($lit:literal) => {{
+        const __SRC: &[u8] = $lit;
+        const __LEN: usize = __SRC.len();
+        $crate::lazy::LazyLock::<[u8; __LEN]>::new(|| $crate::hide_bytes!($lit))
+    }};
+}
+
 /// 声明一个以 [`hide_array!`] 初始化、首次访问才还原的 `static LazyLock<[T; N]>`。
 ///
 /// 需要启用 `"hide-lazy"` 特性。
@@ -160,5 +209,43 @@ mod tests {
     #[test]
     fn hide_bytes_works_in_static_items() {
         assert_eq!(&HIDDEN, b"hello");
+    }
+
+    #[cfg(feature = "hide-lazy")]
+    #[test]
+    fn hide_bytes_lazy_expression_and_static_forms() {
+        let lazy = crate::hide_bytes_lazy!(b"hello");
+        assert_eq!(&lazy[..], b"hello");
+        let empty = crate::hide_bytes_lazy!(b"");
+        assert!(empty.is_empty());
+
+        crate::hide_bytes_lazy!(
+            /// 静态声明形式。
+            static STATIC_BYTES = b"static-hidden";
+        );
+        assert_eq!(&STATIC_BYTES[..], b"static-hidden");
+        let long = crate::hide_bytes_lazy!(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        assert_eq!(long.len(), 320);
+        assert_eq!(&long[..16], b"0123456789abcdef");
+        assert_eq!(&long[256..], &long[..64]);
+    }
+
+    #[cfg(feature = "hide-lazy")]
+    #[test]
+    fn hide_bytes_lazy_is_thread_safe_for_first_access() {
+        crate::hide_bytes_lazy!(
+            static SHARED = b"concurrent-secret";
+        );
+        let mut handles = std::vec::Vec::new();
+        for _ in 0..8 {
+            handles.push(std::thread::spawn(|| {
+                for _ in 0..32 {
+                    assert_eq!(&SHARED[..], b"concurrent-secret");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker");
+        }
     }
 }

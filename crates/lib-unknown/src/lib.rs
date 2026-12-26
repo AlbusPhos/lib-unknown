@@ -15,7 +15,7 @@ pub use lib_unknown_hide::{const_random, hide_array, hide_bytes};
 pub use lib_unknown_polymorphism as polymorphism;
 
 #[cfg(feature = "lock")]
-pub use lib_unknown_hide::hide_array_lazy;
+pub use lib_unknown_hide::{hide_array_lazy, hide_bytes_lazy};
 #[cfg(feature = "lock")]
 pub use lib_unknown_lock as lazy;
 

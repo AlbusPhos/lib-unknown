@@ -3,7 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use lib_unknown_hide::hide_bytes;
+use lib_unknown_hide::hide_bytes_lazy;
 
 use super::super::contracts::{MemoryRegion, Perms};
 use super::super::unix::maps_parser::parse_map_line;
@@ -83,31 +83,34 @@ pub fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
 #[lib_unknown_polymorphism::poly]
 pub fn named_page_of(path: &str) -> Option<NamedPage> {
     let inner = bracket_inner(path)?;
+    hide_bytes_lazy!(
+        static NP_BYTEHOOK_PLT = b"bytehook-plt-trampolines";
+    );
+    hide_bytes_lazy!(
+        static NP_BYTEHOOK_STACK = b"bytehook-stack";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_ENTER = b"shadowhook-enter";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_HUB_TRAMPO = b"shadowhook-hub-trampo";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_HUB_STACK = b"shadowhook-hub-stack";
+    );
+    hide_bytes_lazy!(
+        static NP_SHADOWHOOK_ISLAND = b"shadowhook-island";
+    );
     let names: [(NamedPage, &[u8]); 6] = [
-        (
-            NamedPage::ByteHookPltTrampolines,
-            &hide_bytes!(b"bytehook-plt-trampolines")[..],
-        ),
-        (
-            NamedPage::ByteHookStack,
-            &hide_bytes!(b"bytehook-stack")[..],
-        ),
-        (
-            NamedPage::ShadowHookEnter,
-            &hide_bytes!(b"shadowhook-enter")[..],
-        ),
+        (NamedPage::ByteHookPltTrampolines, &NP_BYTEHOOK_PLT[..]),
+        (NamedPage::ByteHookStack, &NP_BYTEHOOK_STACK[..]),
+        (NamedPage::ShadowHookEnter, &NP_SHADOWHOOK_ENTER[..]),
         (
             NamedPage::ShadowHookHubTrampo,
-            &hide_bytes!(b"shadowhook-hub-trampo")[..],
+            &NP_SHADOWHOOK_HUB_TRAMPO[..],
         ),
-        (
-            NamedPage::ShadowHookHubStack,
-            &hide_bytes!(b"shadowhook-hub-stack")[..],
-        ),
-        (
-            NamedPage::ShadowHookIsland,
-            &hide_bytes!(b"shadowhook-island")[..],
-        ),
+        (NamedPage::ShadowHookHubStack, &NP_SHADOWHOOK_HUB_STACK[..]),
+        (NamedPage::ShadowHookIsland, &NP_SHADOWHOOK_ISLAND[..]),
     ];
     names
         .iter()
@@ -118,8 +121,11 @@ pub fn named_page_of(path: &str) -> Option<NamedPage> {
 #[lib_unknown_polymorphism::poly]
 fn bracket_inner(path: &str) -> Option<&[u8]> {
     let bytes = path.trim().as_bytes();
-    let prefix = hide_bytes!(b"[anon:");
-    let rest = if let Some(rest) = bytes.strip_prefix(&prefix[..]) {
+    hide_bytes_lazy!(
+        static ANON_PREFIX = b"[anon:";
+    );
+    let prefix = &ANON_PREFIX[..];
+    let rest = if let Some(rest) = bytes.strip_prefix(prefix) {
         rest
     } else {
         bytes.strip_prefix(b"[")?
@@ -142,9 +148,12 @@ pub fn has_named_pages(regions: &[MemoryRegion]) -> bool {
 /// 将 `(deleted)` 后缀与主体路径分开。
 #[lib_unknown_polymorphism::poly]
 fn split_deleted(path: &str) -> (&str, bool) {
-    let suffix = hide_bytes!(b" (deleted)");
+    hide_bytes_lazy!(
+        static DELETED_SUFFIX = b" (deleted)";
+    );
+    let suffix = &DELETED_SUFFIX[..];
     let bytes = path.as_bytes();
-    match bytes.strip_suffix(&suffix[..]) {
+    match bytes.strip_suffix(suffix) {
         Some(stripped) => {
             // 后缀均为 ASCII，切分点必然位于 UTF-8 字符边界。
             let len = stripped.len();
@@ -202,53 +211,125 @@ fn contains_keyword(haystack: &[u8], needles: &[&[u8]]) -> bool {
 /// basename 是否命中已知框架关键词。
 #[lib_unknown_polymorphism::poly]
 fn known_framework_keyword(base: &[u8]) -> bool {
+    hide_bytes_lazy!(
+        static KW_FRIDA_AGENT = b"frida-agent";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_GADGET = b"frida-gadget";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_SERVER = b"frida-server";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_INJECT = b"frida-inject";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_HELPER = b"frida-helper";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA = b"frida";
+    );
+    hide_bytes_lazy!(
+        static KW_MEMFD_FRIDA = b"memfd:frida";
+    );
+    hide_bytes_lazy!(
+        static KW_GUM_JS = b"gum-js";
+    );
+    hide_bytes_lazy!(
+        static KW_GADGET_SO = b"gadget.so";
+    );
+    hide_bytes_lazy!(
+        static KW_LINJECTOR = b"linjector";
+    );
+    hide_bytes_lazy!(
+        static KW_ZYGISK = b"zygisk";
+    );
+    hide_bytes_lazy!(
+        static KW_LSPOSED = b"lsposed";
+    );
+    hide_bytes_lazy!(
+        static KW_XPOSED = b"xposed";
+    );
+    hide_bytes_lazy!(
+        static KW_RIRU = b"riru";
+    );
+    hide_bytes_lazy!(
+        static KW_MAGISK = b"magisk";
+    );
+    hide_bytes_lazy!(
+        static KW_SUBSTRATE = b"substrate";
+    );
+    hide_bytes_lazy!(
+        static KW_BYTEHOOK = b"bytehook";
+    );
+    hide_bytes_lazy!(
+        static KW_SHADOWHOOK = b"shadowhook";
+    );
+    hide_bytes_lazy!(
+        static KW_DOBBY = b"dobby";
+    );
+    hide_bytes_lazy!(
+        static KW_SANDHOOK = b"sandhook";
+    );
+    hide_bytes_lazy!(
+        static KW_XHOOK = b"xhook";
+    );
     let keywords: [&[u8]; 20] = [
-        &hide_bytes!(b"frida-agent")[..],
-        &hide_bytes!(b"frida-gadget")[..],
-        &hide_bytes!(b"frida-server")[..],
-        &hide_bytes!(b"frida-inject")[..],
-        &hide_bytes!(b"frida-helper")[..],
-        &hide_bytes!(b"frida")[..],
-        &hide_bytes!(b"memfd:frida")[..],
-        &hide_bytes!(b"gum-js")[..],
-        &hide_bytes!(b"gadget.so")[..],
-        &hide_bytes!(b"linjector")[..],
-        &hide_bytes!(b"zygisk")[..],
-        &hide_bytes!(b"lsposed")[..],
-        &hide_bytes!(b"xposed")[..],
-        &hide_bytes!(b"riru")[..],
-        &hide_bytes!(b"magisk")[..],
-        &hide_bytes!(b"substrate")[..],
-        &hide_bytes!(b"bytehook")[..],
-        &hide_bytes!(b"shadowhook")[..],
-        &hide_bytes!(b"dobby")[..],
-        &hide_bytes!(b"sandhook")[..],
+        &KW_FRIDA_AGENT[..],
+        &KW_FRIDA_GADGET[..],
+        &KW_FRIDA_SERVER[..],
+        &KW_FRIDA_INJECT[..],
+        &KW_FRIDA_HELPER[..],
+        &KW_FRIDA[..],
+        &KW_MEMFD_FRIDA[..],
+        &KW_GUM_JS[..],
+        &KW_GADGET_SO[..],
+        &KW_LINJECTOR[..],
+        &KW_ZYGISK[..],
+        &KW_LSPOSED[..],
+        &KW_XPOSED[..],
+        &KW_RIRU[..],
+        &KW_MAGISK[..],
+        &KW_SUBSTRATE[..],
+        &KW_BYTEHOOK[..],
+        &KW_SHADOWHOOK[..],
+        &KW_DOBBY[..],
+        &KW_SANDHOOK[..],
     ];
-    contains_keyword(base, &keywords) || contains_keyword(base, &[&hide_bytes!(b"xhook")[..]])
+    contains_keyword(base, &keywords) || contains_keyword(base, &[&KW_XHOOK[..]])
 }
 
 /// 是否为精确的 `memfd:jit-cache` basename（大小写不敏感，不含前缀别名）。
 #[lib_unknown_polymorphism::poly]
 fn is_jit_cache(base: &[u8]) -> bool {
-    let exact = hide_bytes!(b"memfd:jit-cache");
-    base.eq_ignore_ascii_case(&exact)
+    hide_bytes_lazy!(
+        static EXACT = b"memfd:jit-cache";
+    );
+    let exact = &EXACT[..];
+    base.eq_ignore_ascii_case(exact)
 }
 
 /// 是否为 `memfd:` 的 basename。
 #[lib_unknown_polymorphism::poly]
 fn is_memfd(base: &[u8]) -> bool {
-    let prefix = hide_bytes!(b"memfd:");
-    base.len() >= prefix.len() && base[..prefix.len()].eq_ignore_ascii_case(&prefix)
+    hide_bytes_lazy!(
+        static MEMFD_PREFIX = b"memfd:";
+    );
+    let prefix = &MEMFD_PREFIX[..];
+    base.len() >= prefix.len() && base[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 /// 是否为 `memfd:frida-helper` 的 basename。
 #[lib_unknown_polymorphism::poly]
 fn is_frida_helper(base: &[u8]) -> bool {
-    let needle = hide_bytes!(b"frida-helper");
+    hide_bytes_lazy!(
+        static FRIDA_HELPER_NEEDLE = b"frida-helper";
+    );
+    let needle = &FRIDA_HELPER_NEEDLE[..];
     base.len() >= needle.len()
         && base
             .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(&needle))
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 是否为精确的 ART / Dalvik JIT 匿名映射名单成员。
@@ -266,9 +347,15 @@ fn is_dalvik_jit_allowlisted(path: &str) -> bool {
 fn is_shared_pseudo_file(path: &str) -> bool {
     let bytes = path.as_bytes();
     let trimmed = bytes.strip_prefix(b"/").unwrap_or(bytes);
-    let ashmem = hide_bytes!(b"dev/ashmem");
-    let zero = hide_bytes!(b"dev/zero");
-    trimmed.starts_with(&ashmem) || trimmed.starts_with(&zero)
+    hide_bytes_lazy!(
+        static ASHMEM_PREFIX = b"dev/ashmem";
+    );
+    hide_bytes_lazy!(
+        static ZERO_PREFIX = b"dev/zero";
+    );
+    let ashmem = &ASHMEM_PREFIX[..];
+    let zero = &ZERO_PREFIX[..];
+    trimmed.starts_with(ashmem) || trimmed.starts_with(zero)
 }
 
 /// 判定单个映射条目的风险类别（自身路径、JIT 与匿名 rwxp 均按规则处理）。

@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use lib_unknown_hide::hide_bytes;
+use lib_unknown_hide::hide_bytes_lazy;
 use lib_unknown_polymorphism::poly;
 
 use crate::detect::util::contains_ignore_ascii_case;
@@ -53,21 +53,63 @@ pub(crate) fn fd_target_is_suspicious(target: &[u8]) -> bool {
     if basename.is_empty() {
         return false;
     }
+    hide_bytes_lazy!(
+        static KW_FRIDA_HELPER = b"frida-helper";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_AGENT = b"frida-agent";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_GADGET = b"frida-gadget";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_SERVER = b"frida-server";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA_INJECT = b"frida-inject";
+    );
+    hide_bytes_lazy!(
+        static KW_FRIDA = b"frida";
+    );
+    hide_bytes_lazy!(
+        static KW_GADGET = b"gadget";
+    );
+    hide_bytes_lazy!(
+        static KW_LINJECTOR = b"linjector";
+    );
+    hide_bytes_lazy!(
+        static KW_MEMFD_FRIDA = b"memfd:frida";
+    );
+    hide_bytes_lazy!(
+        static KW_GUM_JS = b"gum-js";
+    );
+    hide_bytes_lazy!(
+        static KW_XPOSED = b"xposed";
+    );
+    hide_bytes_lazy!(
+        static KW_MAGISK = b"magisk";
+    );
+    hide_bytes_lazy!(
+        static KW_ZYGISK = b"zygisk";
+    );
+    hide_bytes_lazy!(
+        static KW_SUBSTRATE = b"substrate";
+    );
     let keywords: [&[u8]; 14] = [
-        &hide_bytes!(b"frida-helper")[..],
-        &hide_bytes!(b"frida-agent")[..],
-        &hide_bytes!(b"frida-gadget")[..],
-        &hide_bytes!(b"frida-server")[..],
-        &hide_bytes!(b"frida-inject")[..],
-        &hide_bytes!(b"frida")[..],
-        &hide_bytes!(b"gadget")[..],
-        &hide_bytes!(b"linjector")[..],
-        &hide_bytes!(b"memfd:frida")[..],
-        &hide_bytes!(b"gum-js")[..],
-        &hide_bytes!(b"xposed")[..],
-        &hide_bytes!(b"magisk")[..],
-        &hide_bytes!(b"zygisk")[..],
-        &hide_bytes!(b"substrate")[..],
+        &KW_FRIDA_HELPER[..],
+        &KW_FRIDA_AGENT[..],
+        &KW_FRIDA_GADGET[..],
+        &KW_FRIDA_SERVER[..],
+        &KW_FRIDA_INJECT[..],
+        &KW_FRIDA[..],
+        &KW_GADGET[..],
+        &KW_LINJECTOR[..],
+        &KW_MEMFD_FRIDA[..],
+        &KW_GUM_JS[..],
+        &KW_XPOSED[..],
+        &KW_MAGISK[..],
+        &KW_ZYGISK[..],
+        &KW_SUBSTRATE[..],
     ];
     keywords
         .iter()
