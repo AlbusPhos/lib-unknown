@@ -25,6 +25,7 @@
 - `lib-unknown-protect` 语义调整与文档同步：`unexpected_libs` 需显式 `init_baseline()`；`windows::exports::export_prologue` 的扫描预算/导出截断改为返回 `None`（不再视作风险，同时提高导出预算）；Windows `hardware_breakpoints` 改用 `NtGetContextThread` 读取当前线程调试寄存器并支持并发；Linux/Android GOT/PLT/完整性探针处理 IFUNC/`IRELATIVE`/隐藏版本符号及 btrfs dev 失配；统一说明 `None` 表示无法判定（不代表通过或风险），并补全探针语义与误报边界文档。
 - `examples/report.rs` 移除 `synthetic.pattern.*` 合成探针，区分仅串行探针与不可判定结果，不再将契约性 `None` 误判为并发 DIFF；性能计时提示使用 `--release`。
 - `lib-unknown-protect` 内部收敛重复实现：合并 Windows 系统 DLL 加载器、固件表读取与 ACPI 校验、`/proc` 有界读取与 maps/smaps 解析、ASCII/宽字符匹配工具、Windows hook 内存/导出辅助、WMF COM 样板及测试临时夹具，不改变公开 API。
+- `lib-unknown-protect`：`hypervisor_signature` 对 CPUID 厂商串 `Microsoft Hv` 直接判通过（消除 VBS/HVCI 开启的 Windows 真机误报；Hyper-V 虚拟机 guest 改由 `dmi_fingerprint`、`windows_acpi_*` 等其它探针识别）；Windows `iat` 对静态候选表/全模块扫描推断的 API-set 解析按非权威处理，槽值落在已加载模块内但不匹配期望时改记为未知并最终返回 `None`。
 
 ### Fixed
 - 修复 `unexpected_libs` / `init_baseline` / `reset_baseline` 在锁竞争时返回 `None` 或静默残留旧基线的问题：比较改为锁内复制基线快照、锁外读取 maps，初始化/重置使用阻塞短临界区锁。
@@ -32,6 +33,9 @@
 - 修复 Linux/Android `got` / `plt_got*` / `integrity` 在主流 glibc（IFUNC/`IRELATIVE`、隐藏版本符号）与 btrfs 子卷 dev 号失配环境下恒 `None` 的假阴性；复用 `/proc/self/mem` 句柄、增加 `got` 页缓存并优化读取吞吐。
 - 加固 `detect::hook`、`detect::dbg`、`detect::vm` 与 `protect-sandbox` 探针：Unix 有界读取/文件身份校验/核心视图风险编码与 Dalvik/JIT 精确豁免；Windows 导出/导入/内存扫描边界、三态查找与 ApiSet/WOW64/重定位/GuardCF/HotPatch 处理；Linux 全线程跟踪检测与 `ptrace_traceme` 超时回收；pattern 边界、框架歧义与 trampoline 校验；CPUID/DMI/SMBIOS/ACPI/PCI/x87/AVX/BT/LSE 门控与状态恢复；WMF 使用系统熵、用户私有临时目录私有随机子目录独占文件与 COM RAII 清理；`clock_drift` 修正无效样本、重试与墙钟容差。
 - 修正 `lib-unknown-protect` 的 `alloc` 弱转发、MSRV 1.92 与严格 Clippy 下的 SAFETY 注释/公开文档/`# Safety` 契约及 README 示例；修复 Windows 32 位 `SYSTEM_INFO` 尺寸断言、`PathBuf` 的 `FromStr`、Clippy `map_or`、32 位地址范围 maps/smaps 夹具与 AArch64 `insn_aarch64` 导入问题；扩充 `ScanState`、夹具解析、pattern、ACPI/CPUID/DMI/设备、显式基线契约与 WMF 等回归测试。
+- 修复 `lib-unknown-protect` WMF 探针 `ProbeFile` 在交给 `MFCreateSinkWriterFromURL` 前仍持有写句柄导致的 `ERROR_SHARING_VIOLATION`（`0x80070020`，Windows 硬件编码管线恒失败）回归：独占创建后立即关闭探针文件句柄；补齐 `IMFSinkWriterVtbl::NotifyEndOfSegment` 槽位并新增 Windows 句柄关闭回归测试。
+- 修复 `lib-unknown-protect` Windows `text_integrity` / `export_prologue` 将 Windows 11 24H2+ 系统 DLL `fothk` 节加载期合法跳板重定向误报为 `risk` 的问题：新增 `windows::fothk` 严格布局与目标白名单校验（同模块可执行节或已加载模块映像尾 SCPCFG 扩展页），非法目标/布局改动仍回退逐字节比较。
+- 修复 `lib-unknown-protect` Windows `iat` 在 Windows 11 25H2 上将 `api-ms-win-security-base-*` 等 API-set 契约实际宿主 `KERNELBASE.dll` 与静态候选 `advapi32.dll` 不一致误报为 `Mismatch` 的问题：启发式 API-set 解析不匹配且槽值位于已加载模块内时改记为未知并返回 `None`。
 
 ## [0.9.1] - 2026-12-22
 
