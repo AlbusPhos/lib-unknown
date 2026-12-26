@@ -96,8 +96,10 @@ mod imp {
     use lib_unknown_sys::os::unix::fd::{lseek, read};
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_NOFOLLOW, SEEK_SET};
 
-    use crate::detect::hook::linux::smaps::{MapEntry, read_process_memory, read_self_maps};
-    use crate::detect::unix_procfs::{FileIdentity, errno_of};
+    use crate::detect::hook::linux::smaps::{
+        MapEntry, read_process_memory, read_process_memory_with, read_self_maps,
+    };
+    use crate::detect::unix_procfs::{FileIdentity, ProcMem, errno_of};
 
     /// Linux / Android 上 `EINTR` 的稳定数值。
     const EINTR: isize = 4;
@@ -279,6 +281,7 @@ mod imp {
         path: &[u8],
         region_indices: &[usize],
         maps: &[MapEntry],
+        mem: &ProcMem,
         total_compared: &mut usize,
     ) -> DiffOutcome {
         let Some(disk_file) = open_disk_file(path) else {
@@ -438,7 +441,7 @@ mod imp {
                     }
                 }
                 let mut memory = vec![0u8; chunk_len];
-                if read_process_memory(addr, &mut memory, maps).is_none() {
+                if read_process_memory_with(mem, addr, &mut memory, maps).is_none() {
                     return DiffOutcome::Undecidable;
                 }
                 let Some(disk) = raw.get(file_start + offset..file_start + offset + chunk_len)
@@ -486,6 +489,9 @@ mod imp {
         if overflow {
             return Some(encode_pass(false));
         }
+        let Some(mem) = ProcMem::open_self() else {
+            return None;
+        };
         let mut inconclusive = false;
         let mut compared_any = false;
         let mut total_compared = 0usize;
@@ -494,6 +500,7 @@ mod imp {
                 &module.path,
                 &module.region_indices,
                 &maps,
+                &mem,
                 &mut total_compared,
             ) {
                 DiffOutcome::Clean => compared_any = true,

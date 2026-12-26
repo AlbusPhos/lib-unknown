@@ -348,6 +348,7 @@ mod platform {
     use super::*;
     use alloc::collections::BTreeMap;
     use alloc::vec;
+    use core::cell::RefCell;
     use core::ffi::CStr;
 
     use lib_unknown_sys::os::unix::abi::RawFd;
@@ -407,6 +408,13 @@ mod platform {
 
     struct ProcMem {
         fd: RawFd,
+        page: RefCell<PageCache>,
+    }
+
+    struct PageCache {
+        base: usize,
+        data: [u8; 4096],
+        valid: bool,
     }
 
     impl ProcMem {
@@ -415,22 +423,25 @@ mod platform {
             let path_bytes = hide_bytes!(b"/proc/self/mem\0");
             let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
             let fd = open(path, O_RDONLY | O_CLOEXEC, 0).ok()?;
-            Some(Self { fd })
+            Some(Self {
+                fd,
+                page: RefCell::new(PageCache {
+                    base: 0,
+                    data: [0u8; 4096],
+                    valid: false,
+                }),
+            })
         }
 
         #[poly]
-        fn read_word(&self, addr: usize, word_size: usize) -> Option<u64> {
-            if word_size != 4 && word_size != 8 {
-                return None;
-            }
+        fn read_direct(&self, addr: usize, word_size: usize, out: &mut [u8]) -> Option<()> {
             let offset = isize::try_from(addr).ok()?;
             lseek(self.fd, offset, SEEK_SET).ok()?;
-            let mut buffer = [0u8; 8];
             let mut filled = 0usize;
             while filled < word_size {
                 let mut retries = 0usize;
                 let count = loop {
-                    match read(self.fd, &mut buffer[filled..word_size]) {
+                    match read(self.fd, &mut out[filled..word_size]) {
                         Ok(count) => break count,
                         Err(error) if errno_of(&error) == 4 && retries < 16 => {
                             retries += 1;
@@ -443,6 +454,76 @@ mod platform {
                     return None;
                 }
                 filled = filled.checked_add(count)?;
+            }
+            Some(())
+        }
+
+        #[poly]
+        fn fill_page(&self, page_base: usize) -> Option<()> {
+            let offset = isize::try_from(page_base).ok()?;
+            lseek(self.fd, offset, SEEK_SET).ok()?;
+            let mut cache = self.page.borrow_mut();
+            let mut filled = 0usize;
+            while filled < cache.data.len() {
+                let mut retries = 0usize;
+                let count = loop {
+                    match read(self.fd, &mut cache.data[filled..]) {
+                        Ok(count) => break count,
+                        Err(error) if errno_of(&error) == 4 && retries < 16 => {
+                            retries += 1;
+                            continue;
+                        }
+                        Err(_) => {
+                            cache.valid = false;
+                            return None;
+                        }
+                    }
+                };
+                if count == 0 {
+                    break;
+                }
+                filled = filled.checked_add(count)?;
+            }
+            if filled < cache.data.len() {
+                cache.valid = false;
+                return None;
+            }
+            cache.base = page_base;
+            cache.valid = true;
+            Some(())
+        }
+
+        #[poly]
+        fn read_word(&self, addr: usize, word_size: usize) -> Option<u64> {
+            if word_size != 4 && word_size != 8 {
+                return None;
+            }
+            let page_base = addr & !0xfff;
+            let offset_in_page = addr - page_base;
+            let mut buffer = [0u8; 8];
+            if offset_in_page + word_size <= 4096 {
+                let needs_fill = {
+                    let cache = self.page.borrow();
+                    !cache.valid || cache.base != page_base
+                };
+                if needs_fill {
+                    let _ = self.fill_page(page_base);
+                }
+                let mut hit = false;
+                {
+                    let cache = self.page.borrow();
+                    if cache.valid && cache.base == page_base {
+                        buffer[..word_size].copy_from_slice(
+                            &cache.data[offset_in_page..offset_in_page + word_size],
+                        );
+                        hit = true;
+                    }
+                }
+                if !hit {
+                    self.read_direct(addr, word_size, &mut buffer)?;
+                }
+            } else {
+                self.read_direct(addr, word_size, &mut buffer)?;
             }
             let mut value = 0u64;
             for (index, &byte) in buffer[..word_size].iter().enumerate() {

@@ -197,7 +197,7 @@ mod runtime {
     use super::super::maps;
     use super::*;
     use crate::detect::hook::contracts::MemoryRegion;
-    use crate::detect::unix_procfs::FileIdentity;
+    use crate::detect::unix_procfs::{FileIdentity, ProcMem};
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -357,13 +357,17 @@ mod runtime {
             .iter()
             .find_map(|module| image_arch(&module.image))?;
         let definitions = collect_definitions(&modules);
+        let Some(mem) = ProcMem::open_self() else {
+            return None;
+        };
         let mut grouped: BTreeMap<Vec<u8>, Vec<SlotObservation>> = BTreeMap::new();
         let mut undecidable = parse_undecidable;
         for module in &modules {
             if !obs_paths.iter().any(|path| path == &module.path) {
                 continue;
             }
-            let outcome = observe_module(module, &modules, &scanned.regions, &definitions, arch);
+            let outcome =
+                observe_module(module, &modules, &scanned.regions, &definitions, &mem, arch);
             undecidable |= outcome.undecidable;
             for (name, observation) in outcome.observations {
                 grouped.entry(name).or_default().push(observation);
@@ -634,6 +638,7 @@ mod runtime {
         modules: &[ParsedModule],
         regions: &[MemoryRegion],
         definitions: &BTreeMap<Vec<u8>, Vec<Definition>>,
+        mem: &ProcMem,
         arch: Arch,
     ) -> ObserveOutcome {
         let mut outcome = ObserveOutcome {
@@ -696,7 +701,7 @@ mod runtime {
                 outcome.undecidable = true;
                 continue;
             }
-            let Some(observed_raw) = read_slot(slot_addr, slot_size) else {
+            let Some(observed_raw) = read_slot(mem, slot_addr, slot_size) else {
                 outcome.undecidable = true;
                 continue;
             };
@@ -833,12 +838,12 @@ mod runtime {
 
     /// 通过 `/proc/self/mem` 读取 GOT 槽中的机器字。
     #[lib_unknown_polymorphism::poly]
-    fn read_slot(addr: usize, size: usize) -> Option<usize> {
+    fn read_slot(mem: &ProcMem, addr: usize, size: usize) -> Option<usize> {
         if size != 4 && size != 8 {
             return None;
         }
         let mut buffer = [0u8; 8];
-        crate::detect::unix_procfs::read_self_mem(addr, &mut buffer[..size])?;
+        mem.read_at(addr, &mut buffer[..size])?;
         let mut value = 0u64;
         for (index, &byte) in buffer[..size].iter().enumerate() {
             value |= u64::from(byte) << (index * 8);

@@ -80,6 +80,37 @@ impl FileIdentity {
     }
 }
 
+/// 复用的 `/proc/self/mem` 只读句柄。
+///
+/// 同一探针批量读取多个地址时复用同一个 fd，避免每槽/每块重复打开。
+pub(crate) struct ProcMem {
+    fd: i32,
+}
+
+impl ProcMem {
+    /// 打开当前进程的 `/proc/self/mem` 只读句柄。
+    #[poly]
+    pub(crate) fn open_self() -> Option<Self> {
+        let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/mem\0");
+        let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
+        let fd = imp::open_self_mem_fd(path)?;
+        Some(Self { fd })
+    }
+
+    /// 从指定地址读取 `out.len()` 字节。
+    #[poly]
+    pub(crate) fn read_at(&self, addr: usize, out: &mut [u8]) -> Option<()> {
+        imp::read_mem_fd(self.fd, addr, out)
+    }
+}
+
+impl Drop for ProcMem {
+    #[poly]
+    fn drop(&mut self) {
+        imp::close_mem_fd(self.fd);
+    }
+}
+
 /// 目标平台是否支持 `lib-unknown-sys` 的 Unix 文件系统封装。
 mod imp {
     use alloc::vec::Vec;
@@ -108,8 +139,14 @@ mod imp {
     /// 从 fd 读取至多 `limit` 字节并报告完成状态；不关闭 fd。
     #[poly]
     pub(super) fn read_fd_limited(fd: i32, limit: usize) -> BoundedRead {
-        let mut output = Vec::with_capacity(limit.min(8192));
-        let mut chunk = [0u8; 4096];
+        read_fd_limited_with_capacity(fd, limit, limit.min(64 * 1024))
+    }
+
+    /// 带初始容量提示的读取核心（用于已知文件大小的普通文件，减少重复扩容）。
+    #[poly]
+    fn read_fd_limited_with_capacity(fd: i32, limit: usize, capacity: usize) -> BoundedRead {
+        let mut output = Vec::with_capacity(capacity.min(limit));
+        let mut chunk = [0u8; 64 * 1024];
         let mut status = ReadStatus::IoError;
 
         while output.len() < limit {
@@ -215,7 +252,8 @@ mod imp {
         if !metadata.is_file() || metadata.is_empty() || metadata.size() > limit as u64 {
             return None;
         }
-        let result = read_fd_limited(file.as_raw_fd(), limit);
+        let result =
+            read_fd_limited_with_capacity(file.as_raw_fd(), limit, metadata.size() as usize);
         if !result.is_complete() || result.bytes.len() as u64 != metadata.size() {
             return None;
         }
@@ -250,6 +288,47 @@ mod imp {
         }
     }
 
+    /// 打开 `/proc/self/mem` 只读 fd。
+    #[poly]
+    pub(super) fn open_self_mem_fd(path: &CStr) -> Option<i32> {
+        open(path, flags::O_RDONLY | flags::O_CLOEXEC, 0).ok()
+    }
+
+    /// 关闭 `/proc/self/mem` fd。
+    #[poly]
+    pub(super) fn close_mem_fd(fd: i32) {
+        let _ = close(fd);
+    }
+
+    /// 通过已打开的 `/proc/self/mem` fd 读取指定地址。
+    #[poly]
+    pub(super) fn read_mem_fd(fd: i32, addr: usize, out: &mut [u8]) -> Option<()> {
+        if out.is_empty() {
+            return Some(());
+        }
+        let offset = isize::try_from(addr).ok()?;
+        lseek(fd, offset, flags::SEEK_SET).ok()?;
+        let mut filled = 0usize;
+        while filled < out.len() {
+            let mut retries = 0usize;
+            let count = loop {
+                match read(fd, &mut out[filled..]) {
+                    Ok(count) => break count,
+                    Err(error) if is_eintr(&error) && retries < MAX_EINTR_RETRIES => {
+                        retries += 1;
+                        continue;
+                    }
+                    Err(_) => return None,
+                }
+            };
+            if count == 0 {
+                return None;
+            }
+            filled = filled.checked_add(count)?;
+        }
+        Some(())
+    }
+
     /// 通过 `/proc/self/mem` 读取当前进程内存（避免裸指针解引用在并发 munmap 时崩溃）。
     #[poly]
     pub(super) fn read_self_mem(addr: usize, out: &mut [u8]) -> Option<()> {
@@ -258,31 +337,9 @@ mod imp {
         }
         let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/mem\0");
         let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-        let fd = open(path, flags::O_RDONLY | flags::O_CLOEXEC, 0).ok()?;
-        let result = (|| -> Option<()> {
-            let offset = isize::try_from(addr).ok()?;
-            lseek(fd, offset, flags::SEEK_SET).ok()?;
-            let mut filled = 0usize;
-            while filled < out.len() {
-                let mut retries = 0usize;
-                let count = loop {
-                    match read(fd, &mut out[filled..]) {
-                        Ok(count) => break count,
-                        Err(error) if is_eintr(&error) && retries < MAX_EINTR_RETRIES => {
-                            retries += 1;
-                            continue;
-                        }
-                        Err(_) => return None,
-                    }
-                };
-                if count == 0 {
-                    return None;
-                }
-                filled = filled.checked_add(count)?;
-            }
-            Some(())
-        })();
-        let _ = close(fd);
+        let fd = open_self_mem_fd(path)?;
+        let result = read_mem_fd(fd, addr, out);
+        close_mem_fd(fd);
         result
     }
 }

@@ -96,6 +96,22 @@ pub(crate) fn read_process_memory(addr: usize, out: &mut [u8], maps: &[MapEntry]
     crate::detect::unix_procfs::read_self_mem(addr, out)
 }
 
+/// 使用已打开的 `/proc/self/mem` 句柄读取映射内内存。
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[poly]
+pub(crate) fn read_process_memory_with(
+    mem: &crate::detect::unix_procfs::ProcMem,
+    addr: usize,
+    out: &mut [u8],
+    maps: &[MapEntry],
+) -> Option<()> {
+    if out.is_empty() {
+        return Some(());
+    }
+    find_readable_region(maps, addr, out.len())?;
+    mem.read_at(addr, out)
+}
+
 /// `smaps` 需要解析的字段种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SmapsField {
