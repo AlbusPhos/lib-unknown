@@ -41,6 +41,8 @@ mod support {
     use lib_unknown_sys::fs;
     use lib_unknown_sys::io::{ErrorKind, Read};
 
+    pub(super) use crate::detect::util::trim_trailing_nul_whitespace as trim_trailing;
+
     /// 单个设备树文件允许读取的最大字节数（1 MiB）。
     pub(super) const DT_FILE_LIMIT: usize = 1024 * 1024;
 
@@ -57,19 +59,6 @@ mod support {
 
     /// 去除字节串尾部的 NUL 与 ASCII 空白。
     #[poly]
-    pub(super) fn trim_trailing(bytes: &[u8]) -> &[u8] {
-        let mut end = bytes.len();
-        while end > 0 {
-            let last = bytes[end - 1];
-            if last == 0 || last.is_ascii_whitespace() {
-                end -= 1;
-            } else {
-                break;
-            }
-        }
-        &bytes[..end]
-    }
-
     /// 判断 hypervisor 节点的 `compatible` 文件是否包含有效内容。
     ///
     /// 去除尾部 NUL 与 ASCII 空白后仍有内容时返回 `true`，表示内核对
@@ -222,10 +211,8 @@ mod tests {
         DT_FILE_LIMIT, DtFile, compatible_has_entries, compatible_has_virtual_platform,
         hypervisor_node_has_content, read_dt_file, trim_trailing,
     };
+    use crate::detect::test_support::{TempEntry, path_to_cstring, unique_temp_path};
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicUsize, Ordering};
-    use std::ffi::CString;
-    use std::path::{Path, PathBuf};
 
     #[test]
     fn hypervisor_node_non_empty_content_is_risk() {
@@ -294,59 +281,6 @@ mod tests {
         assert_eq!(trim_trailing(b"\0 \t"), b"");
     }
 
-    /// 临时文件/目录辅助，析构时清理。
-    struct TempEntry {
-        path: PathBuf,
-        is_dir: bool,
-    }
-
-    impl TempEntry {
-        fn file(tag: &str, contents: &[u8]) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_arm64_dt_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp file");
-            Self {
-                path,
-                is_dir: false,
-            }
-        }
-
-        fn dir(tag: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_arm64_dt_dir_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self { path, is_dir: true }
-        }
-
-        fn c_path(&self) -> CString {
-            path_to_cstring(&self.path)
-        }
-    }
-
-    impl Drop for TempEntry {
-        fn drop(&mut self) {
-            if self.is_dir {
-                let _ = std::fs::remove_dir_all(&self.path);
-            } else {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
-
-    fn path_to_cstring(path: &Path) -> CString {
-        CString::new(path.to_string_lossy().as_bytes()).expect("temp path contains no NUL")
-    }
-
     #[test]
     fn read_dt_file_reads_content_up_to_limit() {
         assert_eq!(DT_FILE_LIMIT, 1024 * 1024);
@@ -375,12 +309,7 @@ mod tests {
 
     #[test]
     fn read_dt_file_distinguishes_missing_and_read_errors() {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let missing = std::env::temp_dir().join(std::format!(
-            "lib_unknown_arm64_dt_missing_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let missing = unique_temp_path("arm64_dt_missing");
         let _ = std::fs::remove_file(&missing);
         assert_eq!(
             read_dt_file(&path_to_cstring(&missing), DT_FILE_LIMIT),

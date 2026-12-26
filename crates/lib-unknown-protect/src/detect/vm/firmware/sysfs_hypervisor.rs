@@ -94,10 +94,8 @@ pub(super) fn sysfs_hypervisor_type() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use crate::detect::test_support::{TempEntry as TempPath, path_to_cstring, unique_temp_path};
     use lib_unknown_opaque::verify;
-    use std::ffi::CString;
-    use std::path::PathBuf;
 
     /// `xen` 及任意非空类型内容均判定为暴露。
     #[test]
@@ -139,55 +137,6 @@ mod tests {
         assert_eq!(classify(b" \0\n", true), None);
     }
 
-    /// 临时文件/目录辅助，析构时清理。
-    struct TempPath {
-        path: PathBuf,
-        is_dir: bool,
-    }
-
-    impl TempPath {
-        fn file(tag: &str, contents: &[u8]) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_sysfs_hypervisor_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp file");
-            Self {
-                path,
-                is_dir: false,
-            }
-        }
-
-        fn dir(tag: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_sysfs_hypervisor_dir_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self { path, is_dir: true }
-        }
-
-        fn c_path(&self) -> CString {
-            CString::new(self.path.to_string_lossy().as_bytes()).expect("no NUL in temp path")
-        }
-    }
-
-    impl Drop for TempPath {
-        fn drop(&mut self) {
-            if self.is_dir {
-                let _ = std::fs::remove_dir_all(&self.path);
-            } else {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
-
     fn token_passes(token: u64) -> bool {
         verify(token).expect("token verifies").0
     }
@@ -216,14 +165,9 @@ mod tests {
 
     #[test]
     fn probe_path_returns_none_for_missing_path_and_read_errors() {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let missing = std::env::temp_dir().join(std::format!(
-            "lib_unknown_sysfs_hypervisor_missing_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let missing = unique_temp_path("sysfs_hypervisor_missing");
         let _ = std::fs::remove_file(&missing);
-        let c_missing = CString::new(missing.to_string_lossy().as_bytes()).expect("no NUL");
+        let c_missing = path_to_cstring(&missing);
         assert!(probe_path(&c_missing).is_none());
 
         let dir = TempPath::dir("read_error");

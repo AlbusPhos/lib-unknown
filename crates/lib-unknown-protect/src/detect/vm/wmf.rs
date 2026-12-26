@@ -32,10 +32,9 @@
 #![allow(clippy::upper_case_acronyms)]
 
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_void};
+use core::ffi::c_void;
 use core::mem;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
 
 use lib_unknown_errors::{ErrType, Error, Result};
 use lib_unknown_hide::hide_bytes;
@@ -43,7 +42,6 @@ use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::fs;
 use lib_unknown_sys::os::win::path::WideStr;
-use lib_unknown_sys::resolve::resolve_now;
 
 // ============= GUID / HRESULT =============
 
@@ -100,11 +98,6 @@ fn hresult_error(code: i32) -> Error {
 
 // ============= 按模块解析导出函数 =============
 
-type FnLoadLibraryW = unsafe extern "system" fn(*const u16) -> *mut c_void;
-type FnLoadLibraryExW = unsafe extern "system" fn(*const u16, *mut c_void, u32) -> *mut c_void;
-type FnFreeLibrary = unsafe extern "system" fn(*mut c_void) -> i32;
-type FnGetSystemDirectoryW = unsafe extern "system" fn(*mut u16, u32) -> u32;
-type FnGetProcAddress = unsafe extern "system" fn(*mut c_void, *const u8) -> *mut c_void;
 type FnCoInitializeEx = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 type FnCoUninitialize = unsafe extern "system" fn();
 type FnCoTaskMemFree = unsafe extern "system" fn(*mut c_void);
@@ -128,21 +121,6 @@ type FnMFTEnumEx = unsafe extern "system" fn(
 ) -> i32;
 type FnGetTempPathW = unsafe extern "system" fn(u32, *mut u16) -> u32;
 
-/// 由隐藏的 NUL 结尾字节串构造 `CStr`。
-#[poly]
-fn hidden_cstr(bytes: &[u8]) -> Option<&CStr> {
-    CStr::from_bytes_with_nul(bytes).ok()
-}
-
-/// 先把 UTF-8 文本编码为 NUL 结尾 UTF-16。
-#[poly]
-fn wide_with_nul(text: &[u8]) -> Option<Vec<u16>> {
-    let text = core::str::from_utf8(text).ok()?;
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    wide.push(0);
-    Some(wide)
-}
-
 /// 把目录与文件名拼接为 UTF-16 路径（不含结尾 NUL）。
 ///
 /// 目录非空且末位不是 `\` 或 `/` 时补一个 `\`；已带尾部分隔符的目录
@@ -163,153 +141,8 @@ fn join_probe_path(dir: &[u16], file_name: &[u16]) -> Vec<u16> {
     path
 }
 
-/// `LoadLibraryExW` 的 `LOAD_LIBRARY_SEARCH_SYSTEM32`：只在系统目录（System32）中查找。
-const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-
-/// 按需加载的 DLL 模块句柄缓存。
-///
-/// 每个 DLL 在进程生命周期内最多保留一次 `LoadLibrary` 引用；并发竞争失败的一方
-/// 立即 `FreeLibrary` 自己多余的引用，因此重复调用不会累积引用计数。
-static OLE32_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static MFPLAT_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static MFREADWRITE_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-
-/// 把 DLL 名映射到模块句柄缓存槽；只支持本模块用到的三个系统 DLL。
-#[poly]
-fn module_slot(dll: &[u8]) -> Option<&'static AtomicPtr<c_void>> {
-    if dll.eq_ignore_ascii_case(&hide_bytes!(b"ole32.dll")) {
-        Some(&OLE32_MODULE)
-    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfplat.dll")) {
-        Some(&MFPLAT_MODULE)
-    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfreadwrite.dll")) {
-        Some(&MFREADWRITE_MODULE)
-    } else {
-        None
-    }
-}
-
-/// 在系统目录语义下加载 `dll` 并缓存模块句柄。
-///
-/// 优先 `LoadLibraryExW` + [`LOAD_LIBRARY_SEARCH_SYSTEM32`]，不搜索应用目录、
-/// 当前目录或 `PATH`；旧系统不支持该标志时回退到 `GetSystemDirectoryW` 拼接
-/// 的绝对 `System32` 路径 + `LoadLibraryW`，避免默认搜索顺序的同名 DLL 劫持。
-#[poly]
-fn load_module_cached(dll: &[u8]) -> Option<*mut c_void> {
-    let slot = module_slot(dll)?;
-    let cached = slot.load(Ordering::Acquire);
-    if !cached.is_null() {
-        return Some(cached);
-    }
-
-    // 加载 / 释放原语都来自始终已加载的 kernel32，不需要再加载其它模块。
-    // SAFETY: `FnLoadLibraryExW` 与 kernel32!LoadLibraryExW 的 system ABI 签名一致。
-    let load_library_ex: Option<FnLoadLibraryExW> =
-        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"LoadLibraryExW\0"))?) };
-    // SAFETY: `FnLoadLibraryW` 与 kernel32!LoadLibraryW 的 system ABI 签名一致。
-    let load_library: FnLoadLibraryW =
-        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"LoadLibraryW\0"))?) }?;
-    // SAFETY: `FnFreeLibrary` 与 kernel32!FreeLibrary 的 system ABI 签名一致。
-    let free_library: FnFreeLibrary =
-        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"FreeLibrary\0"))?) }?;
-
-    let wide_name = wide_with_nul(dll)?;
-
-    let mut module = match load_library_ex {
-        // SAFETY: `wide_name` 是 NUL 结尾的 UTF-16 路径；属性与模板为空；
-        // `LOAD_LIBRARY_SEARCH_SYSTEM32` 只搜索系统目录。
-        Some(load_ex) => unsafe {
-            load_ex(
-                wide_name.as_ptr(),
-                ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        },
-        None => ptr::null_mut(),
-    };
-    if module.is_null() {
-        // 旧系统不支持 LOAD_LIBRARY_SEARCH_SYSTEM32 或 LoadLibraryExW 缺失：
-        // 回退到 GetSystemDirectoryW 生成的绝对 System32 路径，不依赖默认搜索顺序。
-        // SAFETY: `FnGetSystemDirectoryW` 与 kernel32!GetSystemDirectoryW 的
-        // system ABI 签名一致。
-        let get_system_directory: Option<FnGetSystemDirectoryW> =
-            unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetSystemDirectoryW\0"))?) };
-        let get_system_directory = get_system_directory?;
-        let mut system_dir = [0u16; 512];
-        // SAFETY: `system_dir` 是有效可写的 512 个 u16 缓冲，长度参数等于容量。
-        let len = unsafe { get_system_directory(system_dir.as_mut_ptr(), 512) };
-        let len = len as usize;
-        if len == 0 || len >= system_dir.len() {
-            return None;
-        }
-        let mut absolute: Vec<u16> = Vec::with_capacity(len + 1 + dll.len() + 1);
-        absolute.extend_from_slice(&system_dir[..len]);
-        if !matches!(absolute.last(), Some(&last) if last == u16::from(b'\\') || last == u16::from(b'/'))
-        {
-            absolute.push(u16::from(b'\\'));
-        }
-        for &byte in dll {
-            if !byte.is_ascii() || byte == 0 || byte == b'\\' || byte == b'/' {
-                return None;
-            }
-            absolute.push(u16::from(byte));
-        }
-        absolute.push(0);
-        let wide_absolute = WideStr::from_slice_with_nul(&absolute)?;
-        // SAFETY: `wide_absolute` 是 NUL 结尾的绝对系统目录 UTF-16 路径；函数
-        // 指针已按 `LoadLibraryW` 的签名解析。
-        module = unsafe { load_library(wide_absolute.as_slice().as_ptr()) };
-    }
-    if module.is_null() {
-        return None;
-    }
-
-    match slot.compare_exchange(ptr::null_mut(), module, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => Some(module),
-        Err(existing) => {
-            // 竞争失败：缓存中的句柄保留一次有界引用，释放本次多加载的引用。
-            // SAFETY: `module` 来自上方成功的 LoadLibrary 调用，尚未缓存，需释放
-            // 本次多取得的引用；`free_library` 签名与 FreeLibrary 一致。
-            unsafe { free_library(module) };
-            Some(existing)
-        }
-    }
-}
-
 /// `E_FAIL`：本模块内部用于表示无法完成操作的通用失败 HRESULT。
 const E_FAIL_HRESULT: i32 = 0x8000_4005u32 as i32;
-
-/// 在目标 `dll` 模块内解析 `func`。
-///
-/// 先通过 [`load_module_cached`] 取得目标 DLL 的系统目录模块句柄（已加载时
-/// `LoadLibraryExW` 返回同一句柄并增加一次引用，句柄缓存于静态槽位），再对该
-/// 句柄调用 `GetProcAddress`。不会按函数名在其它已加载模块中扫描，避免第三方
-/// 同名导出顶替目标系统 DLL 的导出。
-///
-/// # Safety
-///
-/// 调用方必须保证 `T` 与 `func` 对应导出的真实 ABI 签名完全一致，且
-/// `size_of::<T>() == size_of::<*mut c_void>()`（函数指针类型满足该条件）。
-#[poly]
-unsafe fn resolve_in_module<T: Copy>(dll: &[u8], func: &[u8]) -> Option<T> {
-    if core::mem::size_of::<T>() != core::mem::size_of::<*mut c_void>() {
-        return None;
-    }
-    let func = hidden_cstr(func)?;
-    let module = load_module_cached(dll)?;
-    // SAFETY: `FnGetProcAddress` 与 kernel32!GetProcAddress 的 system ABI 签名一致。
-    let get_proc_address: FnGetProcAddress =
-        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetProcAddress\0"))?) }?;
-    // SAFETY: `module` 来自成功的 LoadLibraryExW / LoadLibraryW；`func` 是 NUL
-    // 结尾的 ASCII 导出名指针；GetProcAddress 返回该模块导出的地址或 NULL。
-    let proc = unsafe { get_proc_address(module, func.as_ptr() as *const u8) };
-    if proc.is_null() {
-        None
-    } else {
-        // SAFETY: 由调用方按 `# Safety` 保证 `T` 与该导出的真实 ABI 一致；非空
-        // 导出地址是有效函数指针，且已校验 `T` 与指针大小相同。
-        Some(unsafe { mem::transmute_copy(&proc) })
-    }
-}
 
 // ============= COM 初始化标志 =============
 
@@ -435,35 +268,41 @@ struct IMFAttributesVtbl {
     copy_all_items: usize,
 }
 
-impl IMFAttributes {
-    #[poly]
-    unsafe fn set_u32(&self, key: &GUID, value: u32) -> Result<()> {
-        // SAFETY: `self` 指向有效的 IMFAttributes COM 对象；`key` 指向合法 GUID；
-        // vtable 槽位 `set_uint32` 的签名与调用一致，`this` 仅透传对象指针。
-        unsafe {
-            HRESULT(((*self.vtable).set_uint32)(
-                self as *const _ as *mut _,
-                key,
-                value,
-            ))
-            .ok()
-        }
-    }
+macro_rules! impl_attr_set_methods {
+    ($ty:ident) => {
+        impl $ty {
+            #[poly]
+            unsafe fn set_u32(&self, key: &GUID, value: u32) -> Result<()> {
+                // SAFETY: `self` 指向有效的 COM 对象；`key` 指向合法 GUID；
+                // vtable 槽位 `set_uint32` 的签名与调用一致，`this` 仅透传对象指针。
+                unsafe {
+                    HRESULT(((*self.vtable).set_uint32)(
+                        self as *const _ as *mut _,
+                        key,
+                        value,
+                    ))
+                    .ok()
+                }
+            }
 
-    #[poly]
-    unsafe fn set_u64(&self, key: &GUID, value: u64) -> Result<()> {
-        // SAFETY: `self` 指向有效的 IMFAttributes COM 对象；`key` 指向合法 GUID；
-        // vtable 槽位 `set_uint64` 的签名与调用一致，`this` 仅透传对象指针。
-        unsafe {
-            HRESULT(((*self.vtable).set_uint64)(
-                self as *const _ as *mut _,
-                key,
-                value,
-            ))
-            .ok()
+            #[poly]
+            unsafe fn set_u64(&self, key: &GUID, value: u64) -> Result<()> {
+                // SAFETY: `self` 指向有效的 COM 对象；`key` 指向合法 GUID；
+                // vtable 槽位 `set_uint64` 的签名与调用一致，`this` 仅透传对象指针。
+                unsafe {
+                    HRESULT(((*self.vtable).set_uint64)(
+                        self as *const _ as *mut _,
+                        key,
+                        value,
+                    ))
+                    .ok()
+                }
+            }
         }
-    }
+    };
 }
+
+impl_attr_set_methods!(IMFAttributes);
 
 // IMFMediaType
 #[repr(C)]
@@ -533,35 +372,9 @@ impl IMFMediaType {
             .ok()
         }
     }
-
-    #[poly]
-    unsafe fn set_u32(&self, key: &GUID, value: u32) -> Result<()> {
-        // SAFETY: `self` 指向有效的 IMFMediaType COM 对象；`key` 指向合法 GUID；
-        // vtable 槽位 `set_uint32` 的签名与调用一致。
-        unsafe {
-            HRESULT(((*self.vtable).set_uint32)(
-                self as *const _ as *mut _,
-                key,
-                value,
-            ))
-            .ok()
-        }
-    }
-
-    #[poly]
-    unsafe fn set_u64(&self, key: &GUID, value: u64) -> Result<()> {
-        // SAFETY: `self` 指向有效的 IMFMediaType COM 对象；`key` 指向合法 GUID；
-        // vtable 槽位 `set_uint64` 的签名与调用一致。
-        unsafe {
-            HRESULT(((*self.vtable).set_uint64)(
-                self as *const _ as *mut _,
-                key,
-                value,
-            ))
-            .ok()
-        }
-    }
 }
+
+impl_attr_set_methods!(IMFMediaType);
 
 // IMFSinkWriter
 #[repr(C)]
@@ -655,41 +468,22 @@ trait ComInterface {
     unsafe fn release(ptr: *mut Self) -> u32;
 }
 
-impl ComInterface for IMFActivate {
-    #[poly]
-    unsafe fn release(ptr: *mut Self) -> u32 {
-        // SAFETY: 调用方保证 `ptr` 指向有效对象并持有一个引用；vtable 槽位
-        // `release` 是 IUnknown::Release 且签名一致。
-        unsafe { ((*(*ptr).vtable).release)(ptr) }
-    }
+macro_rules! impl_com_interface {
+    ($($ty:ident),+ $(,)?) => {
+        $(
+            impl ComInterface for $ty {
+                #[poly]
+                unsafe fn release(ptr: *mut Self) -> u32 {
+                    // SAFETY: 调用方保证 `ptr` 指向有效对象并持有一个引用；vtable 槽位
+                    // `release` 是 IUnknown::Release 且签名一致。
+                    unsafe { ((*(*ptr).vtable).release)(ptr) }
+                }
+            }
+        )+
+    };
 }
 
-impl ComInterface for IMFAttributes {
-    #[poly]
-    unsafe fn release(ptr: *mut Self) -> u32 {
-        // SAFETY: 调用方保证 `ptr` 指向有效对象并持有一个引用；vtable 槽位
-        // `release` 是 IUnknown::Release 且签名一致。
-        unsafe { ((*(*ptr).vtable).release)(ptr) }
-    }
-}
-
-impl ComInterface for IMFMediaType {
-    #[poly]
-    unsafe fn release(ptr: *mut Self) -> u32 {
-        // SAFETY: 调用方保证 `ptr` 指向有效对象并持有一个引用；vtable 槽位
-        // `release` 是 IUnknown::Release 且签名一致。
-        unsafe { ((*(*ptr).vtable).release)(ptr) }
-    }
-}
-
-impl ComInterface for IMFSinkWriter {
-    #[poly]
-    unsafe fn release(ptr: *mut Self) -> u32 {
-        // SAFETY: 调用方保证 `ptr` 指向有效对象并持有一个引用；vtable 槽位
-        // `release` 是 IUnknown::Release 且签名一致。
-        unsafe { ((*(*ptr).vtable).release)(ptr) }
-    }
-}
+impl_com_interface!(IMFActivate, IMFAttributes, IMFMediaType, IMFSinkWriter);
 
 /// COM 接口指针的 RAII 所有权守卫。
 ///
@@ -769,8 +563,8 @@ fn random_u64_os() -> Option<u64> {
     type FnSystemFunction036 = unsafe extern "system" fn(*mut c_void, u32) -> u8;
     // SAFETY: `FnSystemFunction036` 与 advapi32!SystemFunction036 的 ABI 一致。
     let f: FnSystemFunction036 = unsafe {
-        resolve_in_module(
-            &hide_bytes!(b"advapi32.dll"),
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"advapi32.dll\0"),
             &hide_bytes!(b"SystemFunction036\0"),
         )
     }?;
@@ -897,7 +691,7 @@ fn probe_dir_name(random: u64) -> Vec<u16> {
 fn claim_probe_path() -> Option<ProbeFile> {
     // SAFETY: `FnGetTempPathW` 与 kernel32!GetTempPathW 的 system ABI 签名一致。
     let get_temp_path: FnGetTempPathW =
-        unsafe { resolve_now(hidden_cstr(&hide_bytes!(b"GetTempPathW\0"))?) }?;
+        unsafe { super::winapi::resolve_kernel32(&hide_bytes!(b"GetTempPathW\0")) }?;
     let initial = 1024usize;
     let mut buffer = alloc::vec![0u16; initial];
     // SAFETY: `buffer` 提供可写的 `buffer.len()` 个 u16 单元。
@@ -996,27 +790,34 @@ impl MfSession {
         // SAFETY: 四个函数指针类型分别与 ole32!CoInitializeEx /
         // CoUninitialize 与 mfplat!MFStartup / MFShutdown 的真实 ABI 一致。
         let co_init: FnCoInitializeEx = unsafe {
-            resolve_in_module(
-                &hide_bytes!(b"ole32.dll"),
+            super::winapi::resolve_system_dll(
+                &hide_bytes!(b"ole32.dll\0"),
                 &hide_bytes!(b"CoInitializeEx\0"),
             )
         }
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: 同上，`FnCoUninitialize` 与 ole32!CoUninitialize 的 ABI 一致。
         let co_uninit: FnCoUninitialize = unsafe {
-            resolve_in_module(
-                &hide_bytes!(b"ole32.dll"),
+            super::winapi::resolve_system_dll(
+                &hide_bytes!(b"ole32.dll\0"),
                 &hide_bytes!(b"CoUninitialize\0"),
             )
         }
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: `FnMFStartup` 与 mfplat!MFStartup 的真实 ABI 一致。
-        let mf_startup: FnMFStartup =
-            unsafe { resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFStartup\0")) }
-                .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+        let mf_startup: FnMFStartup = unsafe {
+            super::winapi::resolve_system_dll(
+                &hide_bytes!(b"mfplat.dll\0"),
+                &hide_bytes!(b"MFStartup\0"),
+            )
+        }
+        .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
         // SAFETY: `FnMFShutdown` 与 mfplat!MFShutdown 的真实 ABI 一致。
         let mf_shutdown: FnMFShutdown = unsafe {
-            resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFShutdown\0"))
+            super::winapi::resolve_system_dll(
+                &hide_bytes!(b"mfplat.dll\0"),
+                &hide_bytes!(b"MFShutdown\0"),
+            )
         }
         .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
 
@@ -1071,14 +872,22 @@ unsafe fn check_hw_encoders() -> Result<u32> {
     };
 
     // SAFETY: `FnMFTEnumEx` 与 mfplat!MFTEnumEx 的真实 ABI 一致。
-    let mft_enum_ex: FnMFTEnumEx =
-        unsafe { resolve_in_module(&hide_bytes!(b"mfplat.dll"), &hide_bytes!(b"MFTEnumEx\0")) }
-            .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+    let mft_enum_ex: FnMFTEnumEx = unsafe {
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"mfplat.dll\0"),
+            &hide_bytes!(b"MFTEnumEx\0"),
+        )
+    }
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
     // 在调用前先解析释放函数，避免失败路径残留任务内存。
     // SAFETY: `FnCoTaskMemFree` 与 ole32!CoTaskMemFree 的真实 ABI 一致。
-    let co_task_mem_free: FnCoTaskMemFree =
-        unsafe { resolve_in_module(&hide_bytes!(b"ole32.dll"), &hide_bytes!(b"CoTaskMemFree\0")) }
-            .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
+    let co_task_mem_free: FnCoTaskMemFree = unsafe {
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"ole32.dll\0"),
+            &hide_bytes!(b"CoTaskMemFree\0"),
+        )
+    }
+    .ok_or_else(|| hresult_error(E_FAIL_HRESULT))?;
 
     // SAFETY: `mft_enum_ex` 按 `FnMFTEnumEx` 解析自 `mfplat!MFTEnumEx`；
     // `output_info` 为栈上有效结构，`activates`/`count` 为可写输出位置。
@@ -1116,8 +925,8 @@ unsafe fn check_hw_encoders() -> Result<u32> {
 unsafe fn try_hw_h264_pipeline() -> Result<bool> {
     // SAFETY: `FnMFCreateAttributes` 与 mfplat!MFCreateAttributes 的 ABI 一致。
     let mf_create_attrs: FnMFCreateAttributes = unsafe {
-        resolve_in_module(
-            &hide_bytes!(b"mfplat.dll"),
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateAttributes\0"),
         )
     }
@@ -1125,8 +934,8 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
     // SAFETY: `FnMFCreateSinkWriterFromURL` 与 mfreadwrite!MFCreateSinkWriterFromURL
     // 的 ABI 一致。
     let mf_create_sink_writer: FnMFCreateSinkWriterFromURL = unsafe {
-        resolve_in_module(
-            &hide_bytes!(b"mfreadwrite.dll"),
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"mfreadwrite.dll\0"),
             &hide_bytes!(b"MFCreateSinkWriterFromURL\0"),
         )
     }
@@ -1204,8 +1013,8 @@ unsafe fn try_hw_h264_pipeline() -> Result<bool> {
 unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
     // SAFETY: `FnMFCreateMediaType` 与 mfplat!MFCreateMediaType 的 ABI 一致。
     let mf_create_media_type: FnMFCreateMediaType = unsafe {
-        resolve_in_module(
-            &hide_bytes!(b"mfplat.dll"),
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateMediaType\0"),
         )
     }
@@ -1243,8 +1052,8 @@ unsafe fn create_h264_type() -> Result<*mut IMFMediaType> {
 unsafe fn create_input_type() -> Result<*mut IMFMediaType> {
     // SAFETY: `FnMFCreateMediaType` 与 mfplat!MFCreateMediaType 的 ABI 一致。
     let mf_create_media_type: FnMFCreateMediaType = unsafe {
-        resolve_in_module(
-            &hide_bytes!(b"mfplat.dll"),
+        super::winapi::resolve_system_dll(
+            &hide_bytes!(b"mfplat.dll\0"),
             &hide_bytes!(b"MFCreateMediaType\0"),
         )
     }

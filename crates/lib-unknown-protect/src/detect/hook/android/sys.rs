@@ -1,34 +1,11 @@
 //! 有界只读 procfs 访问与自身路径辅助。
 
-#![allow(dead_code)]
-
 use alloc::string::String;
-use core::ffi::CStr;
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use lib_unknown_hide::hide_bytes;
-
-pub(super) use crate::detect::hook::unix::procfs::{BoundedRead, ReadStatus};
-
-/// 从 `path` 有界读取至多 `limit` 字节。
-///
-/// 委托 `unix::procfs` 的共享实现，保持与 Unix 探针一致的有界读取语义。
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[lib_unknown_polymorphism::poly]
-pub(super) fn read_limited(path: &CStr, limit: usize) -> Option<BoundedRead> {
-    crate::detect::hook::unix::procfs::read_limited(path, limit)
-}
 
 /// 读取自身可执行文件路径（`/proc/self/exe`）。
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[lib_unknown_polymorphism::poly]
 pub(super) fn self_exe_path() -> Option<String> {
-    let hidden = hide_bytes!(b"/proc/self/exe\0");
-    let path = CStr::from_bytes_with_nul(&hidden).ok()?;
-    let mut buf = [0u8; 8192];
-    let len = crate::detect::hook::unix::procfs::readlink_limited(path, &mut buf)?;
-    if len == 0 || len >= buf.len() {
-        return None;
-    }
-    core::str::from_utf8(&buf[..len]).ok().map(String::from)
+    let bytes = crate::detect::unix_procfs::read_self_exe()?;
+    String::from_utf8(bytes).ok()
 }

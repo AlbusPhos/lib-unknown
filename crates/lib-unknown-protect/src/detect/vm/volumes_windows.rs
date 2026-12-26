@@ -12,6 +12,8 @@ use lib_unknown_sys::os::win::error::{ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH, ERR
 
 use super::winapi;
 
+use crate::detect::util::{wide_eq_ascii_ignore_case, wide_starts_with_ascii_ignore_case};
+
 /// `GetLogicalDriveStringsW` 的函数指针类型。
 type GetLogicalDriveStringsWFn = unsafe extern "system" fn(u32, *mut u16) -> u32;
 /// `GetDriveTypeW` 的函数指针类型。
@@ -40,40 +42,6 @@ const DRIVE_ROOT_BUFFER_UNITS: usize = 128;
 const FILE_SYSTEM_NAME_UNITS: usize = 64;
 /// 卷标缓冲区大小。
 const VOLUME_LABEL_UNITS: usize = 64;
-
-/// 判断宽字符串与 ASCII 期望值完全相等（忽略 ASCII 大小写）。
-#[poly]
-fn wide_eq_ascii_ignore_case(text: &[u16], expected: &[u8]) -> bool {
-    if text.len() != expected.len() {
-        return false;
-    }
-    let mut index = 0usize;
-    while index < text.len() {
-        let unit = text[index];
-        if unit > 0x7f || !(unit as u8).eq_ignore_ascii_case(&expected[index]) {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-/// 判断宽字符串是否以 ASCII 前缀开头（忽略 ASCII 大小写）。
-#[poly]
-fn wide_starts_with_ascii_ignore_case(text: &[u16], prefix: &[u8]) -> bool {
-    if prefix.is_empty() || text.len() < prefix.len() {
-        return false;
-    }
-    let mut index = 0usize;
-    while index < prefix.len() {
-        let unit = text[index];
-        if unit > 0x7f || !(unit as u8).eq_ignore_ascii_case(&prefix[index]) {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
 
 /// 在固定缓冲中查找第一个 NUL 并返回其前切片；无 NUL 返回 `None`。
 #[poly]

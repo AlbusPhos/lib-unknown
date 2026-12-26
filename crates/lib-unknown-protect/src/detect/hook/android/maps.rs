@@ -2,11 +2,11 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 
 use super::super::contracts::{MemoryRegion, Perms};
+use super::super::unix::maps_parser::parse_map_line;
 use super::sys;
 
 /// `/proc/self/maps` 读取上限（字节）。
@@ -55,141 +55,26 @@ pub enum MapsRisk {
 #[lib_unknown_polymorphism::poly]
 pub fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
     let mut regions = Vec::new();
-    for line in bytes.split(|&byte| byte == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
+    for raw_line in bytes.split(|&byte| byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
-        regions.push(parse_line(line)?);
+        let entry = parse_map_line(line, true)?;
+        regions.push(MemoryRegion {
+            start: entry.start,
+            end: entry.end,
+            perms: entry.perms,
+            offset: entry.offset,
+            dev_major: entry.dev_major,
+            dev_minor: entry.dev_minor,
+            inode: entry.inode,
+            path: entry
+                .path
+                .map(|path| String::from_utf8_lossy(&path).into_owned()),
+        });
     }
     Some(regions)
-}
-
-/// 解析单行 maps 记录。
-#[lib_unknown_polymorphism::poly]
-fn parse_line(line: &[u8]) -> Option<MemoryRegion> {
-    let mut pos = 0usize;
-    let range = next_token(line, &mut pos)?;
-    let perms = next_token(line, &mut pos)?;
-    let offset = next_token(line, &mut pos)?;
-    let dev = next_token(line, &mut pos)?;
-    let inode = next_token(line, &mut pos)?;
-
-    let dash = range.iter().position(|&byte| byte == b'-')?;
-    let start = parse_hex_usize(&range[..dash])?;
-    let range_end = parse_hex_usize(&range[dash + 1..])?;
-    if range_end <= start {
-        return None;
-    }
-
-    if perms.len() != 4 {
-        return None;
-    }
-    let perm = |index: usize, yes: u8| match perms[index] {
-        value if value == yes => Some(true),
-        b'-' => Some(false),
-        _ => None,
-    };
-    let read = perm(0, b'r')?;
-    let write = perm(1, b'w')?;
-    let exec = perm(2, b'x')?;
-    let shared = match perms[3] {
-        b's' => true,
-        b'p' => false,
-        _ => return None,
-    };
-
-    let offset = parse_hex_u64(offset)?;
-    let colon = dev.iter().position(|&byte| byte == b':')?;
-    let dev_major = parse_hex_u32(&dev[..colon])?;
-    let dev_minor = parse_hex_u32(&dev[colon + 1..])?;
-    let inode = parse_dec_u64(inode)?;
-
-    while pos < line.len() && line[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    let mut path_end = line.len();
-    while path_end > pos && line[path_end - 1].is_ascii_whitespace() {
-        path_end -= 1;
-    }
-    let path = if path_end > pos {
-        Some(String::from_utf8_lossy(&line[pos..path_end]).into_owned())
-    } else {
-        None
-    };
-
-    Some(MemoryRegion {
-        start,
-        end: range_end,
-        perms: Perms {
-            read,
-            write,
-            exec,
-            shared,
-        },
-        offset,
-        dev_major,
-        dev_minor,
-        inode,
-        path,
-    })
-}
-
-/// 跳过空白并返回下一个空白分隔 token。
-#[lib_unknown_polymorphism::poly]
-fn next_token<'a>(line: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
-    while *pos < line.len() && line[*pos].is_ascii_whitespace() {
-        *pos += 1;
-    }
-    let start = *pos;
-    while *pos < line.len() && !line[*pos].is_ascii_whitespace() {
-        *pos += 1;
-    }
-    if start == *pos {
-        None
-    } else {
-        Some(&line[start..*pos])
-    }
-}
-
-/// 解析十六进制 `usize`。
-#[lib_unknown_polymorphism::poly]
-fn parse_hex_usize(token: &[u8]) -> Option<usize> {
-    let text = core::str::from_utf8(token).ok()?;
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    usize::from_str_radix(text, 16).ok()
-}
-
-/// 解析十六进制 `u64`。
-#[lib_unknown_polymorphism::poly]
-fn parse_hex_u64(token: &[u8]) -> Option<u64> {
-    let text = core::str::from_utf8(token).ok()?;
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    u64::from_str_radix(text, 16).ok()
-}
-
-/// 解析十六进制 `u32`。
-#[lib_unknown_polymorphism::poly]
-fn parse_hex_u32(token: &[u8]) -> Option<u32> {
-    let text = core::str::from_utf8(token).ok()?;
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(text, 16).ok()
-}
-
-/// 解析十进制 `u64`。
-#[lib_unknown_polymorphism::poly]
-fn parse_dec_u64(token: &[u8]) -> Option<u64> {
-    let text = core::str::from_utf8(token).ok()?;
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 /// 根据路径识别 ByteHook / ShadowHook 命名匿名页。
@@ -461,13 +346,8 @@ pub(super) fn core_failure() -> Option<u64> {
 /// 读取并解析自身 `/proc/self/maps`；读取不完整、畸形或为空时返回 `None`。
 #[lib_unknown_polymorphism::poly]
 pub(super) fn read_self_maps() -> Option<ScannedMaps> {
-    let hidden = hide_bytes!(b"/proc/self/maps\0");
-    let path = CStr::from_bytes_with_nul(&hidden).ok()?;
-    let read = sys::read_limited(path, MAPS_LIMIT)?;
-    if read.status != sys::ReadStatus::Complete || read.bytes.is_empty() {
-        return None;
-    }
-    let regions = parse_maps(&read.bytes)?;
+    let bytes = crate::detect::unix_procfs::read_self_maps_bytes(MAPS_LIMIT)?;
+    let regions = parse_maps(&bytes)?;
     if regions.is_empty() {
         return None;
     }

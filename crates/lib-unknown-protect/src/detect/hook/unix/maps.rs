@@ -4,14 +4,15 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::Mutex;
 use lib_unknown_polymorphism::poly;
 
-use super::super::contracts::{MemoryRegion, Perms, RegionKind};
-use super::procfs::{ReadStatus, read_limited};
+use super::super::contracts::{MemoryRegion, RegionKind};
+use super::maps_parser::parse_map_line;
+
+use crate::detect::util::contains_ignore_ascii_case;
 
 /// 读取 `/proc/self/maps` 时允许的最大字节数。
 const MAPS_LIMIT: usize = 512 * 1024;
@@ -31,7 +32,19 @@ pub(crate) fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
         if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
-        regions.push(parse_maps_line(line)?);
+        let entry = parse_map_line(line, false)?;
+        regions.push(MemoryRegion {
+            start: entry.start,
+            end: entry.end,
+            perms: entry.perms,
+            offset: entry.offset,
+            dev_major: entry.dev_major,
+            dev_minor: entry.dev_minor,
+            inode: entry.inode,
+            path: entry
+                .path
+                .map(|path| String::from_utf8_lossy(&path).into_owned()),
+        });
     }
     if regions.is_empty() {
         None
@@ -40,181 +53,14 @@ pub(crate) fn parse_maps(bytes: &[u8]) -> Option<Vec<MemoryRegion>> {
     }
 }
 
-/// 解析单行 `/proc/self/maps`；格式非法返回 `None`。
-#[poly]
-fn parse_maps_line(line: &[u8]) -> Option<MemoryRegion> {
-    let mut rest = line;
-    let range = next_field(&mut rest)?;
-    let perms_text = next_field(&mut rest)?;
-    let offset_text = next_field(&mut rest)?;
-    let dev_text = next_field(&mut rest)?;
-    let inode_text = next_field(&mut rest)?;
-
-    let (start_text, end_text) = split_once_byte(range, b'-')?;
-    let start = parse_hex_usize(start_text)?;
-    let end = parse_hex_usize(end_text)?;
-    if start >= end {
-        return None;
-    }
-    let perms = parse_perms(perms_text)?;
-    let offset = parse_hex_u64(offset_text)?;
-    let (dev_major, dev_minor) = parse_device(dev_text)?;
-    let inode = parse_dec_u64(inode_text)?;
-
-    while rest.first().is_some_and(|byte| byte.is_ascii_whitespace()) {
-        rest = &rest[1..];
-    }
-    let path = if rest.is_empty() {
-        None
-    } else {
-        Some(String::from_utf8_lossy(rest).into_owned())
-    };
-
-    Some(MemoryRegion {
-        start,
-        end,
-        perms,
-        offset,
-        dev_major,
-        dev_minor,
-        inode,
-        path,
-    })
-}
-
-/// 从行内读取下一个以 ASCII 空白分隔的字段，并前移剩余输入。
-#[poly]
-fn next_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    while let Some((&byte, tail)) = rest.split_first() {
-        if byte.is_ascii_whitespace() {
-            *rest = tail;
-        } else {
-            break;
-        }
-    }
-    if rest.is_empty() {
-        return None;
-    }
-    let len = rest
-        .iter()
-        .position(|byte| byte.is_ascii_whitespace())
-        .unwrap_or(rest.len());
-    let field = &rest[..len];
-    *rest = &rest[len..];
-    Some(field)
-}
-
-/// 按首次出现的 `delimiter` 切分；找不到时返回 `None`。
-#[poly]
-fn split_once_byte(input: &[u8], delimiter: u8) -> Option<(&[u8], &[u8])> {
-    let index = input.iter().position(|&byte| byte == delimiter)?;
-    Some((&input[..index], &input[index + 1..]))
-}
-
-/// 单个十六进制 ASCII 字符转数值。
-#[poly]
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// 解析非空十六进制字节串为 `u64`（严格拒绝空串、符号位与溢出）。
-#[poly]
-fn parse_hex_u64(text: &[u8]) -> Option<u64> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut value: u64 = 0;
-    for &byte in text {
-        let digit = u64::from(hex_digit(byte)?);
-        value = value.checked_mul(16)?.checked_add(digit)?;
-    }
-    Some(value)
-}
-
-/// 解析非空十六进制字节串为 `usize`。
-#[poly]
-fn parse_hex_usize(text: &[u8]) -> Option<usize> {
-    usize::try_from(parse_hex_u64(text)?).ok()
-}
-
-/// 解析非空十进制字节串为 `u64`。
-#[poly]
-fn parse_dec_u64(text: &[u8]) -> Option<u64> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut value: u64 = 0;
-    for &byte in text {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        let digit = u64::from(byte - b'0');
-        value = value.checked_mul(10)?.checked_add(digit)?;
-    }
-    Some(value)
-}
-
-/// 解析 `major:minor` 十六进制设备号。
-#[poly]
-fn parse_device(text: &[u8]) -> Option<(u32, u32)> {
-    let (major, minor) = split_once_byte(text, b':')?;
-    let major = u32::try_from(parse_hex_u64(major)?).ok()?;
-    let minor = u32::try_from(parse_hex_u64(minor)?).ok()?;
-    Some((major, minor))
-}
-
-/// 解析 `rwxp` / `rwxs` 形式的 4 字符权限字段。
-#[poly]
-fn parse_perms(text: &[u8]) -> Option<Perms> {
-    if text.len() != 4 {
-        return None;
-    }
-    let read = match text[0] {
-        b'r' => true,
-        b'-' => false,
-        _ => return None,
-    };
-    let write = match text[1] {
-        b'w' => true,
-        b'-' => false,
-        _ => return None,
-    };
-    let exec = match text[2] {
-        b'x' => true,
-        b'-' => false,
-        _ => return None,
-    };
-    let shared = match text[3] {
-        b's' => true,
-        b'p' => false,
-        _ => return None,
-    };
-    Some(Perms {
-        read,
-        write,
-        exec,
-        shared,
-    })
-}
-
 /// 读取并解析当前进程的 `/proc/self/maps`。
 ///
 /// 读取失败、达到上限未完整读到 EOF 或解析失败均返回 `None`；调用方将其
 /// 映射为风险令牌（核心进程视图不可用）。
 #[poly]
 pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
-    let path_bytes = hide_bytes!(b"/proc/self/maps\0");
-    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
-    let outcome = read_limited(path, MAPS_LIMIT)?;
-    if outcome.status != ReadStatus::Complete {
-        return None;
-    }
-    parse_maps(&outcome.bytes)
+    let bytes = crate::detect::unix_procfs::read_self_maps_bytes(MAPS_LIMIT)?;
+    parse_maps(&bytes)
 }
 
 /// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按风险编码。
@@ -300,16 +146,6 @@ fn map_basename(path: &str) -> &str {
         Some(index) => &path[index + 1..],
         None => path,
     }
-}
-
-/// ASCII 大小写不敏感子串匹配。
-#[poly]
-fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 路径 basename 是否命中注入 / hook 框架关键词。

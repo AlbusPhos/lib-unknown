@@ -5,30 +5,15 @@
 //! （表内偏移 268）是否包含任何非零字节（全 NUL 视为未填写）。API 不可用、表头/
 //! 长度损坏、表大小超限或表长度不足以包含该字段时返回 `None`。
 
-use alloc::vec::Vec;
-use core::ffi::{CStr, c_void};
-use core::ptr;
-
-use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::resolve::resolve_now;
 
-/// `GetSystemFirmwareTable` 的函数指针类型。
-type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> u32;
-
-/// `FirmwareTableProviderSignature`：`'ACPI'`。
-const PROVIDER_ACPI: u32 = u32::from_be_bytes(*b"ACPI");
+use super::windows_common::{
+    FirmwareTableRead, MAX_ACPI_TABLE_LEN, PROVIDER_ACPI, read_firmware_table,
+    resolve_get_system_firmware_table, validate_acpi_table,
+};
 
 /// ACPI 表标识：FADT 的 `'FACP'` 签名（小端字节 `b"FACP"`，数值 `0x5043_4146`）。
 const TABLE_FACP: u32 = u32::from_le_bytes(*b"FACP");
-
-/// 单个 ACPI 固件表的保守长度上限（64 KiB）。
-///
-/// FADT 等单表远小于该值；超限视为异常返回值，不进行分配。
-const MAX_ACPI_TABLE_LEN: usize = 64 * 1024;
-
-/// 读取表签名与表长度所需的最小 ACPI 表头长度。
-const ACPI_HEADER_LEN: usize = 8;
 
 /// FADT（ACPI 6.0+）中 Hypervisor Vendor Identity 字段的偏移。
 const FADT_HYPERVISOR_VENDOR_OFFSET: usize = 268;
@@ -60,78 +45,15 @@ fn has_hypervisor_vendor_identity(field: &[u8]) -> bool {
 /// `FACP`、表长度小于 276 或超过缓冲区实际长度时返回 `None`。
 #[poly]
 fn evaluate_acpi_fadt_table(buffer: &[u8]) -> Option<bool> {
-    if buffer.len() < ACPI_HEADER_LEN {
-        return None;
-    }
-    if &buffer[..4] != FADT_SIGNATURE {
-        return None;
-    }
-    let table_len = usize::try_from(u32::from_le_bytes([
-        buffer[4], buffer[5], buffer[6], buffer[7],
-    ]))
-    .ok()?;
-    if table_len < FADT_MIN_LEN || table_len > buffer.len() {
-        return None;
-    }
-    // ACPI 头部 revision 在偏移 8，checksum 在偏移 9；校验和覆盖整个 table_len。
-    if buffer[8] < FADT_MIN_REVISION {
-        return None;
-    }
-    let checksum = buffer[..table_len]
-        .iter()
-        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
-    if checksum != 0 {
-        return None;
-    }
+    validate_acpi_table(
+        buffer,
+        FADT_SIGNATURE,
+        FADT_MIN_LEN,
+        MAX_ACPI_TABLE_LEN,
+        FADT_MIN_REVISION,
+    )?;
     let field = &buffer[FADT_HYPERVISOR_VENDOR_OFFSET..FADT_MIN_LEN];
     Some(!has_hypervisor_vendor_identity(field))
-}
-
-/// 判断 `GetSystemFirmwareTable` 返回的表长度是否在保守上限内。
-#[poly]
-fn acpi_table_len_within_limit(len: usize) -> bool {
-    len > 0 && len <= MAX_ACPI_TABLE_LEN
-}
-
-/// 通过 `kernel32!GetSystemFirmwareTable` 读取一次原始 ACPI FADT（`'FACP'`）表。
-///
-/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、超过
-/// [`MAX_ACPI_TABLE_LEN`]、分配失败或第二次调用返回 0 / 超出缓冲长度时返回
-/// `None`。
-#[poly]
-fn read_acpi_fadt_table() -> Option<Vec<u8>> {
-    let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
-    let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
-    // SAFETY: `GetSystemFirmwareTableFn` 与 kernel32!GetSystemFirmwareTable 的
-    // `(DWORD, DWORD, PVOID, DWORD) -> DWORD` Win32 ABI 签名一致。
-    let get_table: GetSystemFirmwareTableFn = unsafe { resolve_now(name) }?;
-
-    // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法，不写入内存。
-    let required = unsafe { get_table(PROVIDER_ACPI, TABLE_FACP, ptr::null_mut(), 0) };
-    let required_len = usize::try_from(required).ok()?;
-    if !acpi_table_len_within_limit(required_len) {
-        return None;
-    }
-    let mut buffer: Vec<u8> = Vec::new();
-    buffer.try_reserve_exact(required_len).ok()?;
-    buffer.resize(required_len, 0);
-
-    // SAFETY: `buffer` 已分配 `required_len` 字节可写内存且指针有效；
-    // 传入的大小不超过缓冲区实际长度。
-    let written = unsafe {
-        get_table(
-            PROVIDER_ACPI,
-            TABLE_FACP,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            required,
-        )
-    };
-    let written_len = usize::try_from(written).ok()?;
-    if written_len != required_len || written_len > buffer.len() {
-        return None;
-    }
-    buffer.truncate(written_len);
-    Some(buffer)
 }
 
 /// 读取 Windows ACPI FADT 并检查 Hypervisor Vendor Identity 是否非零。
@@ -141,28 +63,26 @@ fn read_acpi_fadt_table() -> Option<Vec<u8>> {
 /// 时返回 `None`。
 #[poly]
 pub(super) fn windows_acpi_hypervisor_vendor() -> Option<u64> {
-    let buffer = read_acpi_fadt_table()?;
+    let get_table = resolve_get_system_firmware_table()?;
+    let buffer = match read_firmware_table(get_table, PROVIDER_ACPI, TABLE_FACP, MAX_ACPI_TABLE_LEN)
+    {
+        FirmwareTableRead::Table(buffer) => buffer,
+        FirmwareTableRead::Missing | FirmwareTableRead::Malformed => return None,
+    };
     evaluate_acpi_fadt_table(&buffer).map(crate::step_token)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::windows_common::refresh_checksum;
     use super::*;
     use alloc::vec;
+    use alloc::vec::Vec;
     use lib_unknown_opaque::verify;
 
     /// 构造带 `FACP` 签名与指定声明长度的 FADT 测试缓冲区，并写入厂商字段。
     ///
     /// 缓冲区固定为 276 字节；`vendor` 超过 8 字节的部分被截断。
-    #[poly]
-    fn refresh_checksum(table: &mut [u8]) {
-        if table.len() < 10 {
-            return;
-        }
-        table[9] = 0;
-        let sum = table.iter().fold(0u8, |acc, &byte| acc.wrapping_add(byte));
-        table[9] = 0u8.wrapping_sub(sum);
-    }
 
     #[poly]
     fn facp_fixture(declared_len: u32, vendor: &[u8]) -> Vec<u8> {
@@ -234,12 +154,20 @@ mod tests {
     /// 表长度上限检查：0 与超过 64 KiB 的值被拒绝。
     #[test]
     fn table_len_limit_rejects_zero_and_oversized() {
-        assert!(!acpi_table_len_within_limit(0));
-        assert!(acpi_table_len_within_limit(1));
-        assert!(acpi_table_len_within_limit(FADT_MIN_LEN));
-        assert!(acpi_table_len_within_limit(MAX_ACPI_TABLE_LEN));
-        assert!(!acpi_table_len_within_limit(MAX_ACPI_TABLE_LEN + 1));
-        assert!(!acpi_table_len_within_limit(usize::MAX));
+        use super::super::windows_common::table_len_within_limit;
+
+        assert!(!table_len_within_limit(0, MAX_ACPI_TABLE_LEN));
+        assert!(table_len_within_limit(1, MAX_ACPI_TABLE_LEN));
+        assert!(table_len_within_limit(FADT_MIN_LEN, MAX_ACPI_TABLE_LEN));
+        assert!(table_len_within_limit(
+            MAX_ACPI_TABLE_LEN,
+            MAX_ACPI_TABLE_LEN
+        ));
+        assert!(!table_len_within_limit(
+            MAX_ACPI_TABLE_LEN + 1,
+            MAX_ACPI_TABLE_LEN
+        ));
+        assert!(!table_len_within_limit(usize::MAX, MAX_ACPI_TABLE_LEN));
     }
 
     /// 声明长度小于 276 时无法判定，返回 `None`。

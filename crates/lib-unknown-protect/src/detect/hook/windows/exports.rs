@@ -9,7 +9,9 @@ use lib_unknown_polymorphism::poly;
 use super::super::contracts::ScanState;
 use super::super::pattern::{Arch, PatchShape, classify_patch};
 use super::pe;
-use super::pe::ExportInfo;
+use super::pe::{ExportInfo, current_arch};
+
+use crate::detect::util::starts_with_ignore_ascii_case;
 
 /// 比较的导出函数入口字节数（位于任务要求的 16–32 字节范围内）。
 const PROLOGUE_LEN: usize = 24;
@@ -158,11 +160,6 @@ fn has_parent_component(path: &[u8]) -> bool {
     false
 }
 
-#[poly]
-fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
-}
-
 /// 判断路径是否位于受信任的 Windows 系统目录。
 ///
 /// 仅接受绝对本机路径：可选 `\\?\\` / `\??\` 前缀后必须以盘符根目录
@@ -251,35 +248,6 @@ fn is_nt_or_zw_export(name: &str) -> bool {
     let nt = hide_bytes!(b"Nt");
     let zw = hide_bytes!(b"Zw");
     bytes.len() > nt.len() && (bytes.starts_with(&nt) || bytes.starts_with(&zw))
-}
-
-#[poly]
-fn current_arch() -> Arch {
-    #[cfg(target_arch = "x86_64")]
-    {
-        Arch::X86_64
-    }
-    #[cfg(target_arch = "x86")]
-    {
-        Arch::X86
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        Arch::Aarch64
-    }
-    #[cfg(target_arch = "arm")]
-    {
-        Arch::Arm
-    }
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "arm"
-    )))]
-    {
-        Arch::Unknown
-    }
 }
 
 #[poly]

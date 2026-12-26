@@ -4,7 +4,17 @@
 
 use alloc::vec::Vec;
 use core::ffi::CStr;
+use lib_unknown_errors::{ErrType, Error};
 use lib_unknown_polymorphism::poly;
+
+/// 从 `Error` 中提取裸系统调用 errno；非系统调用错误返回 `-1`。
+#[poly]
+pub(crate) fn errno_of(error: &Error) -> isize {
+    match error.err_type() {
+        ErrType::SysCallRet(code) => code,
+        _ => -1,
+    }
+}
 
 /// 有界读取的完成状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +305,37 @@ pub(crate) fn read_regular_file_with_identity(
     limit: usize,
 ) -> Option<(Vec<u8>, FileIdentity)> {
     imp::read_regular_file_with_identity(path, limit)
+}
+
+/// 有界读取当前进程 `/proc/self/maps` 的原始字节。
+///
+/// 路径构造失败、打开/读取失败、未完整读到 EOF 或内容为空时返回 `None`。
+#[poly]
+pub(crate) fn read_self_maps_bytes(limit: usize) -> Option<Vec<u8>> {
+    let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/maps\0");
+    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
+    let outcome = read_limited(path, limit)?;
+    if outcome.status != ReadStatus::Complete || outcome.bytes.is_empty() {
+        return None;
+    }
+    Some(outcome.bytes)
+}
+
+/// 读取当前进程 `/proc/self/exe` 的符号链接目标原始字节。
+///
+/// 链接目标为空、达到固定缓冲上限或读取失败时返回 `None`。
+#[poly]
+pub(crate) fn read_self_exe() -> Option<Vec<u8>> {
+    const EXE_LINK_LIMIT: usize = 8192;
+    let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/exe\0");
+    let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
+    let mut buf = alloc::vec![0u8; EXE_LINK_LIMIT];
+    let len = readlink_limited(path, &mut buf)?;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]

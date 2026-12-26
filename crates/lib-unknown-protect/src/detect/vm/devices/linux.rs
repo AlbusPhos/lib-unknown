@@ -168,39 +168,30 @@ pub(super) fn pci_virtual_device() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect::test_support::{TempEntry, path_to_cstring};
     use core::sync::atomic::{AtomicUsize, Ordering};
     use lib_unknown_opaque::verify;
     use std::ffi::CString;
-    use std::path::{Path, PathBuf};
-
-    fn path_to_cstring(path: &Path) -> CString {
-        CString::new(path.to_string_lossy().as_bytes()).expect("temp path contains no NUL")
-    }
+    use std::path::PathBuf;
 
     /// 进程内唯一的临时 sysfs 根目录，析构时递归删除。
     struct TempRoot {
-        path: PathBuf,
+        entry: TempEntry,
     }
 
     impl TempRoot {
         fn new(tag: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_pci_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).expect("create temp PCI root");
-            Self { path }
+            Self {
+                entry: TempEntry::dir(tag),
+            }
         }
 
         fn c_root(&self) -> CString {
-            path_to_cstring(&self.path)
+            self.entry.c_path()
         }
 
         fn add_device(&self, name: &str, vendor: Option<&[u8]>, device: Option<&[u8]>) -> PathBuf {
-            let dir = self.path.join(name);
+            let dir = self.entry.path.join(name);
             std::fs::create_dir_all(&dir).expect("create PCI device dir");
             if let Some(contents) = vendor {
                 std::fs::write(dir.join("vendor"), contents).expect("write vendor file");
@@ -209,12 +200,6 @@ mod tests {
                 std::fs::write(dir.join("device"), contents).expect("write device file");
             }
             dir
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
         }
     }
 

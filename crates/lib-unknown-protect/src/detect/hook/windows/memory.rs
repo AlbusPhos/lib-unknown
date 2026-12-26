@@ -16,17 +16,18 @@ use core::mem::size_of;
 #[cfg(windows)]
 use lib_unknown_hide::hide_bytes;
 
-use super::super::contracts::Arch;
 #[cfg(windows)]
 use super::super::contracts::PatchShape;
 #[cfg(windows)]
 use super::super::pattern;
 #[cfg(windows)]
-use super::pe::{self, LoadedModule};
+use super::pe::resolve_win_fn;
+#[cfg(windows)]
+use super::pe::{self, LoadedModule, current_arch, read_process_memory};
 #[cfg(windows)]
 use super::tables::data_directory;
 #[cfg(windows)]
-use super::tables::{DiskImage, read_process_memory, read_process_memory_exact, resolve_win_fn};
+use super::tables::{DiskImage, read_process_memory_exact};
 use super::tables::{ascii_lowercase, module_basename, read_u32_at, read_u64_at};
 #[cfg_attr(not(windows), allow(unused_imports))]
 use lib_unknown_binfmt::pe::{
@@ -601,36 +602,6 @@ fn empty_mbi() -> MemoryBasicInformation {
     }
 }
 
-/// 主機架构映射。
-#[poly]
-fn host_arch() -> Arch {
-    #[cfg(target_arch = "x86_64")]
-    {
-        Arch::X86_64
-    }
-    #[cfg(target_arch = "x86")]
-    {
-        Arch::X86
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        Arch::Aarch64
-    }
-    #[cfg(target_arch = "arm")]
-    {
-        Arch::Arm
-    }
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64",
-        target_arch = "arm"
-    )))]
-    {
-        Arch::Unknown
-    }
-}
-
 #[cfg(windows)]
 struct PrivateExecFinding {
     base: usize,
@@ -730,7 +701,7 @@ fn scan_private_regions(jit_host: bool) -> Option<PrivateExecScan> {
                 let read = read_process_memory(base, &mut code)
                     .unwrap_or(0)
                     .min(code.len());
-                let patch = pattern::classify_patch(&code[..read], host_arch());
+                let patch = pattern::classify_patch(&code[..read], current_arch());
                 findings.push(PrivateExecFinding {
                     base,
                     size,

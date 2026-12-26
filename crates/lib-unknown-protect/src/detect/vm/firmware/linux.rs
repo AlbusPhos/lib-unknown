@@ -16,6 +16,11 @@ use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::fs;
 use lib_unknown_sys::io::ErrorKind;
 
+use crate::detect::util::{
+    contains, contains_ignore_ascii_case, equals, equals_ignore_ascii_case, starts_with,
+    starts_with_ignore_ascii_case, trim_trailing_nul_whitespace as trim_trailing,
+};
+
 /// 单个 DMI 字段的固定读取缓冲上限（字节）。
 ///
 /// 内容填满缓冲即视为可能被截断，保守地不参与判定。
@@ -33,66 +38,6 @@ struct DmiFields<'a> {
     bios_version: &'a [u8],
     /// `/sys/class/dmi/id/board_vendor`
     board_vendor: &'a [u8],
-}
-
-/// 去除尾部 NUL、ASCII 空白与换行。
-#[poly]
-fn trim_trailing(bytes: &[u8]) -> &[u8] {
-    let mut end = bytes.len();
-    while end > 0 {
-        let last = bytes[end - 1];
-        if last == 0 || last.is_ascii_whitespace() {
-            end -= 1;
-        } else {
-            break;
-        }
-    }
-    &bytes[..end]
-}
-
-/// 精确匹配字段值；空字段不匹配。
-#[poly]
-fn equals(field: &[u8], expected: &[u8]) -> bool {
-    !field.is_empty() && field == expected
-}
-
-/// 忽略 ASCII 大小写精确匹配字段值；空字段不匹配。
-#[poly]
-fn equals_ignore_ascii_case(field: &[u8], expected: &[u8]) -> bool {
-    !field.is_empty() && field.eq_ignore_ascii_case(expected)
-}
-
-/// 判断字段是否以指定前缀开头；空字段或空前缀不匹配。
-#[poly]
-fn starts_with(field: &[u8], prefix: &[u8]) -> bool {
-    !field.is_empty() && !prefix.is_empty() && field.starts_with(prefix)
-}
-
-/// 忽略 ASCII 大小写判断字段是否以指定前缀开头；空字段或空前缀不匹配。
-#[poly]
-fn starts_with_ignore_ascii_case(field: &[u8], prefix: &[u8]) -> bool {
-    !field.is_empty()
-        && !prefix.is_empty()
-        && field.len() >= prefix.len()
-        && field[..prefix.len()].eq_ignore_ascii_case(prefix)
-}
-
-/// 判断字段是否包含指定字节串；空字段或空模式不匹配。
-#[poly]
-fn contains(field: &[u8], needle: &[u8]) -> bool {
-    !field.is_empty()
-        && !needle.is_empty()
-        && field.windows(needle.len()).any(|window| window == needle)
-}
-
-/// 忽略 ASCII 大小写判断字段是否包含指定字节串；空字段或空模式不匹配。
-#[poly]
-fn contains_ignore_ascii_case(field: &[u8], needle: &[u8]) -> bool {
-    !field.is_empty()
-        && !needle.is_empty()
-        && field
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 判定 DMI 字段是否命中已知虚拟平台的高置信标识组合。
@@ -310,6 +255,7 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect::test_support::TempEntry;
     use lib_unknown_opaque::verify;
 
     /// 构造经过尾部裁剪的 DMI 夹具并返回匹配结果。
@@ -479,59 +425,6 @@ mod tests {
             b"1.0\n",
             b""
         ));
-    }
-
-    /// 临时文件/目录辅助，析构时清理。
-    struct TempEntry {
-        path: std::path::PathBuf,
-        is_dir: bool,
-    }
-
-    impl TempEntry {
-        fn file(tag: &str, contents: &[u8]) -> Self {
-            use core::sync::atomic::{AtomicUsize, Ordering};
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_dmi_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp DMI file");
-            Self {
-                path,
-                is_dir: false,
-            }
-        }
-
-        fn dir(tag: &str) -> Self {
-            use core::sync::atomic::{AtomicUsize, Ordering};
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_dmi_dir_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).expect("create temp DMI dir");
-            Self { path, is_dir: true }
-        }
-
-        fn nul_terminated(&self) -> std::vec::Vec<u8> {
-            let mut bytes = self.path.to_string_lossy().as_bytes().to_vec();
-            bytes.push(0);
-            bytes
-        }
-    }
-
-    impl Drop for TempEntry {
-        fn drop(&mut self) {
-            if self.is_dir {
-                let _ = std::fs::remove_dir_all(&self.path);
-            } else {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
     }
 
     #[test]

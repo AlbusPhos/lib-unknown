@@ -6,9 +6,30 @@
 //! `vm`（`protect-vm`）：虚拟化 / 模拟执行与 Windows 硬件编码器探针；
 //! `hook`（`protect-hook`）：运行时 hook 与完整性探针。
 
+/// 探针公共的无分配字节 / 宽字符串匹配与裁剪工具。
+pub(crate) mod util;
+
+/// 测试用临时文件/目录夹具与路径辅助。
+#[cfg(test)]
+pub(crate) mod test_support;
+
 /// 反调试探针：Linux / Android / macOS / Windows 按目标平台自动选择实现。
 #[cfg(feature = "protect-dbg")]
 pub mod dbg;
+
+/// Unix `/proc` 有界读取与 errno 解析公共原语（`protect-dbg` / `protect-hook` 共用）。
+#[cfg(all(
+    any(feature = "protect-dbg", feature = "protect-hook"),
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+pub(crate) mod unix_procfs;
 
 /// 沙箱探针：时钟漂移检测。
 #[cfg(feature = "protect-sandbox")]

@@ -11,9 +11,7 @@ use lib_unknown_binfmt::pe::{DataDirectory, PeHeaders, parse_pe_headers, version
 use lib_unknown_polymorphism::poly;
 
 #[cfg(windows)]
-use core::ffi::{CStr, c_void};
-#[cfg(windows)]
-use core::mem::size_of;
+use core::ffi::c_void;
 #[cfg(windows)]
 use lib_unknown_hide::hide_bytes;
 #[cfg(windows)]
@@ -22,11 +20,9 @@ use lib_unknown_sys::fs::OpenOptions;
 use lib_unknown_sys::io::{Read, Seek, SeekFrom};
 #[cfg(windows)]
 use lib_unknown_sys::os::win::path::WideStr;
-#[cfg(windows)]
-use lib_unknown_sys::resolve::resolve_now;
 
 #[cfg(windows)]
-use super::pe::{self, LoadedModule};
+use super::pe::{self, LoadedModule, resolve_win_fn};
 
 const MAX_EXPORT_COUNT: usize = 65_536;
 const MAX_EXPORT_DIR_SIZE: u32 = 8 * 1024 * 1024;
@@ -747,43 +743,13 @@ enum ExportLookup {
 #[cfg(windows)]
 type GetCurrentProcessFn = unsafe extern "system" fn() -> *mut c_void;
 #[cfg(windows)]
-type ReadProcessMemoryFn =
-    unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, usize, *mut usize) -> i32;
-#[cfg(windows)]
 type IsWow64ProcessFn = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
-
-/// 通过 `resolve_now` 解析一个系统导出函数指针。
-///
-/// # Safety
-///
-/// 调用方必须保证 `T` 与该符号真实 ABI 签名一致。
-#[cfg(windows)]
-#[poly]
-pub(crate) unsafe fn resolve_win_fn<T: Copy>(name: &[u8]) -> Option<T> {
-    debug_assert_eq!(size_of::<T>(), size_of::<*const ()>());
-    let cname = CStr::from_bytes_with_nul(name).ok()?;
-    // SAFETY: 调用方保证 `T` 与符号签名一致；名称已校验为 NUL 结尾 C 字符串。
-    unsafe { resolve_now(cname) }
-}
-
-/// 读取当前进程内存到 `out`，返回实际读取字节数。
-#[cfg(windows)]
-#[poly]
-pub(crate) fn read_process_memory(addr: usize, out: &mut [u8]) -> Option<usize> {
-    if out.is_empty() {
-        return Some(0);
-    }
-    if addr == 0 {
-        return None;
-    }
-    pe::read_process_memory(addr, out)
-}
 
 /// 读取当前进程内存并要求读满 `out`。
 #[cfg(windows)]
 #[poly]
 pub(crate) fn read_process_memory_exact(addr: usize, out: &mut [u8]) -> bool {
-    read_process_memory(addr, out) == Some(out.len())
+    pe::read_process_memory(addr, out) == Some(out.len())
 }
 
 /// 读取内存中的 `len` 字节；`addr` 为 `None` 或长度超限时返回 `None`。

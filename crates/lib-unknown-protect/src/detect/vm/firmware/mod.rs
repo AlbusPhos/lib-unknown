@@ -49,6 +49,11 @@ mod sysfs_hypervisor;
     any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
 ))]
 mod windows;
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+mod windows_common;
 
 /// 检查 AArch64 Linux/Android 设备树是否暴露 hypervisor 节点或虚拟平台 compatible。
 ///

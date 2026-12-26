@@ -5,22 +5,13 @@
 //! 的 `VBOX  ` OEM ID 或 `VBOX*` Table ID。与 FADT Hypervisor Vendor Identity
 //! 探针相互独立：本探针不要求 ACPI 6.0 扩展字段。
 
-use alloc::vec::Vec;
-use core::ffi::{CStr, c_void};
-use core::ptr;
-
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::resolve::resolve_now;
 
-/// `GetSystemFirmwareTable` 的函数指针类型。
-type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> u32;
-
-/// `FirmwareTableProviderSignature`：`'ACPI'`。
-const PROVIDER_ACPI: u32 = u32::from_be_bytes(*b"ACPI");
-
-/// 单张 ACPI 表的保守长度上限（64 KiB）。
-const MAX_ACPI_TABLE_LEN: usize = 64 * 1024;
+use super::windows_common::{
+    FirmwareTableRead, MAX_ACPI_TABLE_LEN, PROVIDER_ACPI, read_firmware_table,
+    resolve_get_system_firmware_table, validate_acpi_table,
+};
 
 /// ACPI 公共表头最小长度（含 OEM ID 与 OEM Table ID）。
 const ACPI_HEADER_LEN: usize = 36;
@@ -41,52 +32,6 @@ const TARGET_TABLES: [([u8; 4], u32); 6] = [
     (*b"SSDT", u32::from_le_bytes(*b"SSDT")),
 ];
 
-/// 单张 ACPI 表的读取结果。
-enum AcpiTableRead {
-    /// API 返回 0（表不存在）。
-    Missing,
-    /// 大小超限、分配/读取失败或返回长度不一致。
-    Malformed,
-    /// 完整读取到的原始表字节。
-    Table(Vec<u8>),
-}
-
-/// 读取一张原始 ACPI 表。
-#[poly]
-fn read_acpi_table(get_table: GetSystemFirmwareTableFn, table_id: u32) -> AcpiTableRead {
-    // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法。
-    let required = unsafe { get_table(PROVIDER_ACPI, table_id, ptr::null_mut(), 0) };
-    if required == 0 {
-        return AcpiTableRead::Missing;
-    }
-    let Ok(required_len) = usize::try_from(required) else {
-        return AcpiTableRead::Malformed;
-    };
-    if required_len > MAX_ACPI_TABLE_LEN {
-        return AcpiTableRead::Malformed;
-    }
-    let mut buffer: Vec<u8> = Vec::new();
-    if buffer.try_reserve_exact(required_len).is_err() {
-        return AcpiTableRead::Malformed;
-    }
-    buffer.resize(required_len, 0);
-    // SAFETY: `buffer` 拥有 `required_len` 字节可写内存且指针有效；传入大小
-    // 不超过缓冲区实际长度。
-    let written = unsafe {
-        get_table(
-            PROVIDER_ACPI,
-            table_id,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            required,
-        )
-    };
-    if written != required {
-        return AcpiTableRead::Malformed;
-    }
-    buffer.truncate(required_len);
-    AcpiTableRead::Table(buffer)
-}
-
 /// 校验原始 ACPI 表并判定是否带有 VirtualBox OEM/Table ID。
 ///
 /// 校验项：长度至少 36 字节、签名等于 `expected_signature`、声明长度在
@@ -96,31 +41,13 @@ fn read_acpi_table(get_table: GetSystemFirmwareTableFn, table_id: u32) -> AcpiTa
 /// `Some(true)`；合法但未命中返回 `Some(false)`；任何畸形返回 `None`。
 #[poly]
 fn evaluate_acpi_table(buffer: &[u8], expected_signature: &[u8; 4]) -> Option<bool> {
-    if buffer.len() < ACPI_HEADER_LEN {
-        return None;
-    }
-    if &buffer[..4] != expected_signature {
-        return None;
-    }
-    let declared_len = usize::try_from(u32::from_le_bytes([
-        buffer[4], buffer[5], buffer[6], buffer[7],
-    ]))
-    .ok()?;
-    if declared_len < ACPI_HEADER_LEN
-        || declared_len > MAX_ACPI_TABLE_LEN
-        || declared_len > buffer.len()
-    {
-        return None;
-    }
-    if buffer[8] == 0 {
-        return None;
-    }
-    let checksum = buffer[..declared_len]
-        .iter()
-        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
-    if checksum != 0 {
-        return None;
-    }
+    validate_acpi_table(
+        buffer,
+        expected_signature,
+        ACPI_HEADER_LEN,
+        MAX_ACPI_TABLE_LEN,
+        1,
+    )?;
 
     let oem_id = &buffer[ACPI_OEM_ID_OFFSET..ACPI_OEM_ID_OFFSET + 6];
     let table_id = &buffer[ACPI_OEM_TABLE_ID_OFFSET..ACPI_OEM_TABLE_ID_OFFSET + 8];
@@ -143,20 +70,17 @@ fn evaluate_acpi_table(buffer: &[u8], expected_signature: &[u8; 4]) -> Option<bo
 /// 或畸形表、或六张表全部缺失时返回 `None`。
 #[poly]
 pub(super) fn windows_acpi_oem_fingerprint() -> Option<u64> {
-    let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
-    let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
-    // SAFETY: 函数指针类型与 kernel32!GetSystemFirmwareTable 的 ABI 签名一致；
-    // kernel32 为进程启动时已加载的系统模块。
-    let get_table: GetSystemFirmwareTableFn = unsafe { resolve_now(name) }?;
+    let get_table = resolve_get_system_firmware_table()?;
 
     let mut saw_valid = false;
     let mut hit = false;
     for &(signature, table_id) in &TARGET_TABLES {
-        let buffer = match read_acpi_table(get_table, table_id) {
-            AcpiTableRead::Missing => continue,
-            AcpiTableRead::Malformed => return None,
-            AcpiTableRead::Table(buffer) => buffer,
-        };
+        let buffer =
+            match read_firmware_table(get_table, PROVIDER_ACPI, table_id, MAX_ACPI_TABLE_LEN) {
+                FirmwareTableRead::Missing => continue,
+                FirmwareTableRead::Malformed => return None,
+                FirmwareTableRead::Table(buffer) => buffer,
+            };
         let table_hit = evaluate_acpi_table(&buffer, &signature)?;
         saw_valid = true;
         hit |= table_hit;
@@ -169,20 +93,11 @@ pub(super) fn windows_acpi_oem_fingerprint() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::windows_common::refresh_checksum;
     use super::*;
     use alloc::vec;
+    use alloc::vec::Vec;
     use lib_unknown_opaque::verify;
-
-    /// 刷新 ACPI 表 checksum。
-    #[poly]
-    fn refresh_checksum(table: &mut [u8]) {
-        if table.len() < 10 {
-            return;
-        }
-        table[9] = 0;
-        let sum = table.iter().fold(0u8, |acc, &byte| acc.wrapping_add(byte));
-        table[9] = 0u8.wrapping_sub(sum);
-    }
 
     /// 构造最小合法 ACPI 表夹具。
     #[poly]

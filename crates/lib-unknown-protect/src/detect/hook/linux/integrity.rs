@@ -96,9 +96,8 @@ mod imp {
     use lib_unknown_sys::os::unix::fd::{lseek, read};
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_NOFOLLOW, SEEK_SET};
 
-    use crate::detect::hook::linux::smaps::{
-        MapEntry, errno_of, read_process_memory, read_self_maps,
-    };
+    use crate::detect::hook::linux::smaps::{MapEntry, read_process_memory, read_self_maps};
+    use crate::detect::unix_procfs::errno_of;
 
     /// Linux / Android 上 `EINTR` 的稳定数值。
     const EINTR: isize = 4;
@@ -323,10 +322,8 @@ mod imp {
         if file_regions.is_empty() {
             return DiffOutcome::Undecidable;
         }
-        let bytes = crate::detect::hook::unix::procfs::read_fd_limited(
-            disk_file.file.as_raw_fd(),
-            MAX_ELF_BYTES,
-        );
+        let bytes =
+            crate::detect::unix_procfs::read_fd_limited(disk_file.file.as_raw_fd(), MAX_ELF_BYTES);
         if !bytes.is_complete() || bytes.bytes.len() as u64 != disk_file.size {
             return DiffOutcome::Undecidable;
         }

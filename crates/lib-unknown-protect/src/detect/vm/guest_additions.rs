@@ -14,6 +14,8 @@ use lib_unknown_sys::os::win::error::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 
 use super::winapi;
 
+use crate::detect::util::wide_contains_ascii_ignore_case;
+
 /// Windows 注册表键句柄。
 type Hkey = *mut c_void;
 
@@ -95,33 +97,6 @@ unsafe fn query_registry_string(
     }
     let nul = out[..units].iter().position(|&unit| unit == 0)?;
     Some(nul)
-}
-
-/// 判断 UTF-16 文本是否包含 ASCII 字节串（忽略 ASCII 大小写）。
-#[poly]
-fn wide_contains_ascii_ignore_case(text: &[u16], needle: &[u8]) -> bool {
-    if needle.is_empty() || needle.len() > text.len() {
-        return false;
-    }
-    let last_start = text.len() - needle.len();
-    let mut start = 0usize;
-    while start <= last_start {
-        let mut index = 0usize;
-        let mut matched = true;
-        while index < needle.len() {
-            let unit = text[start + index];
-            if unit > 0x7f || !(unit as u8).eq_ignore_ascii_case(&needle[index]) {
-                matched = false;
-                break;
-            }
-            index += 1;
-        }
-        if matched {
-            return true;
-        }
-        start += 1;
-    }
-    false
 }
 
 /// 检查一个精确服务键是否存在且 `ImagePath` 含 `VBox`。

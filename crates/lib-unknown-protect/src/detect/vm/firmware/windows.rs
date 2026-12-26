@@ -4,16 +4,17 @@
 //! 读取原始 SMBIOS 表，解析 BIOS / System / Baseboard 字段并与已知虚拟平台标识
 //! 做精确或限定组合匹配。API 不可用、返回数据损坏或没有任何关键字段时返回 `None`。
 
-use alloc::vec::Vec;
-use core::ffi::{CStr, c_void};
-use core::ptr;
-
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::resolve::resolve_now;
 
-/// `GetSystemFirmwareTable` 的函数指针类型。
-type GetSystemFirmwareTableFn = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> u32;
+use super::windows_common::{
+    FirmwareTableRead, read_firmware_table, resolve_get_system_firmware_table,
+};
+
+use crate::detect::util::{
+    contains, contains_ignore_ascii_case, equals, equals_ignore_ascii_case, starts_with,
+    starts_with_ignore_ascii_case, trim_trailing_nul_whitespace as trim_trailing,
+};
 
 /// `FirmwareTableProviderSignature`：`'RSMB'`（原始 SMBIOS）。
 const PROVIDER_RSMB: u32 = 0x5253_4D42;
@@ -43,66 +44,6 @@ struct DmiFields<'a> {
     oem_vbox_version: bool,
     /// Type 11：存在以 `vboxRev_` 开头且后缀非空的 OEM 字符串。
     oem_vbox_revision: bool,
-}
-
-/// 去除尾部 NUL、ASCII 空白与换行。
-#[poly]
-fn trim_trailing(bytes: &[u8]) -> &[u8] {
-    let mut end = bytes.len();
-    while end > 0 {
-        let last = bytes[end - 1];
-        if last == 0 || last.is_ascii_whitespace() {
-            end -= 1;
-        } else {
-            break;
-        }
-    }
-    &bytes[..end]
-}
-
-/// 精确匹配字段值；空字段不匹配。
-#[poly]
-fn equals(field: &[u8], expected: &[u8]) -> bool {
-    !field.is_empty() && field == expected
-}
-
-/// 忽略 ASCII 大小写精确匹配字段值；空字段不匹配。
-#[poly]
-fn equals_ignore_ascii_case(field: &[u8], expected: &[u8]) -> bool {
-    !field.is_empty() && field.eq_ignore_ascii_case(expected)
-}
-
-/// 判断字段是否以指定前缀开头；空字段或空前缀不匹配。
-#[poly]
-fn starts_with(field: &[u8], prefix: &[u8]) -> bool {
-    !field.is_empty() && !prefix.is_empty() && field.starts_with(prefix)
-}
-
-/// 忽略 ASCII 大小写判断字段是否以指定前缀开头；空字段或空前缀不匹配。
-#[poly]
-fn starts_with_ignore_ascii_case(field: &[u8], prefix: &[u8]) -> bool {
-    !field.is_empty()
-        && !prefix.is_empty()
-        && field.len() >= prefix.len()
-        && field[..prefix.len()].eq_ignore_ascii_case(prefix)
-}
-
-/// 判断字段是否包含指定字节串；空字段或空模式不匹配。
-#[poly]
-fn contains(field: &[u8], needle: &[u8]) -> bool {
-    !field.is_empty()
-        && !needle.is_empty()
-        && field.windows(needle.len()).any(|window| window == needle)
-}
-
-/// 忽略 ASCII 大小写判断字段是否包含指定字节串；空字段或空模式不匹配。
-#[poly]
-fn contains_ignore_ascii_case(field: &[u8], needle: &[u8]) -> bool {
-    !field.is_empty()
-        && !needle.is_empty()
-        && field
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 判定 Type 1 System Serial 是否为 VirtualBox 默认序列号前缀。
@@ -438,53 +379,6 @@ fn evaluate_table(data: &[u8]) -> Option<bool> {
     Some(!classify(&fields))
 }
 
-/// 判断 `GetSystemFirmwareTable` 返回的表长度是否在保守上限内。
-#[poly]
-fn smbios_table_len_within_limit(len: usize) -> bool {
-    len > 0 && len <= MAX_SMBIOS_TABLE_LEN
-}
-
-/// 通过 `kernel32!GetSystemFirmwareTable` 读取一次原始 SMBIOS 表。
-///
-/// 先查询所需大小，再分配并读取；符号解析失败、大小为 0、超过
-/// [`MAX_SMBIOS_TABLE_LEN`]、分配失败或第二次调用返回 0 / 超出缓冲长度时返回
-/// `None`。
-#[poly]
-fn read_smbios_table() -> Option<Vec<u8>> {
-    let name_bytes = hide_bytes!(b"GetSystemFirmwareTable\0");
-    let name = CStr::from_bytes_with_nul(&name_bytes).ok()?;
-    // SAFETY: 函数指针类型与 kernel32!GetSystemFirmwareTable 的
-    // `(DWORD, DWORD, PVOID, DWORD) -> DWORD` ABI 签名一致。
-    let get_table: GetSystemFirmwareTableFn = unsafe { resolve_now(name) }?;
-
-    // SAFETY: 空缓冲区、大小 0 是 API 文档允许的大小查询用法，不写入内存。
-    let required = unsafe { get_table(PROVIDER_RSMB, 0, ptr::null_mut(), 0) };
-    let required_len = usize::try_from(required).ok()?;
-    if !smbios_table_len_within_limit(required_len) {
-        return None;
-    }
-    let mut buffer: Vec<u8> = Vec::new();
-    buffer.try_reserve_exact(required_len).ok()?;
-    buffer.resize(required_len, 0);
-
-    // SAFETY: `buffer` 已分配 `required_len` 字节可写内存且指针有效；
-    // 传入的大小不超过缓冲区实际长度。
-    let written = unsafe {
-        get_table(
-            PROVIDER_RSMB,
-            0,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            required,
-        )
-    };
-    let written_len = usize::try_from(written).ok()?;
-    if written_len != required_len || written_len > buffer.len() {
-        return None;
-    }
-    buffer.truncate(written_len);
-    Some(buffer)
-}
-
 /// 读取 Windows SMBIOS 并匹配已知虚拟平台标识。
 ///
 /// 返回 `Some(token)`：校验为 `true` 表示未命中虚拟平台标识（通过），
@@ -492,14 +386,20 @@ fn read_smbios_table() -> Option<Vec<u8>> {
 /// 时返回 `None`。
 #[poly]
 pub(super) fn dmi_fingerprint() -> Option<u64> {
-    let buffer = read_smbios_table()?;
+    let get_table = resolve_get_system_firmware_table()?;
+    let buffer = match read_firmware_table(get_table, PROVIDER_RSMB, 0, MAX_SMBIOS_TABLE_LEN) {
+        FirmwareTableRead::Table(buffer) => buffer,
+        FirmwareTableRead::Missing | FirmwareTableRead::Malformed => return None,
+    };
     evaluate_table(&buffer).map(crate::step_token)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::windows_common::table_len_within_limit;
     use super::*;
     use alloc::vec;
+    use alloc::vec::Vec;
     use lib_unknown_opaque::verify;
 
     /// 构造经过尾部裁剪的 SMBIOS 字段并返回分类命中结果。
@@ -1011,11 +911,17 @@ mod tests {
     /// 表长度上限检查：0 与超过 16 MiB 的值被拒绝。
     #[test]
     fn table_len_limit_rejects_zero_and_oversized() {
-        assert!(!smbios_table_len_within_limit(0));
-        assert!(smbios_table_len_within_limit(1));
-        assert!(smbios_table_len_within_limit(MAX_SMBIOS_TABLE_LEN));
-        assert!(!smbios_table_len_within_limit(MAX_SMBIOS_TABLE_LEN + 1));
-        assert!(!smbios_table_len_within_limit(usize::MAX));
+        assert!(!table_len_within_limit(0, MAX_SMBIOS_TABLE_LEN));
+        assert!(table_len_within_limit(1, MAX_SMBIOS_TABLE_LEN));
+        assert!(table_len_within_limit(
+            MAX_SMBIOS_TABLE_LEN,
+            MAX_SMBIOS_TABLE_LEN
+        ));
+        assert!(!table_len_within_limit(
+            MAX_SMBIOS_TABLE_LEN + 1,
+            MAX_SMBIOS_TABLE_LEN
+        ));
+        assert!(!table_len_within_limit(usize::MAX, MAX_SMBIOS_TABLE_LEN));
     }
 
     /// 探针返回的令牌可被统一校验。

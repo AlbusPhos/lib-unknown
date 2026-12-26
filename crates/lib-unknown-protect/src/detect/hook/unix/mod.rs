@@ -2,4 +2,4 @@
 
 pub mod fd;
 pub mod maps;
-pub(crate) mod procfs;
+pub(crate) mod maps_parser;

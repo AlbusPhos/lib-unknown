@@ -1,5 +1,12 @@
 //! AArch64 指令语义探针。
 
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android"),
+    target_endian = "little"
+))]
+use lib_unknown_polymorphism::poly;
+
 /// 仅在 AArch64 小端 Linux / Android 上启用真实探针。
 #[cfg(all(
     target_arch = "aarch64",

@@ -349,7 +349,7 @@ mod platform {
     use lib_unknown_sys::syscall::flags::{O_CLOEXEC, O_RDONLY, SEEK_SET};
 
     use super::super::super::unix::maps;
-    use super::super::smaps::errno_of;
+    use crate::detect::unix_procfs::errno_of;
     use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol, PT_LOAD, RelocKind};
 
     const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
@@ -501,7 +501,7 @@ mod platform {
 
     #[poly]
     fn read_module_bytes(path: &str) -> Option<Vec<u8>> {
-        crate::detect::hook::unix::procfs::read_regular_file_limited(path, MAX_ELF_BYTES as usize)
+        crate::detect::unix_procfs::read_regular_file_limited(path, MAX_ELF_BYTES as usize)
     }
 
     #[poly]

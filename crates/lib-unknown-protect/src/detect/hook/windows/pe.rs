@@ -11,6 +11,8 @@ use core::ffi::c_void;
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
+use super::super::contracts::Arch;
+
 const IMAGE_DOS_SIGNATURE: u16 = 0x5a4d;
 const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
 const IMAGE_NT_OPTIONAL_HDR32_MAGIC: u16 = 0x010b;
@@ -150,6 +152,36 @@ pub(crate) fn read_module_image(module: &LoadedModule) -> Option<Vec<u8>> {
     }
 }
 
+/// 当前编译目标架构映射。
+#[poly]
+pub(crate) fn current_arch() -> Arch {
+    #[cfg(target_arch = "x86_64")]
+    {
+        Arch::X86_64
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        Arch::X86
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        Arch::Aarch64
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        Arch::Arm
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
+    {
+        Arch::Unknown
+    }
+}
+
 /// 读取磁盘上的 PE 文件字节（供 `parse_pe` 解析使用）。
 #[poly]
 pub(crate) fn read_disk_image(path: &str) -> Option<Vec<u8>> {
@@ -197,7 +229,7 @@ type ReadProcessMemoryFn = unsafe extern "system" fn(
 /// 调用方必须保证 `T` 与 `ascii_nul` 对应导出的真实 system ABI 一致。
 #[cfg(windows)]
 #[poly]
-unsafe fn resolve_win_fn<T: Copy>(ascii_nul: &[u8]) -> Option<T> {
+pub(crate) unsafe fn resolve_win_fn<T: Copy>(ascii_nul: &[u8]) -> Option<T> {
     let name = core::ffi::CStr::from_bytes_with_nul(ascii_nul).ok()?;
     // SAFETY: 调用方保证 `T` 与 `name` 对应导出的 system ABI 一致。
     unsafe { lib_unknown_sys::resolve::resolve_now::<T>(name) }

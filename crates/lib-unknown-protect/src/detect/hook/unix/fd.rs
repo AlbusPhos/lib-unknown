@@ -5,15 +5,7 @@
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
-/// ASCII 大小写不敏感子串匹配。
-#[poly]
-fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
-}
+use crate::detect::util::contains_ignore_ascii_case;
 
 /// 去掉 fd 符号链接目标末尾的 ` (deleted)` 后缀。
 #[poly]

@@ -13,17 +13,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
-use lib_unknown_errors::{ErrType, Error};
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::Mutex;
 use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
-use lib_unknown_sys::os::unix::fd::{close, read};
-use lib_unknown_sys::os::unix::fs::open;
 use lib_unknown_sys::os::unix::process::{exit, fork, getpid, ptrace, wait4};
-use lib_unknown_sys::syscall::flags::{self, ptrace_req};
+use lib_unknown_sys::syscall::flags::ptrace_req;
 use lib_unknown_sys::syscall::{constants, syscall0, syscall2};
 use lib_unknown_sys::time::{Duration, Instant};
+
+use crate::detect::unix_procfs::{
+    BoundedRead, ReadStatus, errno_of as errno, read_limited as read_proc_limited,
+};
+
+use crate::detect::util::contains_ignore_ascii_case;
 
 /// ptrace 探测的串行化锁：fork / wait 流程不可并发。
 ///
@@ -58,107 +61,14 @@ const ECHILD: isize = 10;
 /// `ptrace` 与 `exit`，会在最初几次轮询内结束。
 const WAIT_ATTEMPTS: usize = 10_000;
 
+/// 有界读取路径内容；保持探针既有的空读取错误归并语义。
 #[poly]
-fn errno(error: &Error) -> isize {
-    match error.err_type() {
-        ErrType::SysCallRet(code) => code,
-        _ => -1,
-    }
-}
-
-/// 有界读取的完成状态。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReadStatus {
-    Complete,
-    LimitReached,
-    IoError,
-}
-
-/// 有界读取的结果。
-struct ReadOutcome {
-    /// 实际读取到的字节。
-    bytes: Vec<u8>,
-    /// 读取完成状态。
-    status: ReadStatus,
-}
-
-impl ReadOutcome {
-    fn is_complete(&self) -> bool {
-        self.status == ReadStatus::Complete
-    }
-}
-
-/// 从文件路径读取至多 `limit` 字节。
-#[poly]
-fn read_limited(path: &CStr, limit: usize) -> Option<ReadOutcome> {
-    if limit == 0 {
-        return None;
-    }
-    let fd = open(path, flags::O_RDONLY | flags::O_CLOEXEC, 0).ok()?;
-    let mut output = Vec::with_capacity(limit.min(8192));
-    let mut chunk = [0u8; 4096];
-    let mut status = ReadStatus::IoError;
-    while output.len() < limit {
-        let want = (limit - output.len()).min(chunk.len());
-        let mut retries = 0usize;
-        let read_result = loop {
-            match read(fd, &mut chunk[..want]) {
-                Ok(n) => break Some(n),
-                Err(error) if errno(&error) == EINTR && retries < 16 => {
-                    retries += 1;
-                    continue;
-                }
-                Err(_) => break None,
-            }
-        };
-        match read_result {
-            Some(0) => {
-                status = ReadStatus::Complete;
-                break;
-            }
-            Some(n) if n <= want => output.extend_from_slice(&chunk[..n]),
-            Some(_) => {
-                status = ReadStatus::IoError;
-                break;
-            }
-            None => {
-                status = ReadStatus::IoError;
-                break;
-            }
-        }
-    }
-    if status != ReadStatus::Complete && output.len() == limit {
-        let mut probe = [0u8; 1];
-        let mut retries = 0usize;
-        loop {
-            match read(fd, &mut probe) {
-                Ok(0) => {
-                    status = ReadStatus::Complete;
-                    break;
-                }
-                Ok(_) => {
-                    status = ReadStatus::LimitReached;
-                    break;
-                }
-                Err(error) if errno(&error) == EINTR && retries < 16 => {
-                    retries += 1;
-                    continue;
-                }
-                Err(_) => {
-                    status = ReadStatus::IoError;
-                    break;
-                }
-            }
-        }
-    }
-    let _ = close(fd);
-    if output.is_empty() && status != ReadStatus::Complete {
+fn read_limited(path: &CStr, limit: usize) -> Option<BoundedRead> {
+    let outcome = read_proc_limited(path, limit)?;
+    if outcome.bytes.is_empty() && outcome.status != ReadStatus::Complete {
         None
     } else {
-        Some(ReadOutcome {
-            bytes: output,
-            status,
-        })
+        Some(outcome)
     }
 }
 
@@ -342,16 +252,6 @@ pub fn wchan() -> Option<u64> {
         return Some(crate::step_token(false));
     }
     Some(crate::step_token(!risky))
-}
-
-/// 忽略 ASCII 大小写判断 `haystack` 是否包含 `needle`。
-#[poly]
-fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// 从单行 `/proc/self/maps` 中提取用于关键字匹配的路径 basename。
@@ -638,80 +538,12 @@ pub fn ptrace_traceme() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use crate::detect::test_support::{TempEntry, path_to_cstring, unique_temp_path};
     use lib_unknown_opaque::verify;
     use std::ffi::CString;
-    use std::path::{Path, PathBuf};
-
-    /// 进程内唯一的临时文件路径，析构时自动删除。
-    struct TempFile {
-        path: PathBuf,
-    }
-
-    impl TempFile {
-        fn new(tag: &str, contents: &[u8]) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_detect_dbg_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp file");
-            Self { path }
-        }
-
-        fn c_path(&self) -> CString {
-            path_to_cstring(&self.path)
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-
-    /// 进程内唯一的临时目录，析构时递归删除。
-    struct TempDir {
-        path: PathBuf,
-    }
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(std::format!(
-                "lib_unknown_detect_dbg_dir_{}_{}_{}",
-                tag,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self { path }
-        }
-
-        fn c_path(&self) -> CString {
-            path_to_cstring(&self.path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn path_to_cstring(path: &Path) -> CString {
-        CString::new(path.to_string_lossy().as_bytes()).expect("temp path contains no NUL")
-    }
 
     fn missing_c_path() -> CString {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(std::format!(
-            "lib_unknown_detect_dbg_missing_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = unique_temp_path("detect_dbg_missing");
         let _ = std::fs::remove_file(&path);
         path_to_cstring(&path)
     }
@@ -831,22 +663,22 @@ mod tests {
 
     #[test]
     fn read_limited_reports_eof_limit_and_errors() {
-        let empty = TempFile::new("empty", b"");
+        let empty = TempEntry::file("empty", b"");
         let outcome = read_limited(&empty.c_path(), 8).expect("empty file reads");
         assert_eq!(outcome.bytes, b"");
         assert!(outcome.is_complete());
 
-        let small = TempFile::new("small", b"abc");
+        let small = TempEntry::file("small", b"abc");
         let outcome = read_limited(&small.c_path(), 8).expect("small file reads");
         assert_eq!(outcome.bytes, b"abc");
         assert!(outcome.is_complete());
 
-        let exact = TempFile::new("exact", b"abcd");
+        let exact = TempEntry::file("exact", b"abcd");
         let outcome = read_limited(&exact.c_path(), 4).expect("exact-limit file reads");
         assert_eq!(outcome.bytes, b"abcd");
         assert!(outcome.is_complete());
 
-        let long = TempFile::new("long", b"abcdef");
+        let long = TempEntry::file("long", b"abcdef");
         let outcome = read_limited(&long.c_path(), 4).expect("long file reads prefix");
         assert_eq!(outcome.bytes, b"abcd");
         assert!(!outcome.is_complete());
@@ -854,7 +686,7 @@ mod tests {
         let missing = missing_c_path();
         assert!(read_limited(&missing, 8).is_none());
 
-        let dir = TempDir::new("read_error");
+        let dir = TempEntry::dir("read_error");
         assert!(read_limited(&dir.c_path(), 8).is_none());
     }
 

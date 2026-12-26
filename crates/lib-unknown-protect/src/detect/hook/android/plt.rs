@@ -197,7 +197,7 @@ mod runtime {
     use super::super::maps;
     use super::*;
     use crate::detect::hook::contracts::MemoryRegion;
-    use crate::detect::hook::unix::procfs::FileIdentity;
+    use crate::detect::unix_procfs::FileIdentity;
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -490,10 +490,7 @@ mod runtime {
                 break;
             }
             let Some((bytes, identity)) =
-                crate::detect::hook::unix::procfs::read_regular_file_with_identity(
-                    path,
-                    MAX_MODULE_FILE,
-                )
+                crate::detect::unix_procfs::read_regular_file_with_identity(path, MAX_MODULE_FILE)
             else {
                 undecidable = true;
                 continue;
@@ -769,7 +766,7 @@ mod runtime {
             return None;
         }
         let mut buffer = [0u8; 8];
-        crate::detect::hook::unix::procfs::read_self_mem(addr, &mut buffer[..size])?;
+        crate::detect::unix_procfs::read_self_mem(addr, &mut buffer[..size])?;
         let mut value = 0u64;
         for (index, &byte) in buffer[..size].iter().enumerate() {
             value |= u64::from(byte) << (index * 8);

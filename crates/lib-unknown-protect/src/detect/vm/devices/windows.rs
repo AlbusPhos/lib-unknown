@@ -19,6 +19,8 @@ use lib_unknown_sys::os::win::error::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_DRIVE, ERROR_NOT_READY, ERROR_PATH_NOT_FOUND,
 };
 
+use crate::detect::util::wide_starts_with_ascii_ignore_case as wide_starts_with_ascii;
+
 /// `CM_Get_Device_ID_List_SizeW` 的函数指针类型。
 type CmGetDeviceIdListSizeWFn = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
 
@@ -105,25 +107,6 @@ fn usb_filter() -> [u16; 4] {
         u16::from(bytes[2]),
         u16::from(bytes[3]),
     ]
-}
-
-/// 判断 UTF-16 字符串是否以给定 ASCII 前缀开头，忽略 ASCII 大小写。
-///
-/// 空前缀、长度不足、前缀范围内包含非 ASCII 单元或字符不匹配时返回 `false`。
-#[poly]
-fn wide_starts_with_ascii(name: &[u16], prefix: &[u8]) -> bool {
-    if prefix.is_empty() || name.len() < prefix.len() {
-        return false;
-    }
-    let mut index = 0usize;
-    while index < prefix.len() {
-        let unit = name[index];
-        if unit > 0x7f || !(unit as u8).eq_ignore_ascii_case(&prefix[index]) {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 /// 判断单个 PCI device ID 是否命中已知虚拟化厂商 / 设备组合。

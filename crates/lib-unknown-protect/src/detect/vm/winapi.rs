@@ -1,9 +1,9 @@
 //! Windows 系统 DLL 显式加载与导出解析辅助。
 //!
-//! 仅用于 VM 探针内部：对默认未加载的系统 DLL（如 `cfgmgr32.dll`、`advapi32.dll`、
-//! `iphlpapi.dll`）按需从 `System32` / `SysWOW64` 加载并缓存句柄，再通过模块句柄
-//! 精确解析导出，避免 `resolve_now` 仅查已加载模块导致的漏检，也避免按函数名跨模块
-//! 扫描引入同名导出顶替。
+//! 仅用于 VM 探针内部：对默认未加载的系统 DLL（`cfgmgr32.dll`、`advapi32.dll`、
+//! `iphlpapi.dll`、`ole32.dll`、`mfplat.dll`、`mfreadwrite.dll`）按需从
+//! `System32` / `SysWOW64` 加载并缓存句柄，再通过模块句柄精确解析导出，避免
+//! `resolve_now` 仅查已加载模块导致的漏检，也避免按函数名跨模块扫描引入同名导出顶替。
 
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_void};
@@ -42,6 +42,9 @@ const SYSTEM_DIR_BUFFER_CHARS: usize = 520;
 static CFGMGR32_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static ADVAPI32_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static IPHLPAPI_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static OLE32_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static MFPLAT_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static MFREADWRITE_MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 /// 由隐藏的 NUL 结尾字节串构造 `CStr`。
 #[poly]
@@ -72,7 +75,9 @@ pub(super) fn ascii_z_to_wide(bytes: &[u8], out: &mut [u16]) -> Option<usize> {
     Some(index + 1)
 }
 
-/// 把系统 DLL 名映射到模块句柄缓存槽；仅支持 VM 探针用到的三个系统 DLL。
+/// 把系统 DLL 名映射到模块句柄缓存槽；仅支持 VM 探针用到的六个系统 DLL。
+///
+/// `dll` 必须是 NUL 结尾的 ASCII 字节串。
 #[poly]
 fn module_slot(dll: &[u8]) -> Option<&'static AtomicPtr<c_void>> {
     if dll.eq_ignore_ascii_case(&hide_bytes!(b"cfgmgr32.dll\0")) {
@@ -81,6 +86,12 @@ fn module_slot(dll: &[u8]) -> Option<&'static AtomicPtr<c_void>> {
         Some(&ADVAPI32_MODULE)
     } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"iphlpapi.dll\0")) {
         Some(&IPHLPAPI_MODULE)
+    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"ole32.dll\0")) {
+        Some(&OLE32_MODULE)
+    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfplat.dll\0")) {
+        Some(&MFPLAT_MODULE)
+    } else if dll.eq_ignore_ascii_case(&hide_bytes!(b"mfreadwrite.dll\0")) {
+        Some(&MFREADWRITE_MODULE)
     } else {
         None
     }
