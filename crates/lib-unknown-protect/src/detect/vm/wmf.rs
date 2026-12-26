@@ -11,10 +11,11 @@
 //!
 //! 每次探测都用 Windows 系统熵（`advapi32!SystemFunction036`）生成 64 位随机
 //! 目录名与文件名，在 `GetTempPathW` 返回的用户临时目录（`%TEMP%`）下创建私有
-//! 随机子目录，并以独占方式（`CREATE_NEW` / `O_EXCL`）创建探针文件；文件句柄保持
-//! 到 `Drop` 时先关闭，再删除本次创建的私有文件与目录。目录与文件名拼接时自动
-//! 补齐路径分隔符；不写入共享的 `C:\Windows\Temp`。并发线程 / 进程各自持有
-//! 不同路径，不会截断、覆盖或误删其它实例（或调用前已存在）的文件。
+//! 随机子目录，并以独占方式（`CREATE_NEW` / `O_EXCL`）创建探针文件；创建成功后
+//! 立即关闭文件句柄，以便 Media Foundation 随后以自身共享模式打开同一路径。
+//! `Drop` 时删除本次创建的私有文件与目录。目录与文件名拼接时自动补齐路径分隔符；
+//! 不写入共享的 `C:\Windows\Temp`。并发线程 / 进程各自持有不同路径，不会截断、
+//! 覆盖或误删其它实例（或调用前已存在）的文件。
 //!
 //! # 模块加载
 //!
@@ -402,6 +403,7 @@ struct IMFSinkWriterVtbl {
     write_sample: usize,
     send_stream_tick: usize,
     place_marker: usize,
+    notify_end_of_segment: usize,
     flush: usize,
     finalize: usize,
     get_service_for_stream: usize,
@@ -548,13 +550,12 @@ const PROBE_PATH_ATTEMPTS: usize = 8;
 /// `GetTempPathW` 返回路径的最大字符数上限。
 const MAX_TEMP_PATH_CHARS: usize = 32_768;
 
-/// 探针临时目录与文件：在用户临时目录下创建随机私有子目录，文件保持打开句柄。
+/// 探针临时目录与文件：在用户临时目录下创建随机私有子目录，创建后立即关闭句柄。
 ///
-/// `Drop` 先关闭句柄，再删除自己目录内的文件与目录；不会删除目录外的其它路径。
+/// `Drop` 删除自己目录内的文件与目录；不会删除目录外的其它路径。
 struct ProbeFile {
     dir: Vec<u16>,
     path: Vec<u16>,
-    file: Option<lib_unknown_sys::fs::File>,
 }
 
 /// 使用 Windows 系统熵（`advapi32!SystemFunction036` / RtlGenRandom）生成随机 u64。
@@ -605,12 +606,13 @@ impl ProbeFile {
                 .open(wide_file)
             {
                 Ok(file) => {
+                    // 立即关闭：Media Foundation 随后以自己的共享模式打开同一路径。
+                    drop(file);
                     let mut dir_trimmed = dir_path;
                     dir_trimmed.pop();
                     return Some(Self {
                         dir: dir_trimmed,
                         path,
-                        file: Some(file),
                     });
                 }
                 Err(_) => {
@@ -633,8 +635,6 @@ impl ProbeFile {
 impl Drop for ProbeFile {
     #[poly]
     fn drop(&mut self) {
-        // 先关闭句柄再由私有目录内删除文件与目录（共享删除标志允许顺序删除）。
-        drop(self.file.take());
         if let Some(path) = WideStr::from_slice_with_nul(&self.path) {
             let _ = fs::remove_file(path);
         }
@@ -1139,5 +1139,32 @@ mod tests {
             );
         }
         assert_eq!(join_probe_path(&[], &wide(name)), wide(name));
+    }
+
+    /// 回归：`ProbeFile` 创建文件后必须立即关闭句柄，否则 Media Foundation 以
+    /// `FILE_SHARE_READ` 等方式打开同一路径时会触发 ERROR_SHARING_VIOLATION。
+    #[cfg(windows)]
+    #[test]
+    fn probe_file_handle_is_closed_before_media_foundation() {
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let probe = claim_probe_path().expect("probe path should be claimed");
+        // 去掉结尾 NUL 并转换为 Windows 路径。
+        let os = std::ffi::OsString::from_wide(&probe.path[..probe.path.len() - 1]);
+        let path = std::path::PathBuf::from(os);
+        // 模拟 Media Foundation 的窄共享模式：新句柄仅允许 FILE_SHARE_READ，
+        // 若创建句柄仍持有写访问则会以 ERROR_SHARING_VIOLATION (32) 失败。
+        let reopened = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0x1)
+            .open(&path);
+        assert!(
+            reopened.is_ok(),
+            "probe file handle must be closed before Media Foundation opens it: {:?}",
+            reopened.err()
+        );
+        drop(reopened);
+        drop(probe);
     }
 }
