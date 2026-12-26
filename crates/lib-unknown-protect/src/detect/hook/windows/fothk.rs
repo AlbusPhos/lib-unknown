@@ -234,7 +234,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec;
 
-    const MODULE_BASE: usize = 0x1_4000_0000;
+    const MODULE_BASE: usize = 0x1000_0000;
 
     fn section(
         name: &str,
@@ -372,7 +372,7 @@ mod tests {
         let disk = make_fothk_disk();
         let mut memory = disk.clone();
         // 目标落在其它模块/私有地址（不在同模块 .text 或扩展页）。
-        write_thunk_target_addr(&mut memory, 0x10, 0x7FFA_0000_0000);
+        write_thunk_target_addr(&mut memory, 0x10, MODULE_BASE + 0x1000_0000);
         assert_eq!(
             validate_fothk_section(
                 MODULE_BASE,
