@@ -41,6 +41,9 @@ const HYPERVISOR_INTERFACE_HV1: u32 = 0x3123_7648;
 /// VirtualBox CPUID hypervisor 厂商串。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const VBOX_HYPERVISOR_VENDOR: &[u8] = b"VBoxVBoxVBox";
+/// Microsoft Hyper-V / VBS 根分区暴露的 CPUID hypervisor 厂商串。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
+const MICROSOFT_HV_VENDOR: &[u8] = b"Microsoft Hv";
 /// leaf 1 ECX 中的 hypervisor present 位。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const HYPERVISOR_PRESENT_BIT: u32 = 1 << 31;
@@ -103,12 +106,16 @@ const AMD_BRAND_MARKER: &[u8] = b"AMD";
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 const INTEL_BRAND_MARKER: &[u8] = b"Intel";
 
-/// 检查 CPUID 是否暴露 hypervisor 签名。
+/// 检查 CPUID 是否暴露非 Microsoft hypervisor 签名。
 ///
 /// 读取 CPUID leaf 1 ECX bit31 判断是否声明存在 hypervisor：
 /// - bit31 未设置：`pass=true`，本探针不检查 bit31 清零时的隐藏叶，隐藏叶
 ///   自洽性由 `hypervisor_leaf_consistent` 负责；
-/// - bit31 已设置：无论 leaf `0x4000_0000` 返回的 max leaf 与厂商串是否有效，
+/// - bit31 已设置且 leaf `0x4000_0000` 的厂商串去除尾部填充后精确等于
+///   `Microsoft Hv`：`pass=true`。Windows 真机开启 VBS/HVCI 时同样暴露
+///   Hyper-V 根分区签名；本探针按决策对 `Microsoft Hv` 直接放行（Hyper-V
+///   guest 由其它平台/固件探针区分）；
+/// - bit31 已设置且为其它/无效/空 hypervisor 厂商串：无论 max leaf 是否有效，
 ///   均返回 `pass=false`（命中/按风险编码）；无效或空 hypervisor 叶不会返回
 ///   `None` 或通过。
 ///
@@ -425,17 +432,16 @@ fn identity_consistency_verdict(
     if checked { Some(!contradictory) } else { None }
 }
 
-/// 纯 helper：bit31 未设置返回 `Some(true)`；设置时无论 hypervisor 叶是否有效
-/// 均返回 `Some(false)`（无效叶按风险编码）。
+/// 纯 helper：bit31 未设置返回 `Some(true)`；设置且厂商为 `Microsoft Hv` 时
+/// 直接返回 `Some(true)`（VBS/HVCI 真机与 Hyper-V 共用该签名）；其它任何
+/// 厂商串（包括无效/空 hypervisor 叶）均返回 `Some(false)`（风险编码）。
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", test))]
 #[poly]
-fn signature_verdict(present: bool, max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {
-    if !present {
+fn signature_verdict(present: bool, _max_leaf: u32, vendor: [u8; VENDOR_LEN]) -> Option<bool> {
+    if !present || trim_brand(&vendor) == MICROSOFT_HV_VENDOR {
         Some(true)
-    } else if hypervisor_leaf_valid(max_leaf, vendor) {
-        Some(false)
     } else {
-        // bit31=1 但 hypervisor 叶无效/为空：与 consistency_verdict 一致按风险编码。
+        // 非 Microsoft Hv：无论 hypervisor 叶是否有效都按风险编码。
         Some(false)
     }
 }
@@ -568,6 +574,7 @@ mod tests {
 
     const KVM_VENDOR: [u8; VENDOR_LEN] = *b"KVMKVMKVM\0\0\0";
     const VBOX_VENDOR: [u8; VENDOR_LEN] = *b"VBoxVBoxVBox";
+    const MICROSOFT_HV: [u8; VENDOR_LEN] = *b"Microsoft Hv";
     const EMPTY_VENDOR: [u8; VENDOR_LEN] = [0; VENDOR_LEN];
     const UNKNOWN_VENDOR: [u8; VENDOR_LEN] = *b"UnknownHV\0\0\0";
     const EMPTY_BRAND: [u8; BRAND_STRING_LEN] = [0; BRAND_STRING_LEN];
@@ -822,6 +829,20 @@ mod tests {
         );
         assert_eq!(
             signature_verdict(true, 0x4000_0001, VBOX_VENDOR),
+            Some(false)
+        );
+        // Microsoft Hv（Hyper-V/VBS 根分区）直接放行；即使 hypervisor max leaf 异常也不报风险。
+        assert_eq!(
+            signature_verdict(true, 0x4000_0001, MICROSOFT_HV),
+            Some(true)
+        );
+        assert_eq!(signature_verdict(true, 0, MICROSOFT_HV), Some(true));
+        assert_eq!(
+            signature_verdict(true, 0x4001_0000, MICROSOFT_HV),
+            Some(true)
+        );
+        assert_eq!(
+            signature_verdict(true, 0x4000_0001, *b"MicrosoFt Hv"),
             Some(false)
         );
         assert_eq!(
