@@ -364,7 +364,9 @@ mod tests {
         assert_eq!(length_code(63), 7);
         assert_eq!(length_code(64), 8);
         assert_eq!(length_code(4096), 8 * 7);
-        assert_eq!(length_code(usize::MAX), 255);
+        // 32 位 `usize` 的最大长度（2^32 - 1）对应长度码 215；64 位可饱和到 255。
+        let max_code = ((usize::BITS - 1 - 5) * 8 + 7).min(255) as u8;
+        assert_eq!(length_code(usize::MAX), max_code);
 
         assert_eq!(quantize_ratio(0, 10), 0);
         assert_eq!(quantize_ratio(5, 10), 7);
