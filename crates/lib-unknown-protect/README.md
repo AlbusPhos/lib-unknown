@@ -218,7 +218,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 - **`detect::dbg`**：Linux / Android 受支持架构（`tracer_pid`、`wchan`、`suspicious_dylibs`、`ptrace_traceme`、`env`）、Windows 受支持架构（独立反调试探针；`peb_nt_global_flag` 仅 x86_64/x86，`hardware_breakpoints` 仅 x86_64）与 macOS x86_64/aarch64（`env`）按目标 OS/架构条件编译导出；不支持的平台不提供桩探针。`ptrace_traceme` 需在单线程启动阶段调用。
 - **`detect::sandbox`**：时钟漂移探针仅在受支持的 Linux / Android / macOS / Windows 架构上编译导出，会同步休眠并在失败时重试（两轮各至多 3 次，典型约 60–120ms，最坏约 360ms），不要放在异步执行器或实时线程中。
 - **`detect::vm`**：仅做用户态只读探测；x87 / AVX 探针会保存并恢复线程浮点状态。`wmf::check` 会初始化 COM / Media Foundation，在用户临时目录的随机私有子目录创建并清理临时文件，并在缺少硬件编码器/初始化失败时返回 risk（`false`），应在专用阻塞线程调用。所有 VM 探针按当前 OS/架构条件编译导出：CPUID 仅 x86/x86_64；x87/SIMD/BT 仅 x86_64；AArch64 LSE 与设备树仅 AArch64 小端 Linux/Android；sysfs/DMI/PCI 按平台可用；Windows 探针（`windows_*`）仅 Windows x86_64/x86/aarch64；macOS `hypervisor_present` 仅 macOS；不支持的 OS/架构不编译桩函数。Windows VM 探针按需从 `System32`/`SysWOW64` 加载 `cfgmgr32.dll`、`advapi32.dll`、`iphlpapi.dll` 并精确解析导出，不搜索 `PATH`/当前目录、不依赖 `sys-auto-open`；其中 `windows_acpi_oem_fingerprint` 读取原始 ACPI 多表并校验 checksum，`windows_acpi_hypervisor_vendor` 在 ACPI 6.0 之前（如 rev4/244 字节 FADT）合法返回 `None`；`windows_vbox_shared_folder`/`windows_vbox_ga_iso_label` 仅在对应共享卷或 GA ISO 挂载时命中。
-- **`detect::hook`**：只读、有界读取，不修改内存或安装信号处理器。核心进程视图被截断/畸形或扫描预算耗尽时返回风险令牌（`false`）；单个辅助模块缺失/版本漂移或解析失败时返回 `None`。`pattern` 为全平台纯逻辑；`unix`/`linux`/`android` 仅 Linux/Android 受支持架构，`macos` 仅 macOS x86_64/aarch64，`windows` 仅 Windows x86_64/x86/aarch64，不支持的平台不编译桩探针。`unexpected_libs` 需先显式调用 `unix::maps::init_baseline()`，未初始化时返回 `None`。
+- **`detect::hook`**：只读、有界读取，不修改内存或安装信号处理器。核心进程视图被截断/畸形或扫描预算耗尽时返回风险令牌（`false`）；单个辅助模块缺失/版本漂移或解析失败时返回 `None`。例外：`windows::exports::export_prologue` 的模块/导出预算截断表示无法完整比对，返回 `None`（仅确认的序言差异返回风险令牌）。`pattern` 为全平台纯逻辑；`unix`/`linux`/`android` 仅 Linux/Android 受支持架构，`macos` 仅 macOS x86_64/aarch64，`windows` 仅 Windows x86_64/x86/aarch64，不支持的平台不编译桩探针。`unexpected_libs` 需先显式调用 `unix::maps::init_baseline()`，未初始化时返回 `None`。
 
 ## 探针语义勘误与已知边界
 
@@ -227,7 +227,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 - **`hypervisor_signature`**：只要 `CPUID.1:ECX[31]` 置位即编码为风险（`false`），即使 hypervisor 叶的 max leaf/厂商串无效也不会返回 `None`；VBS/Hyper-V 等裸机同样可能命中，不能单独作为 VirtualBox 结论。`cpuid_vbox_hypervisor` 额外检查 `VBoxVBoxVBox` 与 `Hv#1` 精确组合。
 - **`clock_drift` 加速盲区**：墙钟容差为 `20ms + expected/50`；未做硬件计时器频率运行时校准。若沙箱/虚拟化按同一比例缩放单调时钟、墙钟、硬件计数与休眠时长，三者保持一致且单调耗时仍匹配请求休眠时长时无法识别，存在均匀加速盲区。详见源码文档 `detect::sandbox`。
 - **`wmf::check`**：仅验证枚举到硬件 H.264 MFT 且 SinkWriter 输入配置与 `BeginWriting` 成功，不验证真实硬件编码帧输出；能力缺失、COM/MF 初始化失败或管线失败均编码为 risk（`false`），`check()` 永不返回 `None`。
-- **hook 探针**：`detect::hook` 只读、有界，核心视图失败/预算截断按风险编码；单个辅助模块缺失/版本漂移/解析失败返回 `None`。
+- **hook 探针**：`detect::hook` 只读、有界，核心视图失败/预算截断按风险编码（`export_prologue` 的扫描预算截断例外，返回 `None`）；单个辅助模块缺失/版本漂移/解析失败返回 `None`。
 
 ## 安全性
 

@@ -9,9 +9,15 @@ use lib_unknown_polymorphism::poly;
 
 /// 单个探针的扫描状态，用于统一 `risk` / `None` / `pass` 收尾语义。
 ///
+/// 默认 [`finish`](Self::finish) 语义：
+///
 /// - 确认风险或扫描预算截断：`Some(false)` 风险令牌；
 /// - 辅助数据缺失/不匹配/无法判定（且无 risk/截断）：`None`；
 /// - 完成至少一次检查且无上述情况：`Some(true)` 通过令牌。
+///
+/// 需要将“预算截断”视为无法完整判定而非直接风险的探针（如
+/// `detect::hook::windows::export_prologue`）应使用
+/// [`finish_truncation_undecidable`](Self::finish_truncation_undecidable)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScanState {
     risk: bool,
@@ -71,6 +77,22 @@ impl ScanState {
         if self.risk || self.truncated {
             Some(crate::step_token(false))
         } else if self.undecidable || self.examined == 0 {
+            None
+        } else {
+            Some(crate::step_token(true))
+        }
+    }
+
+    /// 将预算截断视为无法完整判定（`None`）的收尾规则。
+    ///
+    /// - 确认风险：`Some(false)` 风险令牌（即使同时发生截断）；
+    /// - 预算截断、辅助数据不可判定或未完成任何检查：`None`；
+    /// - 完成至少一次检查且无上述情况：`Some(true)` 通过令牌。
+    #[poly]
+    pub(crate) fn finish_truncation_undecidable(self) -> Option<u64> {
+        if self.risk {
+            Some(crate::step_token(false))
+        } else if self.truncated || self.undecidable || self.examined == 0 {
             None
         } else {
             Some(crate::step_token(true))
@@ -216,5 +238,40 @@ mod tests {
         risk.record_risk();
         risk.record_undecidable();
         assert!(!verify(risk.finish().expect("risk token")).unwrap().0);
+
+        // 截断视为不可判定的收尾规则：仅截断 -> None；risk 仍优先 -> risk token。
+        let mut pass = ScanState::new();
+        pass.record_examined();
+        assert!(
+            verify(pass.finish_truncation_undecidable().expect("pass token"))
+                .unwrap()
+                .0
+        );
+
+        let mut trunc = ScanState::new();
+        trunc.record_examined();
+        trunc.record_truncated();
+        assert!(trunc.finish_truncation_undecidable().is_none());
+
+        let mut risk_trunc = ScanState::new();
+        risk_trunc.record_examined();
+        risk_trunc.record_truncated();
+        risk_trunc.record_risk();
+        assert!(
+            !verify(
+                risk_trunc
+                    .finish_truncation_undecidable()
+                    .expect("risk token")
+            )
+            .unwrap()
+            .0
+        );
+
+        let mut undecided = ScanState::new();
+        undecided.record_examined();
+        undecided.record_undecidable();
+        assert!(undecided.finish_truncation_undecidable().is_none());
+
+        assert!(ScanState::new().finish_truncation_undecidable().is_none());
     }
 }

@@ -5,11 +5,11 @@
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
-#[cfg(windows)]
-use super::super::contracts::ScanState;
 use super::super::pattern::{Arch, PatchShape, classify_patch};
 use super::pe;
 use super::pe::{ExportInfo, current_arch};
+#[cfg(windows)]
+use crate::detect::hook::contracts::ScanState;
 
 use crate::detect::util::starts_with_ignore_ascii_case;
 
@@ -18,11 +18,14 @@ const PROLOGUE_LEN: usize = 24;
 /// 单次 ntdll stub 探针最多比较的导出数量。
 const MAX_STUB_EXPORTS: usize = 8192;
 /// `export_prologue` 最多扫描的系统模块数量。
-const MAX_MODULES: usize = 64;
+const MAX_MODULES: usize = 128;
 /// 每个模块最多比较的导出数量。
-const MAX_EXPORTS_PER_MODULE: usize = 2048;
+///
+/// 覆盖真实 Windows 系统 DLL 的导出规模（如 `ntdll.dll`/`ucrtbase.dll` 可达
+/// 2500+ 导出），避免干净系统因预算截断返回无法判定。
+const MAX_EXPORTS_PER_MODULE: usize = 8192;
 /// 单次 `export_prologue` 最多比较的导出总数。
-const MAX_TOTAL_EXPORTS: usize = 8192;
+const MAX_TOTAL_EXPORTS: usize = 65536;
 
 /// `dbg_api_integrity` 固定清单：ntdll 调试/进程查询相关导出。
 const NTDLL_DBG_APIS: &[&str] = &[
@@ -439,7 +442,7 @@ fn export_prologue_windows() -> Option<u64> {
             break;
         }
     }
-    state.finish()
+    state.finish_truncation_undecidable()
 }
 
 /// 固定清单调试相关 API 序言完整性探针。
@@ -509,6 +512,9 @@ pub fn ntdll_stubs() -> Option<u64> {
 }
 
 /// 比较已加载系统 DLL 导出入口前 24 字节与磁盘基线。
+///
+/// 确认序言差异返回风险令牌；模块/导出预算截断表示未能完整检查，返回 `None`
+///（与其它探针“截断按风险编码”的默认规则不同）。
 #[must_use]
 #[poly]
 pub fn export_prologue() -> Option<u64> {
@@ -639,6 +645,34 @@ mod tests {
         assert_eq!(attribute_address(&exports, 0x1400).unwrap().name, "Third");
         let empty: Vec<ExportInfo> = Vec::new();
         assert!(attribute_address(&empty, 0x1000).is_none());
+    }
+
+    #[test]
+    fn export_prologue_budgets_cover_system_dll_export_counts() {
+        assert!(MAX_EXPORTS_PER_MODULE >= 4096);
+        assert!(MAX_TOTAL_EXPORTS >= MAX_EXPORTS_PER_MODULE * 4);
+        assert!(MAX_MODULES >= 64);
+    }
+
+    #[test]
+    fn export_prologue_truncation_is_undecidable_but_risk_wins() {
+        use crate::detect::hook::contracts::ScanState;
+        use lib_unknown_opaque::verify;
+
+        let mut truncated = ScanState::new();
+        truncated.record_examined();
+        truncated.record_truncated();
+        assert!(truncated.finish_truncation_undecidable().is_none());
+
+        let mut risky = ScanState::new();
+        risky.record_examined();
+        risky.record_truncated();
+        risky.record_risk();
+        assert!(
+            !verify(risky.finish_truncation_undecidable().expect("risk token"))
+                .unwrap()
+                .0
+        );
     }
 
     #[test]
