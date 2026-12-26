@@ -21,6 +21,8 @@ use super::super::contracts::PatchShape;
 #[cfg(windows)]
 use super::super::pattern;
 #[cfg(windows)]
+use super::fothk;
+#[cfg(windows)]
 use super::pe::resolve_win_fn;
 #[cfg(windows)]
 use super::pe::{self, LoadedModule, current_arch, read_process_memory};
@@ -768,7 +770,11 @@ enum TextModuleOutcome {
 
 #[cfg(windows)]
 #[poly]
-fn check_text_module(module: &LoadedModule, total_compared: &mut usize) -> TextModuleOutcome {
+fn check_text_module(
+    module: &LoadedModule,
+    extension_pages: &[(usize, usize)],
+    total_compared: &mut usize,
+) -> TextModuleOutcome {
     if module.size < 0x40 {
         return TextModuleOutcome::Unavailable;
     }
@@ -840,6 +846,43 @@ fn check_text_module(module: &LoadedModule, total_compared: &mut usize) -> TextM
             return TextModuleOutcome::Truncated;
         }
         compared_sections += 1;
+        // Windows 11 24H2+ 的 fothk 节：仅放行合法的运行期跳板重定向；
+        // 非标准布局或非法改动回退到下面的严格逐字节比较。
+        if fothk::is_fothk_section(section) && disk_len == mapped_len {
+            let mut disk_section = vec![0u8; section_total];
+            if disk
+                .read_at(section.raw_offset as u64, &mut disk_section)
+                .is_none()
+            {
+                read_failed = true;
+                break;
+            }
+            let Some(address) = module
+                .base
+                .checked_add(section.virtual_address as usize)
+            else {
+                read_failed = true;
+                break;
+            };
+            let mut memory_section = vec![0u8; section_total];
+            if !read_process_memory_exact(address, &mut memory_section) {
+                read_failed = true;
+                break;
+            }
+            if fothk::validate_fothk_section(
+                module.base,
+                disk_headers.size_of_image,
+                section,
+                &disk_section,
+                &memory_section,
+                &disk_headers.sections,
+                extension_pages,
+            ) == fothk::FothkVerdict::Clean
+            {
+                *total_compared = new_total;
+                continue;
+            }
+        }
         // 1) 磁盘中实际存在的原始数据部分。
         let mut offset = 0u32;
         while offset < disk_len {
@@ -932,12 +975,13 @@ pub fn text_integrity() -> Option<u64> {
     }
     let mut state = ScanState::new();
     let mut total_compared = 0usize;
+    let extension_pages = fothk::extension_pages_from_modules(&modules);
     for (index, module) in modules.iter().enumerate() {
         if index >= MAX_TEXT_MODULES {
             state.record_truncated();
             break;
         }
-        match check_text_module(module, &mut total_compared) {
+        match check_text_module(module, &extension_pages, &mut total_compared) {
             TextModuleOutcome::Clean => state.record_examined(),
             TextModuleOutcome::Diff => {
                 state.record_examined();

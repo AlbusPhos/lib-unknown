@@ -6,6 +6,7 @@ use lib_unknown_hide::hide_bytes;
 use lib_unknown_polymorphism::poly;
 
 use super::super::pattern::{Arch, PatchShape, classify_patch};
+use super::fothk;
 use super::pe;
 use super::pe::{ExportInfo, current_arch};
 #[cfg(windows)]
@@ -274,15 +275,87 @@ fn disk_baseline_matches(module: &pe::LoadedModule, disk: &pe::PeImage) -> Optio
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FothkExportCheck {
+    Clean,
+    Fallback,
+    Unreadable,
+}
+
+/// 校验位于 `fothk` 节的导出：仅接受合法跳板重定向，其余回退原序言比较。
+#[cfg(windows)]
+#[poly]
+fn check_fothk_export(
+    module: &pe::LoadedModule,
+    disk: &pe::PeImage,
+    export_rva: u32,
+    extension_pages: &[(usize, usize)],
+) -> FothkExportCheck {
+    let Some(section) = fothk::fothk_section_for_rva(disk, export_rva) else {
+        return FothkExportCheck::Fallback;
+    };
+    let mapped_len = if section.virtual_size == 0 {
+        section.raw_size
+    } else {
+        section.virtual_size
+    };
+    if mapped_len == 0 {
+        return FothkExportCheck::Fallback;
+    }
+    let mapped_len = mapped_len as usize;
+    let compare_len = usize::try_from(section.raw_size.min(mapped_len as u32)).unwrap_or(0);
+    let Some(raw_start) = usize::try_from(section.raw_offset).ok() else {
+        return FothkExportCheck::Unreadable;
+    };
+    let Some(raw_end) = raw_start.checked_add(compare_len) else {
+        return FothkExportCheck::Unreadable;
+    };
+    let Some(raw) = disk.raw.get(raw_start..raw_end) else {
+        return FothkExportCheck::Unreadable;
+    };
+    let mut disk_bytes = alloc::vec![0u8; mapped_len];
+    disk_bytes[..compare_len].copy_from_slice(raw);
+    let Some(address) = module
+        .base
+        .checked_add(section.virtual_address as usize)
+    else {
+        return FothkExportCheck::Unreadable;
+    };
+    let mut memory_bytes = alloc::vec![0u8; mapped_len];
+    match pe::read_process_memory(address, &mut memory_bytes) {
+        Some(read) if read == mapped_len => {}
+        _ => return FothkExportCheck::Unreadable,
+    }
+    match fothk::validate_fothk_section(
+        module.base,
+        disk.size_of_image,
+        section,
+        &disk_bytes,
+        &memory_bytes,
+        &disk.sections,
+        extension_pages,
+    ) {
+        fothk::FothkVerdict::Clean => FothkExportCheck::Clean,
+        fothk::FothkVerdict::Strict => FothkExportCheck::Fallback,
+    }
+}
+
+#[cfg(windows)]
 #[poly]
 fn compare_export_prologue(
     module: &pe::LoadedModule,
     disk: &pe::PeImage,
     export: &ExportInfo,
     arch: Arch,
+    extension_pages: &[(usize, usize)],
 ) -> Option<bool> {
     if export.forwarded || export.rva == 0 {
         return None;
+    }
+    match check_fothk_export(module, disk, export.rva, extension_pages) {
+        FothkExportCheck::Clean => return Some(true),
+        FothkExportCheck::Unreadable => return None,
+        FothkExportCheck::Fallback => {}
     }
     if !pe::rva_is_executable(disk, export.rva)
         || !rva_exec_span_valid(disk, export.rva, PROLOGUE_LEN)
@@ -343,6 +416,7 @@ fn ntdll_stubs_windows() -> Option<u64> {
         return state.finish();
     }
     let arch = current_arch();
+    let extension_pages = fothk::extension_pages_from_modules(core::slice::from_ref(&module));
     let mut seen_rvas = BTreeSet::new();
 
     for export in &disk.exports {
@@ -359,7 +433,7 @@ fn ntdll_stubs_windows() -> Option<u64> {
         if !seen_rvas.insert(export.rva) {
             continue;
         }
-        match compare_export_prologue(&module, &disk, export, arch) {
+        match compare_export_prologue(&module, &disk, export, arch, &extension_pages) {
             Some(true) => state.record_examined(),
             Some(false) => {
                 state.record_examined();
@@ -379,6 +453,7 @@ fn export_prologue_windows() -> Option<u64> {
         return core_failure_token();
     };
     let arch = current_arch();
+    let extension_pages = fothk::extension_pages_from_modules(&modules);
     let mut state = ScanState::new();
     let mut scanned_modules = 0usize;
     let mut compared = 0usize;
@@ -423,7 +498,7 @@ fn export_prologue_windows() -> Option<u64> {
                 break;
             }
             module_compared += 1;
-            match compare_export_prologue(module, &disk, export, arch) {
+            match compare_export_prologue(module, &disk, export, arch, &extension_pages) {
                 Some(true) => {
                     compared += 1;
                     state.record_examined();
@@ -453,6 +528,7 @@ fn dbg_api_integrity_windows() -> Option<u64> {
         return core_failure_token();
     };
     let arch = current_arch();
+    let extension_pages = fothk::extension_pages_from_modules(&modules);
     let targets: [(&[u8], &[&str]); 3] = [
         (b"ntdll.dll", NTDLL_DBG_APIS),
         (b"kernel32.dll", KERNEL32_DBG_APIS),
@@ -490,7 +566,7 @@ fn dbg_api_integrity_windows() -> Option<u64> {
                 state.record_undecidable();
                 continue;
             }
-            match compare_export_prologue(module, &disk, &export, arch) {
+            match compare_export_prologue(module, &disk, &export, arch, &extension_pages) {
                 Some(true) => state.record_examined(),
                 Some(false) => {
                     state.record_examined();
