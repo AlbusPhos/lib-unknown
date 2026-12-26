@@ -1082,7 +1082,9 @@ fn resolve_symbol_in_modules(
             };
             // 候选宿主表是启发式推断而非系统 ApiSet Schema，结果统一标记为非权威。
             match resolve_export_in_loaded(modules, module, cache, symbol, depth, false) {
-                LookupOutcome::Found { addresses: found, .. } => {
+                LookupOutcome::Found {
+                    addresses: found, ..
+                } => {
                     for address in found {
                         if !addresses.contains(&address) {
                             addresses.push(address);
@@ -1113,7 +1115,9 @@ fn resolve_symbol_in_modules(
         for module in modules {
             // 全模块按符号名扫描同样是非权威启发式解析。
             match resolve_export_in_loaded(modules, module, cache, symbol, depth, false) {
-                LookupOutcome::Found { addresses: found, .. } => {
+                LookupOutcome::Found {
+                    addresses: found, ..
+                } => {
                     for address in found {
                         if !addresses.contains(&address) {
                             addresses.push(address);
@@ -1417,14 +1421,7 @@ fn check_iat_module(
                     continue;
                 }
             };
-        match classify_iat_slot(
-            slot,
-            &expected,
-            module_ranges,
-            false,
-            false,
-            authoritative,
-        ) {
+        match classify_iat_slot(slot, &expected, module_ranges, false, false, authoritative) {
             IatSlotVerdict::Verified => counts.verified += 1,
             IatSlotVerdict::Risk(_) => counts.risk += 1,
             IatSlotVerdict::Exempt => counts.exempt += 1,

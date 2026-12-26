@@ -315,10 +315,7 @@ fn check_fothk_export(
     };
     let mut disk_bytes = alloc::vec![0u8; mapped_len];
     disk_bytes[..compare_len].copy_from_slice(raw);
-    let Some(address) = module
-        .base
-        .checked_add(section.virtual_address as usize)
-    else {
+    let Some(address) = module.base.checked_add(section.virtual_address as usize) else {
         return FothkExportCheck::Unreadable;
     };
     let mut memory_bytes = alloc::vec![0u8; mapped_len];

@@ -97,8 +97,7 @@ fn target_allowed(
         let rva = rva as u32;
         if size_of_image == 0 || rva < size_of_image {
             for section in disk_sections {
-                if is_fothk_section(section)
-                    || section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0
+                if is_fothk_section(section) || section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0
                 {
                     continue;
                 }

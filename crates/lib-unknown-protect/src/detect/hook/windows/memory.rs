@@ -857,10 +857,7 @@ fn check_text_module(
                 read_failed = true;
                 break;
             }
-            let Some(address) = module
-                .base
-                .checked_add(section.virtual_address as usize)
-            else {
+            let Some(address) = module.base.checked_add(section.virtual_address as usize) else {
                 read_failed = true;
                 break;
             };
