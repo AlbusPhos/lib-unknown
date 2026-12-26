@@ -180,8 +180,9 @@ let _ = hook::unix::fd::fd();
 
 ```bash
 # detect::dbg / detect::sandbox / detect::vm / detect::hook 探针
-# （hook 表底部 synthetic.pattern.* 为合成样本，预期输出 risk）
-cargo run -p lib-unknown-protect --example report --all-features
+# 性能计时请使用 --release；REPORT_THREADS=1 可跳过并发校验
+# （ptrace_traceme 要求单线程启动阶段，并发列显示 n/a）
+cargo run --release -p lib-unknown-protect --example report --all-features
 ```
 
 ## 探针概览

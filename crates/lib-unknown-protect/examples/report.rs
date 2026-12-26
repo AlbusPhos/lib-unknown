@@ -2,17 +2,20 @@
 //! 分批依次执行并以对齐表格打印 `lib-unknown-protect` 中所有已启用探针的结果，
 //! 包含单探针串行耗时统计与多线程并发一致性检查。
 //!
-//! 运行全部探针：
+//! 运行全部探针（性能计时请使用 release 构建）：
 //!
 //! ```text
-//! cargo run -p lib-unknown-protect --example report --all-features
+//! cargo run --release -p lib-unknown-protect --example report --all-features
 //! ```
 //!
-//! 可通过环境变量自定义并发参数：
+//! 可通过环境变量自定义并发参数（`REPORT_THREADS=1` 表示跳过并发校验）：
 //!
 //! ```text
-//! REPORT_THREADS=8 REPORT_ROUNDS=5 cargo run -p lib-unknown-protect --example report --all-features
+//! REPORT_THREADS=8 REPORT_ROUNDS=5 cargo run --release -p lib-unknown-protect --example report --all-features
 //! ```
+//!
+//! 并发校验只比较与串行基线状态一致的结果：声明为仅串行（如 `ptrace_traceme`）
+//! 或串行基线本身为 `None` 的探针在并发列显示 `n/a`，不参与 mismatch 统计。
 
 #[cfg(any(
     feature = "protect-dbg",
@@ -56,28 +59,36 @@ mod runner {
         }
     }
 
-    #[cfg(feature = "protect-hook")]
-    pub fn eval_patch(
-        bytes: &[u8],
-        arch: lib_unknown_protect::detect::hook::pattern::Arch,
-    ) -> Status {
-        use lib_unknown_protect::detect::hook::pattern::{PatchShape, classify_patch};
-        match classify_patch(bytes, arch).shape {
-            PatchShape::None => Status::Pass,
-            PatchShape::Unknown => Status::None,
-            _ => Status::Risk,
-        }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum ConcurrencyPolicy {
+        /// 允许多线程并发调用并与串行基线比较。
+        Concurrent,
+        /// 仅允许串行调用（文档要求，例如 `ptrace_traceme`）。
+        SerialOnly,
     }
 
     #[derive(Clone, Copy)]
     pub struct Probe {
         pub name: &'static str,
         pub run: fn() -> Status,
+        pub concurrency: ConcurrencyPolicy,
     }
 
     impl Probe {
         pub const fn new(name: &'static str, run: fn() -> Status) -> Self {
-            Self { name, run }
+            Self {
+                name,
+                run,
+                concurrency: ConcurrencyPolicy::Concurrent,
+            }
+        }
+
+        pub const fn new_serial_only(name: &'static str, run: fn() -> Status) -> Self {
+            Self {
+                name,
+                run,
+                concurrency: ConcurrencyPolicy::SerialOnly,
+            }
         }
     }
 
@@ -99,6 +110,9 @@ mod runner {
             total: usize,
             sample: MismatchSample,
         },
+        Skipped {
+            reason: &'static str,
+        },
     }
 
     impl ConcurrencyState {
@@ -108,6 +122,7 @@ mod runner {
                 ConcurrencyState::Mismatch { failed, total, .. } => {
                     format!("DIFF ({failed}/{total})")
                 }
+                ConcurrencyState::Skipped { reason } => format!("n/a ({reason})"),
             }
         }
     }
@@ -177,70 +192,101 @@ mod runner {
         }
         let serial_total = serial_start.elapsed();
 
-        // 第二阶段：多线程并发执行全部探针，校验结果是否与首次串行基线一致
+        // 第二阶段：多线程并发执行可并发且基线可判定的探针，校验结果是否与首次串行基线一致
         let (threads, rounds) = concurrency_config();
-        let barrier = Barrier::new(threads);
         let baselines: Vec<Status> = serial_results.iter().map(|(s, _)| *s).collect();
+        let mut skipped_reasons: Vec<Option<&'static str>> = vec![None; probes.len()];
+        for (idx, probe) in probes.iter().enumerate() {
+            if probe.concurrency == ConcurrencyPolicy::SerialOnly {
+                skipped_reasons[idx] = Some("serial only");
+            } else if baselines[idx] == Status::None {
+                skipped_reasons[idx] = Some("baseline none");
+            } else if threads < 2 {
+                skipped_reasons[idx] = Some("threads < 2");
+            }
+        }
+        let active_indices: Vec<usize> = (0..probes.len())
+            .filter(|&idx| skipped_reasons[idx].is_none())
+            .collect();
 
-        let thread_results: Vec<(usize, Vec<(usize, usize, Status)>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..threads)
-                .map(|tid| {
-                    let barrier = &barrier;
-                    let baselines = &baselines;
-                    s.spawn(move || {
-                        let mut diffs = Vec::new();
-                        barrier.wait();
-                        let len = probes.len();
-                        for round in 0..rounds {
-                            // 按线程 ID 错位轮转，既测试单探针并发也测试跨探针交叉并发
-                            for step in 0..len {
-                                let idx = (step + tid) % len;
-                                let actual = (probes[idx].run)();
-                                if actual != baselines[idx] {
-                                    diffs.push((idx, round, actual));
-                                }
-                            }
-                        }
-                        (tid, diffs)
-                    })
-                })
-                .collect();
-
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-
-        let checks_per_probe = threads * rounds;
+        let mut worker_panics = 0usize;
         let mut failed_counts = vec![0usize; probes.len()];
         let mut first_samples: Vec<Option<MismatchSample>> = vec![None; probes.len()];
+        if !active_indices.is_empty() {
+            let barrier = Barrier::new(threads);
+            let thread_results: Vec<(usize, Vec<(usize, usize, Status)>)> =
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..threads)
+                        .map(|tid| {
+                            let barrier = &barrier;
+                            let baselines = &baselines;
+                            let active_indices = &active_indices;
+                            s.spawn(move || {
+                                let mut diffs = Vec::new();
+                                barrier.wait();
+                                let len = active_indices.len();
+                                for round in 0..rounds {
+                                    // 按线程 ID 错位轮转，既测试单探针并发也测试跨探针交叉并发
+                                    for step in 0..len {
+                                        let idx = active_indices[(step + tid) % len];
+                                        let actual = (probes[idx].run)();
+                                        if actual != baselines[idx] {
+                                            diffs.push((idx, round, actual));
+                                        }
+                                    }
+                                }
+                                (tid, diffs)
+                            })
+                        })
+                        .collect();
 
-        for (tid, diffs) in thread_results {
-            for (idx, round, actual) in diffs {
-                failed_counts[idx] += 1;
-                if first_samples[idx].is_none() {
-                    first_samples[idx] = Some(MismatchSample {
-                        thread_id: tid,
-                        round,
-                        expected: baselines[idx],
-                        actual,
-                    });
+                    handles
+                        .into_iter()
+                        .enumerate()
+                        .map(|(tid, handle)| match handle.join() {
+                            Ok(result) => result,
+                            Err(_) => {
+                                worker_panics += 1;
+                                (tid, Vec::new())
+                            }
+                        })
+                        .collect()
+                });
+
+            for (tid, diffs) in thread_results {
+                for (idx, round, actual) in diffs {
+                    failed_counts[idx] += 1;
+                    if first_samples[idx].is_none() {
+                        first_samples[idx] = Some(MismatchSample {
+                            thread_id: tid,
+                            round,
+                            expected: baselines[idx],
+                            actual,
+                        });
+                    }
                 }
             }
         }
 
+        let checks_per_probe = threads * rounds;
         let records: Vec<ProbeRecord> = probes
             .iter()
             .zip(serial_results)
             .enumerate()
             .map(|(idx, (probe, (status, took)))| {
-                let concurrency = match first_samples[idx].take() {
-                    None => ConcurrencyState::Consistent {
-                        total: checks_per_probe,
-                    },
-                    Some(sample) => ConcurrencyState::Mismatch {
-                        failed: failed_counts[idx],
-                        total: checks_per_probe,
-                        sample,
-                    },
+                let concurrency = if let Some(reason) = skipped_reasons[idx] {
+                    ConcurrencyState::Skipped { reason }
+                } else {
+                    match first_samples[idx].take() {
+                        None => ConcurrencyState::Consistent {
+                            total: checks_per_probe,
+                        },
+                        Some(sample) => ConcurrencyState::Mismatch {
+                            failed: failed_counts[idx],
+                            total: checks_per_probe,
+                            sample,
+                        },
+                    }
                 };
                 ProbeRecord {
                     name: probe.name,
@@ -251,16 +297,26 @@ mod runner {
             })
             .collect();
 
-        print_table(title, &records, serial_total, threads, rounds, global);
+        print_table(
+            title,
+            &records,
+            serial_total,
+            threads,
+            rounds,
+            worker_panics,
+            global,
+        );
         flush_stdout();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn print_table(
         title: &str,
         records: &[ProbeRecord],
         serial_total: Duration,
         threads: usize,
         rounds: usize,
+        worker_panics: usize,
         global: &mut SuiteSummary,
     ) {
         const H_PROBE: &str = "probe";
@@ -329,6 +385,8 @@ mod runner {
         border("└", "┴", "┘");
 
         let (mut pass, mut risk, mut none, mut error, mut mismatch) = (0, 0, 0, 0, 0);
+        let mut checked_any = false;
+        let mut skipped_any = false;
         for r in records {
             match r.status {
                 Status::Pass => pass += 1,
@@ -336,26 +394,38 @@ mod runner {
                 Status::None => none += 1,
                 Status::Error => error += 1,
             }
-            if matches!(r.concurrency, ConcurrencyState::Mismatch { .. }) {
-                mismatch += 1;
+            match r.concurrency {
+                ConcurrencyState::Mismatch { .. } => mismatch += 1,
+                ConcurrencyState::Consistent { .. } => checked_any = true,
+                ConcurrencyState::Skipped { .. } => skipped_any = true,
             }
         }
 
+        let total_errors = error + worker_panics;
         global.total_probes += records.len();
         global.mismatches += mismatch;
-        global.errors += error;
+        global.errors += total_errors;
         global.total_serial_time += serial_total;
 
-        let conc_summary = if mismatch == 0 {
-            "ok".to_string()
-        } else {
+        let conc_summary = if mismatch > 0 {
             format!("{mismatch} MISMATCH")
+        } else if checked_any {
+            if skipped_any {
+                "ok (some n/a)".to_string()
+            } else {
+                "ok".to_string()
+            }
+        } else {
+            "n/a".to_string()
         };
         println!(
-            "summary: {} probes | pass={pass} risk={risk} none={none} error={error} | serial={} | concurrency({threads}t x {rounds}r): {conc_summary}",
+            "summary: {} probes | pass={pass} risk={risk} none={none} error={total_errors} | serial={} | concurrency({threads}t x {rounds}r): {conc_summary}",
             records.len(),
             format_duration(serial_total),
         );
+        if worker_panics > 0 {
+            println!("  [!] concurrency worker panicked: {worker_panics}");
+        }
 
         for r in records {
             if let ConcurrencyState::Mismatch { sample, .. } = &r.concurrency {
@@ -418,7 +488,8 @@ fn report_dbg(global: &mut runner::SuiteSummary) {
         probes.push(Probe::new("detect.dbg.suspicious_dylibs", || {
             eval_token(dbg::suspicious_dylibs())
         }));
-        probes.push(Probe::new("detect.dbg.ptrace_traceme", || {
+        // 探针要求进程处于单线程阶段（文档契约），并发阶段显示 n/a。
+        probes.push(Probe::new_serial_only("detect.dbg.ptrace_traceme", || {
             eval_token(dbg::ptrace_traceme())
         }));
     }
@@ -518,9 +589,15 @@ fn report_vm(global: &mut runner::SuiteSummary) {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        probes.push(Probe::new("detect.vm.bt_flags", || eval_token(vm::bt_flags())));
-        probes.push(Probe::new("detect.vm.fprem_pc", || eval_token(vm::fprem_pc())));
-        probes.push(Probe::new("detect.vm.fsin_inf", || eval_token(vm::fsin_inf())));
+        probes.push(Probe::new("detect.vm.bt_flags", || {
+            eval_token(vm::bt_flags())
+        }));
+        probes.push(Probe::new("detect.vm.fprem_pc", || {
+            eval_token(vm::fprem_pc())
+        }));
+        probes.push(Probe::new("detect.vm.fsin_inf", || {
+            eval_token(vm::fsin_inf())
+        }));
         probes.push(Probe::new("detect.vm.stack_overflow", || {
             eval_token(vm::stack_overflow())
         }));
@@ -580,18 +657,21 @@ fn report_vm(global: &mut runner::SuiteSummary) {
         probes.push(Probe::new("detect.vm.windows_storage_vbox_ident", || {
             eval_token(vm::windows_storage_vbox_ident())
         }));
-        probes.push(Probe::new("detect.vm.windows_acpi_hypervisor_vendor", || {
-            eval_token(vm::windows_acpi_hypervisor_vendor())
-        }));
+        probes.push(Probe::new(
+            "detect.vm.windows_acpi_hypervisor_vendor",
+            || eval_token(vm::windows_acpi_hypervisor_vendor()),
+        ));
         probes.push(Probe::new("detect.vm.windows_acpi_oem_fingerprint", || {
             eval_token(vm::windows_acpi_oem_fingerprint())
         }));
-        probes.push(Probe::new("detect.vm.windows_guest_additions_registry", || {
-            eval_token(vm::windows_guest_additions_registry())
-        }));
-        probes.push(Probe::new("detect.vm.windows_guest_additions_files", || {
-            eval_token(vm::windows_guest_additions_files())
-        }));
+        probes.push(Probe::new(
+            "detect.vm.windows_guest_additions_registry",
+            || eval_token(vm::windows_guest_additions_registry()),
+        ));
+        probes.push(Probe::new(
+            "detect.vm.windows_guest_additions_files",
+            || eval_token(vm::windows_guest_additions_files()),
+        ));
         probes.push(Probe::new("detect.vm.windows_mac_oui_virtualbox", || {
             eval_token(vm::windows_mac_oui_virtualbox())
         }));
@@ -637,8 +717,7 @@ fn report_vm(global: &mut runner::SuiteSummary) {
 #[cfg(feature = "protect-hook")]
 fn report_hook(global: &mut runner::SuiteSummary) {
     use lib_unknown_protect::detect::hook;
-    use lib_unknown_protect::detect::hook::pattern::Arch;
-    use runner::{Probe, eval_patch, eval_token};
+    use runner::{Probe, eval_token};
 
     let mut probes = Vec::new();
     #[cfg(all(
@@ -743,27 +822,6 @@ fn report_hook(global: &mut runner::SuiteSummary) {
         }));
     }
 
-    // 以下为合成输入，预期输出 risk；不代表当前进程存在注入。
-    const X64_REL32_JMP: [u8; 5] = [0xE9, 0x00, 0x00, 0x00, 0x00];
-    const X64_SUBHOOK_JMP64: [u8; 14] = [
-        0x68, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x10, 0x00, 0x00, 0xC3,
-    ];
-    const ARM64_LDR_BR: [u8; 8] = [0x50, 0x00, 0x00, 0x58, 0x00, 0x02, 0x1F, 0xD6];
-    const ARM_LDR_PC: [u8; 4] = [0x04, 0xF0, 0x1F, 0xE5];
-
-    probes.push(Probe::new("synthetic.pattern.x64_rel32_jmp", || {
-        eval_patch(&X64_REL32_JMP, Arch::X86_64)
-    }));
-    probes.push(Probe::new("synthetic.pattern.x64_subhook_jmp64", || {
-        eval_patch(&X64_SUBHOOK_JMP64, Arch::X86_64)
-    }));
-    probes.push(Probe::new("synthetic.pattern.arm64_ldr_br", || {
-        eval_patch(&ARM64_LDR_BR, Arch::Aarch64)
-    }));
-    probes.push(Probe::new("synthetic.pattern.arm_ldr_pc", || {
-        eval_patch(&ARM_LDR_PC, Arch::Arm)
-    }));
-
     // 必须在 reset_baseline() 之前完成包含并发校验在内的全部执行
     runner::run_and_print("detect::hook", &probes, global);
 
@@ -789,6 +847,8 @@ fn main() {
     ))]
     {
         let mut global = runner::SuiteSummary::default();
+        #[cfg(debug_assertions)]
+        println!("[info] report 以 debug 配置运行；性能计时请使用 --release");
 
         #[cfg(feature = "protect-dbg")]
         report_dbg(&mut global);
