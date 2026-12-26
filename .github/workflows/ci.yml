@@ -43,6 +43,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: test (workspace all-features, includes doctests)
         run: cargo test --workspace --all-features --locked
+      - name: test (lib-unknown-lock spin & std)
+        run: |
+          cargo test -p lib-unknown-lock --locked
+          cargo test -p lib-unknown-lock --locked --features std
       - name: test (workspace doctests, no default features)
         run: cargo test --workspace --doc --no-default-features --locked
       - name: test (facade default features)

@@ -357,9 +357,7 @@ mod runtime {
             .iter()
             .find_map(|module| image_arch(&module.image))?;
         let definitions = collect_definitions(&modules);
-        let Some(mem) = ProcMem::open_self() else {
-            return None;
-        };
+        let mem = ProcMem::open_self()?;
         let mut grouped: BTreeMap<Vec<u8>, Vec<SlotObservation>> = BTreeMap::new();
         let mut undecidable = parse_undecidable;
         for module in &modules {

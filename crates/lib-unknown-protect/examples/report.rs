@@ -92,6 +92,9 @@ mod runner {
         }
     }
 
+    type ProbeDiff = (usize, usize, Status);
+    type ThreadResult = (usize, Vec<ProbeDiff>);
+
     #[derive(Clone, Debug)]
     pub struct MismatchSample {
         pub thread_id: usize,
@@ -214,44 +217,43 @@ mod runner {
         let mut first_samples: Vec<Option<MismatchSample>> = vec![None; probes.len()];
         if !active_indices.is_empty() {
             let barrier = Barrier::new(threads);
-            let thread_results: Vec<(usize, Vec<(usize, usize, Status)>)> =
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = (0..threads)
-                        .map(|tid| {
-                            let barrier = &barrier;
-                            let baselines = &baselines;
-                            let active_indices = &active_indices;
-                            s.spawn(move || {
-                                let mut diffs = Vec::new();
-                                barrier.wait();
-                                let len = active_indices.len();
-                                for round in 0..rounds {
-                                    // 按线程 ID 错位轮转，既测试单探针并发也测试跨探针交叉并发
-                                    for step in 0..len {
-                                        let idx = active_indices[(step + tid) % len];
-                                        let actual = (probes[idx].run)();
-                                        if actual != baselines[idx] {
-                                            diffs.push((idx, round, actual));
-                                        }
+            let thread_results: Vec<ThreadResult> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..threads)
+                    .map(|tid| {
+                        let barrier = &barrier;
+                        let baselines = &baselines;
+                        let active_indices = &active_indices;
+                        s.spawn(move || {
+                            let mut diffs = Vec::new();
+                            barrier.wait();
+                            let len = active_indices.len();
+                            for round in 0..rounds {
+                                // 按线程 ID 错位轮转，既测试单探针并发也测试跨探针交叉并发
+                                for step in 0..len {
+                                    let idx = active_indices[(step + tid) % len];
+                                    let actual = (probes[idx].run)();
+                                    if actual != baselines[idx] {
+                                        diffs.push((idx, round, actual));
                                     }
                                 }
-                                (tid, diffs)
-                            })
-                        })
-                        .collect();
-
-                    handles
-                        .into_iter()
-                        .enumerate()
-                        .map(|(tid, handle)| match handle.join() {
-                            Ok(result) => result,
-                            Err(_) => {
-                                worker_panics += 1;
-                                (tid, Vec::new())
                             }
+                            (tid, diffs)
                         })
-                        .collect()
-                });
+                    })
+                    .collect();
+
+                handles
+                    .into_iter()
+                    .enumerate()
+                    .map(|(tid, handle)| match handle.join() {
+                        Ok(result) => result,
+                        Err(_) => {
+                            worker_panics += 1;
+                            (tid, Vec::new())
+                        }
+                    })
+                    .collect()
+            });
 
             for (tid, diffs) in thread_results {
                 for (idx, round, actual) in diffs {

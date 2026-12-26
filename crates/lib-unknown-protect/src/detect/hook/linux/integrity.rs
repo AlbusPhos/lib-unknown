@@ -489,9 +489,7 @@ mod imp {
         if overflow {
             return Some(encode_pass(false));
         }
-        let Some(mem) = ProcMem::open_self() else {
-            return None;
-        };
+        let mem = ProcMem::open_self()?;
         let mut inconclusive = false;
         let mut compared_any = false;
         let mut total_compared = 0usize;

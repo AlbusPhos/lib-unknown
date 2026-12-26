@@ -14,28 +14,24 @@
 ## [Unreleased]
 
 ### Added
-- 新增 `lib-unknown-binfmt` 子 crate（`no_std`，零分配 Reader 核心 + 可选 `alloc`）：提供 ELF32/64、PE32/PE32+、Mach-O64 只读解析（头/段/节/符号/导入导出/重定位/Export Trie 等）。门面 `lib-unknown` 新增 `binfmt` 聚合及 `binfmt-elf` / `binfmt-pe` / `binfmt-macho` 特性与 `alloc` 弱转发；`lib-unknown-sys::resolve` 的 ELF/Mach-O/PE 动态符号解析与自动加载预筛选统一迁移到该共享解析器。
-- 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，需堆分配的探针经 `alloc`）：提供相互独立、返回不透明令牌 `Option<u64>` 的运行时保护探针，不提供跨探针聚合或评分。默认特性 `protect = ["protect-dbg"]`；`protect-dbg`（反调试）、`protect-sandbox`（时钟漂移）、`protect-vm`（CPU/固件/设备/虚拟化与 Windows WMF 硬件编码器探针）、`protect-hook`（进程内只读 hook/完整性检测）为独立特性，后三者为默认关闭的 opt-in 特性。`detect::hook` 覆盖 pattern 分类及 Unix/Linux/Android/macOS/Windows 的 maps、完整性、GOT/PLT、EAT/IAT 与导出序言探针；`detect::vm` 覆盖 CPUID、x87/BT/SIMD/LSE、DMI/SMBIOS/ACPI、PCI/设备、VirtualBox 痕迹与 WMF 等；门面 `lib-unknown` 新增 `protect` 转发与 `alloc` 弱转发，并补充 `examples/report.rs`、`HOOK_PROBES.md` 与 fixtures/冒烟测试。
-- `lib-unknown-hash` 新增 `fh2612241` 128 位轻量模糊哈希（`calc` / `diff`）及 `hash-fh2612241` 子特性；算法为自研非密码学实现，不承诺跨版本稳定。
-- `lib-unknown-hide` 新增 `hide_bytes!`：编译期 XOR 掩码隐藏字节串并在运行时经 `black_box` 还原，支持空串、任意字节值及超过 255 字节的索引回绕；宏在门面根路径重导出，`protect` 的路径、导出名与指纹字符串改用该宏。
+- 新增 `lib-unknown-binfmt` 子 crate（`no_std`，零分配 Reader 核心 + 可选 `alloc`）：统一提供 ELF32/64、PE32/PE32+、Mach-O64 只读解析（头/段/节/符号/导入导出/重定位/Export Trie 等）；`lib-unknown-sys::resolve` 的 ELF/Mach-O/PE 动态符号解析迁移至共享解析器；门面新增 `binfmt` 特性族与 `alloc` 弱转发。
+- 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，需堆分配的探针经 `alloc`）：提供相互独立、返回不透明令牌 `Option<u64>` 的运行时保护探针，不提供跨探针聚合或评分。`protect-dbg`（反调试，默认）与 `protect-sandbox`（时钟漂移）、`protect-vm`（虚拟化/模拟执行及 Windows WMF 探针）、`protect-hook`（进程内只读 hook/完整性检测）为独立特性，后三者为默认关闭的 opt-in 特性；门面新增 `protect` 转发，并补充 `examples/report.rs` 与测试夹具。
+- `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`）及 `hash-fh2612241` 特性；算法为自研非密码学实现，不承诺跨版本稳定。
+- `lib-unknown-hide` 新增 `hide_bytes!` 与惰性变体 `hide_bytes_lazy!`（`hide-lazy`，门面 `lock` 下导出）；`hide_bytes!` 支持编译期 XOR 掩码隐藏字节串并在运行时经 `black_box` 还原；`lib-unknown-protect` 的路径、导出名、指纹与热点关键词表改用隐藏/惰性解密。
 
 ### Changed
-- **[BREAKING]** `lib-unknown-protect` 的公开模块由 `anti_dbg` / `anti_sandbox` / `anti_vm` 重组为 `detect::dbg` / `detect::sandbox` / `detect::vm`，并新增 `detect::hook`；特性名由 `protect-anti-*` 改为 `protect-dbg` / `protect-sandbox` / `protect-vm`，聚合 `protect` 仍仅包含 `protect-dbg`。
-- **[BREAKING]** 移除全部跨探针聚合/组合入口（如 `detect::dbg::check`、`detect::hook::check`、`macos/android::check`、`unix::dbi`、`integrity::prologue` 等），调用方需分别调用独立探针并自行合并令牌；`unexpected_libs` 改为必须显式 `init_baseline()`，未初始化或已 `reset_baseline()` 时返回 `None`。
-- **[BREAKING]** 清理不受支持平台/架构的 `None` 桩实现，探针改为按目标 OS/架构条件编译与导出；`detect::vm::wmf` 由 `sandbox` 移至 `vm` 并改由 `protect-vm` 启用，`protect-vm` 移除对 `lib-unknown-rand` 与 `sys-auto-open` 的依赖；`examples/hook_report.rs` 合并入 `examples/report.rs`，删除 `scripts/anti-vm` 及 CI 的 `probe-runner` 检查。
-- **[BREAKING]** 移除所有 crate 的 `reproducible` Cargo 特性及转发；可复现构建统一通过 `POLY_SEED` 环境变量固定编译期决策，未设置时默认每次构建随机。
-- 文档同步更新：根 README、`lib-unknown-protect/README.md`、`HOOK_PROBES.md`、`tests/fixtures/README.md` 修正子 crate 数、特性矩阵与探针语义/误报边界说明。
+- **BREAKING** `lib-unknown-protect`：公开模块重组为 `detect::{dbg,sandbox,vm,hook}`，特性名统一为 `protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`；移除全部跨探针聚合入口与不受支持平台的 `None` 桩，探针改为按目标 OS/架构条件编译导出；`wmf` 由 `sandbox` 移至 `vm` 并改由 `protect-vm` 启用；`examples/hook_report.rs` 合并入 `examples/report.rs`。
+- **BREAKING** 移除所有 crate 的 `reproducible` Cargo 特性及转发；可复现构建统一通过 `POLY_SEED` 环境变量固定编译期决策，未设置时默认每次构建随机。
+- `lib-unknown-protect` 语义调整与文档同步：`unexpected_libs` 需显式 `init_baseline()`；`windows::exports::export_prologue` 的扫描预算/导出截断改为返回 `None`（不再视作风险，同时提高导出预算）；Windows `hardware_breakpoints` 改用 `NtGetContextThread` 读取当前线程调试寄存器并支持并发；Linux/Android GOT/PLT/完整性探针处理 IFUNC/`IRELATIVE`/隐藏版本符号及 btrfs dev 失配；统一说明 `None` 表示无法判定（不代表通过或风险），并补全探针语义与误报边界文档。
+- `examples/report.rs` 移除 `synthetic.pattern.*` 合成探针，区分仅串行探针与不可判定结果，不再将契约性 `None` 误判为并发 DIFF；性能计时提示使用 `--release`。
 - `lib-unknown-protect` 内部收敛重复实现：合并 Windows 系统 DLL 加载器、固件表读取与 ACPI 校验、`/proc` 有界读取与 maps/smaps 解析、ASCII/宽字符匹配工具、Windows hook 内存/导出辅助、WMF COM 样板及测试临时夹具，不改变公开 API。
 
 ### Fixed
-- 修正 `lib-unknown-protect` 的 `alloc` 弱转发，使其仅向已启用的可选依赖传递 `alloc`；修复 MSRV 1.92 与严格 Clippy 下的 SAFETY 注释、公开文档/`# Safety` 契约及 README 示例问题。
-- 修复 CI/平台兼容性：Windows 32 位 `SYSTEM_INFO` 尺寸断言、`PathBuf` 的 `FromStr` 实现、Clippy `map_or` 兼容、32 位地址范围的 maps/smaps 测试夹具，以及 AArch64 目标下 `insn_aarch64` 缺少 `poly` 导入的问题。
-- 加固 `detect::hook` 探针（Linux/Android/macOS/Windows）与 `detect::dbg`、`detect::vm`、`protect-sandbox`：
-  - Unix/Linux/Android：有界读取在恰好达到上限、EINTR 重试、`O_NOFOLLOW`+fstat 身份与 `/proc/self/mem` 边界；maps/fd 核心视图失败视为风险；smaps 仅豁免精确 JIT 名单并绑定自身可执行文件 dev/inode；integrity 绑定磁盘/映射身份、处理 `endbr` 归一化与 XOM/预算；got 与 Android PLT 修正 IFUNC/lazy PLT/REL/RELR/Android 打包重定位、版本与 dev/inode 身份及预算；收紧 Dalvik/JIT 名单与 memfd/deleted 分类。
-  - Windows hook：exports 限定受信任系统路径与导出节边界；tables 增加导出/模块/导入表上限、三态查找及 ApiSet/forwarder/delay-load/WOW64 豁免；memory 收紧 JIT 宿主精确名单、RWX 永不豁免、完整区域遍历及重定位/GuardCF/HotPatch 处理；pe 修正 `resolve_win_fn` 契约与 PE 边界。
-  - 反调试/pattern：Linux 扫描全部线程 `TracerPid`/`wchan` 并为 `ptrace_traceme` 增加超时回收；Windows 修正调试对象句柄关闭、VEH RAII 与线程归属、硬件断点与 API 缓存；pattern 修正 x86 前缀/`PUSH imm32; RET`、ARM64/Thumb 跳板边界、框架歧义与 trampoline 校验。
-  - VM/沙箱/WMF：CPUID 基础最大叶/品牌与 bit31 处理；DMI/SMBIOS/ACPI 字段截断、revision/checksum、QEMU/KVM 与 VirtualBox 组合规则；Windows PCI 在全新进程中的 `cfgmgr32.dll` 按需加载与系统目录解析；x87/AVX/BT/LSE 门控与状态恢复、AArch64 auxv 有界读取与 provenance；WMF 改用系统熵、用户私有临时目录独占文件与 COM RAII 清理，缺失能力/初始化失败按风险编码；`clock_drift` 修正无效样本、重试与墙钟容差。
-- 扩充回归测试与夹具：`ScanState` 收尾、maps/smaps/ELF/PE/Mach-O 夹具解析、pattern 前缀/截断/歧义、ACPI/CPUID/DMI/设备边界、显式基线契约与 WMF 等。
+- 修复 `unexpected_libs` / `init_baseline` / `reset_baseline` 在锁竞争时返回 `None` 或静默残留旧基线的问题：比较改为锁内复制基线快照、锁外读取 maps，初始化/重置使用阻塞短临界区锁。
+- 修复 Windows `export_prologue` 因导出预算过小在干净 Windows/Wine 上误报 `risk`，以及 `hardware_breakpoints` 因异常上下文 `ContextFlags` 缺少调试寄存器位而恒 `None` 的问题。
+- 修复 Linux/Android `got` / `plt_got*` / `integrity` 在主流 glibc（IFUNC/`IRELATIVE`、隐藏版本符号）与 btrfs 子卷 dev 号失配环境下恒 `None` 的假阴性；复用 `/proc/self/mem` 句柄、增加 `got` 页缓存并优化读取吞吐。
+- 加固 `detect::hook`、`detect::dbg`、`detect::vm` 与 `protect-sandbox` 探针：Unix 有界读取/文件身份校验/核心视图风险编码与 Dalvik/JIT 精确豁免；Windows 导出/导入/内存扫描边界、三态查找与 ApiSet/WOW64/重定位/GuardCF/HotPatch 处理；Linux 全线程跟踪检测与 `ptrace_traceme` 超时回收；pattern 边界、框架歧义与 trampoline 校验；CPUID/DMI/SMBIOS/ACPI/PCI/x87/AVX/BT/LSE 门控与状态恢复；WMF 使用系统熵、用户私有临时目录私有随机子目录独占文件与 COM RAII 清理；`clock_drift` 修正无效样本、重试与墙钟容差。
+- 修正 `lib-unknown-protect` 的 `alloc` 弱转发、MSRV 1.92 与严格 Clippy 下的 SAFETY 注释/公开文档/`# Safety` 契约及 README 示例；修复 Windows 32 位 `SYSTEM_INFO` 尺寸断言、`PathBuf` 的 `FromStr`、Clippy `map_or`、32 位地址范围 maps/smaps 夹具与 AArch64 `insn_aarch64` 导入问题；扩充 `ScanState`、夹具解析、pattern、ACPI/CPUID/DMI/设备、显式基线契约与 WMF 等回归测试。
 
 ## [0.9.1] - 2026-12-22
 

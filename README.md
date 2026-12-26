@@ -165,7 +165,7 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---|:---:|:---|
 | [`errors`] | [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors) | 始终 | **统一错误**：`Error` / `ErrType` / `Result` / `Context` 与 `err!` / `bail!` / `ensure!` 宏 |
 | [`polymorphism`] | [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | 始终 | **编译期多态**：`#[poly]` / `#[poly_attr]` 内联与冷热属性及 `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!` 过程宏 |
-| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!` 及惰性变体 `hide_array_lazy!`；核心宏同时在门面根路径重导出 |
+| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!` 及惰性变体 `hide_array_lazy!` / `hide_bytes_lazy!`（`lock` / `hide-lazy` 特性）；核心宏同时在门面根路径重导出 |
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 下默认每线程 CWG128 取数） |
