@@ -337,19 +337,19 @@ mod runtime {
         };
         let (obs_paths, obs_truncated) = candidate_paths(&scanned.regions, policy);
         if obs_truncated {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
         }
         if obs_paths.is_empty() {
             return None;
         }
         let (mut all_paths, def_truncated) = definition_paths(&scanned.regions);
         if def_truncated {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
         }
         for path in &obs_paths {
             if !all_paths.iter().any(|known| known == path) {
                 if all_paths.len() >= MAX_DEFINITION_MODULES {
-                    return Some(crate::step_token(false));
+                    return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
                 }
                 all_paths.push(path.clone());
             }
@@ -357,7 +357,7 @@ mod runtime {
         let (modules, parse_undecidable, parse_truncated) =
             parse_modules(&all_paths, &scanned.regions);
         if parse_truncated {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
         }
         if modules.is_empty() {
             return None;
@@ -381,13 +381,18 @@ mod runtime {
         let mut validated = 0usize;
         for slots in grouped.values() {
             match validate_symbol_slots(slots, arch) {
-                Some(false) => return Some(crate::step_token(false)),
+                Some(false) => {
+                    return Some(crate::step_token(
+                        false,
+                        crate::scores::HOOK_ANDROID_PLT_GOT,
+                    ));
+                }
                 Some(true) => validated += 1,
                 None => {}
             }
         }
         if validated > 0 && !undecidable {
-            Some(crate::step_token(true))
+            Some(crate::step_token(true, crate::scores::HOOK_ANDROID_PLT_GOT))
         } else {
             None
         }

@@ -76,7 +76,10 @@ fn probe_path(path: &CStr) -> Option<u64> {
     };
     let truncated = len == buffer.len();
     let exposed = classify(&buffer[..len], truncated)?;
-    Some(crate::step_token(!exposed))
+    Some(crate::step_token(
+        !exposed,
+        crate::scores::VM_SYSFS_HYPERVISOR_TYPE,
+    ))
 }
 
 /// 读取 `/sys/hypervisor/type` 并检查是否暴露 hypervisor 类型。

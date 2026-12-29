@@ -215,7 +215,10 @@ fn read_self_p_flag() -> Option<c_int> {
 #[poly]
 pub fn sysctl_ptrace() -> Option<u64> {
     let p_flag = read_self_p_flag()?;
-    Some(crate::step_token(ptrace_flag_passes(p_flag)))
+    Some(crate::step_token(
+        ptrace_flag_passes(p_flag),
+        crate::scores::DBG_MACOS_SYSCTL_PTRACE,
+    ))
 }
 
 /// 从 dyld 返回的镜像路径指针读取有界 NUL 结尾字节串。
@@ -309,7 +312,10 @@ fn dyld_suspicious_images() -> Option<bool> {
 #[poly]
 pub fn suspicious_dylibs() -> Option<u64> {
     let suspicious = dyld_suspicious_images()?;
-    Some(crate::step_token(!suspicious))
+    Some(crate::step_token(
+        !suspicious,
+        crate::scores::DBG_MACOS_SUSPICIOUS_DYLIBS,
+    ))
 }
 
 #[cfg(test)]

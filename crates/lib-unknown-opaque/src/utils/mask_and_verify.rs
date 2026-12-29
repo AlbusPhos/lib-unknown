@@ -246,6 +246,23 @@ pub fn token_or(x: &[u64]) -> lib_unknown_errors::Result<u64> {
     Ok(mask(merged_o, black_box(acc_b != 0)))
 }
 
+/// 对不透明谓词令牌执行逻辑取反（NOT），并重新签发保留摘要的令牌。
+///
+/// 校验输入令牌后翻转布尔值；输入 `o` 的 16 位摘要
+/// `(o 全字折叠高 8 位, o 原始低 8 位)` 保持不变，因此可用于在取反时保留
+/// 聚合摘要或低字节负载。由于每次重新签发都会消耗滚动 nonce，结果令牌的
+/// 字面值与输入不强求相等；只保证经 [`verify`] 还原的布尔值取反且摘要相同。
+///
+/// # Errors
+///
+/// - 当输入令牌校验失败时，返回 [`ErrType::DataTampered`]。
+#[poly(inline = 0.4)]
+pub fn token_not(r: u64) -> lib_unknown_errors::Result<u64> {
+    let (b, (f8, l8)) = verify(r)?;
+    let salt = black_box(SEED) ^ r;
+    Ok(mask(rebuild_o(f8, l8, salt), black_box(!b)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +333,57 @@ mod tests {
         let expect = (da.0 ^ db.0 ^ dc.0, da.1 ^ db.1 ^ dc.1);
         assert_eq!(verify(token_and(&[a, b, c]).unwrap()).unwrap().1, expect);
         assert_eq!(verify(token_or(&[a, b, c]).unwrap()).unwrap().1, expect);
+    }
+
+    #[test]
+    fn token_not_flips_bool_and_preserves_digest() {
+        for (o, b) in [
+            (0u64, false),
+            (1, true),
+            (0xFF, false),
+            (0x0123_4567_89AB_CDEF, true),
+            (u64::MAX, false),
+        ] {
+            let original = mask(o, b);
+            let negated = token_not(original).unwrap();
+            let (orig_b, orig_digest) = verify(original).unwrap();
+            let (neg_b, neg_digest) = verify(negated).unwrap();
+            assert_eq!(neg_b, !orig_b);
+            assert_eq!(neg_digest, orig_digest);
+
+            let restored = token_not(negated).unwrap();
+            assert_eq!(verify(restored).unwrap(), (orig_b, orig_digest));
+        }
+    }
+
+    #[test]
+    fn token_not_preserves_low8_through_aggregation() {
+        let base = mask((0xA5A5_A5A5_A5A5_5A00u64) | 200, true);
+        let step1 = mask(0x1111_2222_3333_4400u64, true);
+        let step2 = mask(0x5555_6666_7777_8800u64, false);
+        let merged = token_and(&[base, step1, step2]).unwrap();
+        let (b, (_, low8)) = verify(merged).unwrap();
+        assert!(!b);
+        assert_eq!(low8, 200);
+
+        let flipped = token_not(merged).unwrap();
+        let (fb, (_, flow8)) = verify(flipped).unwrap();
+        assert!(fb);
+        assert_eq!(flow8, 200);
+
+        let back = token_not(flipped).unwrap();
+        let (bb, (_, blow8)) = verify(back).unwrap();
+        assert!(!bb);
+        assert_eq!(blow8, 200);
+    }
+
+    #[test]
+    fn token_not_propagates_tamper_error() {
+        let t = mask(42, true);
+        assert_eq!(
+            token_not(t ^ 1).unwrap_err().err_type(),
+            ErrType::DataTampered
+        );
     }
 
     #[test]

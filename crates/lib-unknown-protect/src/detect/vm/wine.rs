@@ -49,7 +49,10 @@ fn wine_exports_present() -> bool {
 /// 自动加载 DLL，也不调用解析到的函数；当前实现始终返回 `Some` 令牌。
 #[poly]
 pub(super) fn wine_signature() -> Option<u64> {
-    Some(crate::step_token(!wine_exports_present()))
+    Some(crate::step_token(
+        !wine_exports_present(),
+        crate::scores::VM_WINE_SIGNATURE,
+    ))
 }
 
 #[cfg(test)]

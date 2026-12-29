@@ -315,8 +315,11 @@ pub(crate) use platform::{got_report, got_with_allowed};
 /// 将扫描报告转换为探针令牌：有风险返回 `false`，存在不确定或无槽位时返回 `None`。
 #[poly]
 fn finish_report(report: &GotReport) -> Option<u64> {
-    if report.risky > 0 || report.truncated {
-        return Some(crate::step_token(false));
+    if report.risky > 0 {
+        return Some(crate::step_token(false, crate::scores::HOOK_LINUX_GOT));
+    }
+    if report.truncated {
+        return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
     }
     if report.inconclusive > 0
         || report.slots == 0
@@ -325,7 +328,7 @@ fn finish_report(report: &GotReport) -> Option<u64> {
     {
         return None;
     }
-    Some(crate::step_token(true))
+    Some(crate::step_token(true, crate::scores::HOOK_LINUX_GOT))
 }
 
 /// 校验当前进程 GOT/PLT 槽是否被重定向到非法目标。
@@ -1120,8 +1123,8 @@ mod platform {
     pub(crate) fn got_impl() -> Option<u64> {
         match analyze(None) {
             Some(report) => finish_report(&report),
-            // 核心 /proc/self/maps 视图不可读/畸形/超限：按风险编码。
-            None => Some(crate::step_token(false)),
+            // 核心 /proc/self/maps 视图不可读/畸形/超限：按 fail-closed 低分编码。
+            None => Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE)),
         }
     }
 
@@ -1130,7 +1133,7 @@ mod platform {
     pub(crate) fn got_with_allowed(allowed: Option<&AllowedModules>) -> Option<u64> {
         match analyze(allowed) {
             Some(report) => finish_report(&report),
-            None => Some(crate::step_token(false)),
+            None => Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE)),
         }
     }
 

@@ -236,28 +236,31 @@ fn macos_csops_status() -> Option<bool> {
     Some(csops::csops_verdict(csops::read_self_status()?))
 }
 
-/// 把三态判定编码为不透明谓词令牌。
+/// 把三态判定编码为带分数的令牌。
 #[poly]
-fn encode(decision: Option<bool>) -> Option<u64> {
-    decision.map(crate::step_token)
+fn encode(decision: Option<bool>, score: u8) -> Option<u64> {
+    decision.map(|pass| crate::step_token(pass, score))
 }
 
 /// 检查自身主镜像 `__TEXT` / `__TEXT_EXEC` 段是否为 `R+X`。
 #[poly]
 pub fn text_permissions() -> Option<u64> {
-    encode(macos_text_permissions())
+    encode(
+        macos_text_permissions(),
+        crate::scores::HOOK_MACOS_TEXT_PERMISSIONS,
+    )
 }
 
 /// 检查 dyld 已加载镜像的路径与 hook 框架关键词。
 #[poly]
 pub fn dyld_images() -> Option<u64> {
-    encode(macos_dyld_images())
+    encode(macos_dyld_images(), crate::scores::HOOK_MACOS_DYLD_IMAGES)
 }
 
 /// 通过 `csops(CS_OPS_STATUS)` 检查 `CS_DEBUGGED` / `CS_VALID`。
 #[poly]
 pub fn csops_status() -> Option<u64> {
-    encode(macos_csops_status())
+    encode(macos_csops_status(), crate::scores::HOOK_MACOS_CSOPS_STATUS)
 }
 
 #[cfg(test)]

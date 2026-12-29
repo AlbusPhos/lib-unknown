@@ -12,7 +12,6 @@ use core::mem::size_of;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::OnceLock;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::win::handle as win_handle;
 #[cfg(target_arch = "x86_64")]
@@ -146,9 +145,10 @@ pub fn is_debugger_present() -> Option<u64> {
     let is_debugger = api.is_debugger?;
     // SAFETY: 函数指针来自已加载模块的有效导出。
     let present = unsafe { is_debugger() != 0 };
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(!present));
-    Some(ret)
+    Some(crate::step_token(
+        !present,
+        crate::scores::DBG_IS_DEBUGGER_PRESENT,
+    ))
 }
 
 /// `CheckRemoteDebuggerPresent(GetCurrentProcess(), ...)`。
@@ -163,9 +163,10 @@ pub fn remote_debugger_present() -> Option<u64> {
     // SAFETY: 句柄为当前进程伪句柄，输出指针指向本栈帧上的有效 i32。
     let ok = unsafe { check_remote(get_current(), &mut being_debugged) };
     (ok != 0).then(|| {
-        let mut ret = opaque_true!();
-        crate::merge_token(&mut ret, crate::step_token(being_debugged == 0));
-        ret
+        crate::step_token(
+            being_debugged == 0,
+            crate::scores::DBG_REMOTE_DEBUGGER_PRESENT,
+        )
     })
 }
 
@@ -177,9 +178,7 @@ pub fn debug_port() -> Option<u64> {
     let api = api()?;
     // SAFETY: ProcessDebugPort 的原生类型为 ULONG_PTR（usize）。
     let port: usize = unsafe { query_process_info(api, PROCESS_DEBUG_PORT)? };
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(port == 0));
-    Some(ret)
+    Some(crate::step_token(port == 0, crate::scores::DBG_DEBUG_PORT))
 }
 
 /// `NtQueryInformationProcess(ProcessDebugObjectHandle)`。
@@ -205,9 +204,7 @@ pub fn debug_object() -> Option<u64> {
         let _ = win_handle::close(win_handle::Handle::from_raw(handle));
     }
     let pass = debug_object_verdict(status, owned_handle)?;
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(pass));
-    Some(ret)
+    Some(crate::step_token(pass, crate::scores::DBG_DEBUG_OBJECT))
 }
 
 /// `NtQueryInformationProcess(ProcessDebugFlags)`。
@@ -219,9 +216,10 @@ pub fn debug_flags() -> Option<u64> {
     let api = api()?;
     // SAFETY: ProcessDebugFlags 的原生类型为 ULONG（u32）。
     let flags: u32 = unsafe { query_process_info(api, PROCESS_DEBUG_FLAGS)? };
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(flags != 0));
-    Some(ret)
+    Some(crate::step_token(
+        flags != 0,
+        crate::scores::DBG_DEBUG_FLAGS,
+    ))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -283,9 +281,10 @@ pub fn peb_being_debugged() -> Option<u64> {
     }
     // SAFETY: 同上；读取单个字节。
     let being_debugged = unsafe { *peb.add(2) };
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(being_debugged == 0));
-    Some(ret)
+    Some(crate::step_token(
+        being_debugged == 0,
+        crate::scores::DBG_PEB_BEING_DEBUGGED,
+    ))
 }
 
 /// PEB `NtGlobalFlag` 中的调试位。
@@ -301,9 +300,10 @@ pub fn peb_nt_global_flag() -> Option<u64> {
     }
     // SAFETY: NtGlobalFlag 是 PEB 内的 u32，可能未对齐。
     let flag = unsafe { core::ptr::read_unaligned(peb.add(NT_GLOBAL_FLAG_OFFSET) as *const u32) };
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(flag & DEBUG_GLOBAL_FLAGS == 0));
-    Some(ret)
+    Some(crate::step_token(
+        flag & DEBUG_GLOBAL_FLAGS == 0,
+        crate::scores::DBG_PEB_NT_GLOBAL_FLAG,
+    ))
 }
 
 /// x86_64 `CONTEXT.ContextFlags` 中的调试寄存器有效位
@@ -377,9 +377,10 @@ fn probe_hardware_breakpoints() -> Option<bool> {
 #[poly]
 pub fn hardware_breakpoints() -> Option<u64> {
     let pass = probe_hardware_breakpoints()?;
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(pass));
-    Some(ret)
+    Some(crate::step_token(
+        pass,
+        crate::scores::DBG_HARDWARE_BREAKPOINTS,
+    ))
 }
 
 #[cfg(test)]
@@ -452,7 +453,11 @@ mod tests {
     fn smoke_windows_probes_return_verifiable_tokens() {
         for (name, token) in windows_probe_results() {
             if let Some(token) = token {
-                assert!(verify(token).is_ok(), "{name} token must verify");
+                let (pass, (_, score)) =
+                    verify(token).unwrap_or_else(|_| panic!("{name} token must verify"));
+                if !pass {
+                    assert!(score > 0, "{name} risk token must carry a positive score");
+                }
             }
         }
     }

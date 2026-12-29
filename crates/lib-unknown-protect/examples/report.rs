@@ -43,13 +43,31 @@ mod runner {
         }
     }
 
-    pub fn eval_token(token: Option<u64>) -> Status {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Eval {
+        pub status: Status,
+        pub score: Option<u8>,
+    }
+
+    pub fn eval_token(token: Option<u64>) -> Eval {
         match token {
-            None => Status::None,
+            None => Eval {
+                status: Status::None,
+                score: None,
+            },
             Some(token) => match verify(token) {
-                Ok((true, _)) => Status::Pass,
-                Ok((false, _)) => Status::Risk,
-                Err(_) => Status::Error,
+                Ok((true, (_, score))) => Eval {
+                    status: Status::Pass,
+                    score: Some(score),
+                },
+                Ok((false, (_, score))) => Eval {
+                    status: Status::Risk,
+                    score: Some(score),
+                },
+                Err(_) => Eval {
+                    status: Status::Error,
+                    score: None,
+                },
             },
         }
     }
@@ -65,12 +83,12 @@ mod runner {
     #[derive(Clone, Copy)]
     pub struct Probe {
         pub name: &'static str,
-        pub run: fn() -> Status,
+        pub run: fn() -> Eval,
         pub concurrency: ConcurrencyPolicy,
     }
 
     impl Probe {
-        pub const fn new(name: &'static str, run: fn() -> Status) -> Self {
+        pub const fn new(name: &'static str, run: fn() -> Eval) -> Self {
             Self {
                 name,
                 run,
@@ -79,7 +97,7 @@ mod runner {
         }
 
         #[allow(unused)]
-        pub const fn new_serial_only(name: &'static str, run: fn() -> Status) -> Self {
+        pub const fn new_serial_only(name: &'static str, run: fn() -> Eval) -> Self {
             Self {
                 name,
                 run,
@@ -129,6 +147,7 @@ mod runner {
     pub struct ProbeRecord {
         pub name: &'static str,
         pub status: Status,
+        pub score: Option<u8>,
         pub took: Duration,
         pub concurrency: ConcurrencyState,
     }
@@ -229,7 +248,7 @@ mod runner {
 
         match format {
             OutputFormat::Tsv => {
-                println!("# report-schema=1");
+                println!("# report-schema=2");
                 println!("# label={label}");
                 println!("# os={os} arch={arch} ptr={ptr} profile={profile}");
                 println!("# features={features}");
@@ -240,7 +259,10 @@ mod runner {
                 println!(
                     "# status: pass=no risk detected | risk=risk detected or truncated | none=undecidable (not pass) | error=tampered token"
                 );
-                println!("probe\tstatus\tconcurrency");
+                println!(
+                    "# score: risk confidence in 1..=255; meaningful only when status=risk; '-' for none/error"
+                );
+                println!("probe\tstatus\tscore\tconcurrency");
             }
             OutputFormat::Table => {
                 println!("== environment ==");
@@ -295,15 +317,15 @@ mod runner {
         let serial_start = Instant::now();
         for probe in probes {
             let t0 = Instant::now();
-            let status = (probe.run)();
+            let eval = (probe.run)();
             let took = t0.elapsed();
-            serial_results.push((status, took));
+            serial_results.push((eval, took));
         }
         let serial_total = serial_start.elapsed();
 
         // 第二阶段：多线程并发执行可并发且基线可判定的探针，校验结果是否与首次串行基线一致
         let (threads, rounds) = concurrency_config();
-        let baselines: Vec<Status> = serial_results.iter().map(|(s, _)| *s).collect();
+        let baselines: Vec<Status> = serial_results.iter().map(|(eval, _)| eval.status).collect();
         let mut skipped_reasons: Vec<Option<&'static str>> = vec![None; probes.len()];
         for (idx, probe) in probes.iter().enumerate() {
             if probe.concurrency == ConcurrencyPolicy::SerialOnly {
@@ -337,7 +359,7 @@ mod runner {
                                 // 按线程 ID 错位轮转，既测试单探针并发也测试跨探针交叉并发
                                 for step in 0..len {
                                     let idx = active_indices[(step + tid) % len];
-                                    let actual = (probes[idx].run)();
+                                    let actual = (probes[idx].run)().status;
                                     if actual != baselines[idx] {
                                         diffs.push((idx, round, actual));
                                     }
@@ -381,7 +403,7 @@ mod runner {
             .iter()
             .zip(serial_results)
             .enumerate()
-            .map(|(idx, (probe, (status, took)))| {
+            .map(|(idx, (probe, (eval, took)))| {
                 let concurrency = if let Some(reason) = skipped_reasons[idx] {
                     ConcurrencyState::Skipped { reason }
                 } else {
@@ -398,7 +420,8 @@ mod runner {
                 };
                 ProbeRecord {
                     name: probe.name,
-                    status,
+                    status: eval.status,
+                    score: eval.score,
                     took,
                     concurrency,
                 }
@@ -429,15 +452,19 @@ mod runner {
     ) {
         const H_PROBE: &str = "probe";
         const H_STATUS: &str = "status";
+        const H_SCORE: &str = "score";
         const H_TOOK: &str = "took";
         const H_CONC: &str = "concurrency";
 
-        let rows: Vec<(&'static str, &'static str, String, String)> = records
+        let rows: Vec<(&'static str, &'static str, String, String, String)> = records
             .iter()
             .map(|r| {
                 (
                     r.name,
                     r.status.as_str(),
+                    r.score
+                        .map(|score| score.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
                     format_duration(r.took),
                     r.concurrency.label(),
                 )
@@ -456,24 +483,31 @@ mod runner {
             .max()
             .unwrap_or(0)
             .max(H_STATUS.len());
-        let w_took = rows
+        let w_score = rows
             .iter()
             .map(|r| r.2.len())
+            .max()
+            .unwrap_or(0)
+            .max(H_SCORE.len());
+        let w_took = rows
+            .iter()
+            .map(|r| r.3.len())
             .max()
             .unwrap_or(0)
             .max(H_TOOK.len());
         let w_conc = rows
             .iter()
-            .map(|r| r.3.len())
+            .map(|r| r.4.len())
             .max()
             .unwrap_or(0)
             .max(H_CONC.len());
 
         let border = |left: &str, middle: &str, right: &str| {
             println!(
-                "{left}{}{middle}{}{middle}{}{middle}{}{right}",
+                "{left}{}{middle}{}{middle}{}{middle}{}{middle}{}{right}",
                 "─".repeat(w_probe + 2),
                 "─".repeat(w_status + 2),
+                "─".repeat(w_score + 2),
                 "─".repeat(w_took + 2),
                 "─".repeat(w_conc + 2),
             );
@@ -485,19 +519,19 @@ mod runner {
                 println!("== {title} ==");
                 border("┌", "┬", "┐");
                 println!(
-                    "│ {H_PROBE:<w_probe$} │ {H_STATUS:<w_status$} │ {H_TOOK:>w_took$} │ {H_CONC:<w_conc$} │"
+                    "│ {H_PROBE:<w_probe$} │ {H_STATUS:<w_status$} │ {H_SCORE:>w_score$} │ {H_TOOK:>w_took$} │ {H_CONC:<w_conc$} │"
                 );
                 border("├", "┼", "┤");
-                for (name, status, took, conc) in &rows {
+                for (name, status, score, took, conc) in &rows {
                     println!(
-                        "│ {name:<w_probe$} │ {status:<w_status$} │ {took:>w_took$} │ {conc:<w_conc$} │"
+                        "│ {name:<w_probe$} │ {status:<w_status$} │ {score:>w_score$} │ {took:>w_took$} │ {conc:<w_conc$} │"
                     );
                 }
                 border("└", "┴", "┘");
             }
             OutputFormat::Tsv => {
-                for (name, status, _, conc) in &rows {
-                    println!("{name}\t{status}\t{conc}");
+                for (name, status, score, _, conc) in &rows {
+                    println!("{name}\t{status}\t{score}\t{conc}");
                 }
             }
         }

@@ -69,7 +69,8 @@ pub(super) fn windows_acpi_hypervisor_vendor() -> Option<u64> {
         FirmwareTableRead::Table(buffer) => buffer,
         FirmwareTableRead::Missing | FirmwareTableRead::Malformed => return None,
     };
-    evaluate_acpi_fadt_table(&buffer).map(crate::step_token)
+    evaluate_acpi_fadt_table(&buffer)
+        .map(|pass| crate::step_token(pass, crate::scores::VM_WINDOWS_ACPI_HYPERVISOR_VENDOR))
 }
 
 #[cfg(test)]

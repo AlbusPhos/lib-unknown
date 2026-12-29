@@ -1471,10 +1471,10 @@ pub fn eat() -> Option<u64> {
     use crate::detect::hook::contracts::ScanState;
 
     let Some(modules) = pe::enumerate_modules() else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     };
     if modules.is_empty() {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     }
     let mut state = ScanState::new();
     for (index, module) in modules.iter().enumerate() {
@@ -1492,7 +1492,10 @@ pub fn eat() -> Option<u64> {
             EatModuleVerdict::Unavailable => state.record_undecidable(),
         }
     }
-    state.finish()
+    state.finish(
+        crate::scores::HOOK_WINDOWS_EAT,
+        crate::scores::TRUNCATED_SCORE,
+    )
 }
 
 /// 校验已加载模块 IAT 槽值与自解析 EAT 期望地址一致。
@@ -1506,13 +1509,13 @@ pub fn eat() -> Option<u64> {
 #[poly]
 pub fn iat() -> Option<u64> {
     let Some(modules) = pe::enumerate_modules() else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     };
     if modules.is_empty() {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     }
     if modules.len() > MAX_MODULES_IAT {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
     }
     let order = prioritized_modules(&modules);
     let module_ranges = collect_module_ranges(&modules);
@@ -1540,13 +1543,16 @@ pub fn iat() -> Option<u64> {
             break;
         }
     }
-    if risk > 0 || truncated {
-        return Some(crate::step_token(false));
+    if risk > 0 {
+        return Some(crate::step_token(false, crate::scores::HOOK_WINDOWS_IAT));
+    }
+    if truncated {
+        return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
     }
     if verified == 0 || unknown > 0 || undecidable {
         return None;
     }
-    Some(crate::step_token(true))
+    Some(crate::step_token(true, crate::scores::HOOK_WINDOWS_IAT))
 }
 
 #[cfg(test)]

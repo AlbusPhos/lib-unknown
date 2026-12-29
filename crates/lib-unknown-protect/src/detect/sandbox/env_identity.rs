@@ -324,9 +324,15 @@ pub fn env_identity_mismatch() -> Option<u64> {
     undecidable = undecidable || username_check.undecidable || hostname_check.undecidable;
 
     if risk {
-        Some(crate::step_token(false))
+        Some(crate::step_token(
+            false,
+            crate::scores::SANDBOX_ENV_IDENTITY_MISMATCH,
+        ))
     } else if compared > 0 && !undecidable {
-        Some(crate::step_token(true))
+        Some(crate::step_token(
+            true,
+            crate::scores::SANDBOX_ENV_IDENTITY_MISMATCH,
+        ))
     } else {
         None
     }

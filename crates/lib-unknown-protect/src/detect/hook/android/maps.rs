@@ -427,7 +427,7 @@ pub(super) struct ScannedMaps {
 
 /// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按风险编码。
 pub(super) fn core_failure() -> Option<u64> {
-    Some(crate::step_token(false))
+    Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE))
 }
 
 /// 读取并解析自身 `/proc/self/maps`；读取不完整、畸形或为空时返回 `None`。

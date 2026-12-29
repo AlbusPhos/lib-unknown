@@ -751,10 +751,19 @@ pub fn private_exec_pages() -> Option<u64> {
     let Some(scan) = scan_private_regions(jit_host_present()) else {
         return None;
     };
-    if scan.truncated || !scan.findings.is_empty() {
-        return Some(crate::step_token(false));
+    if !scan.findings.is_empty() {
+        return Some(crate::step_token(
+            false,
+            crate::scores::HOOK_WINDOWS_PRIVATE_EXEC_PAGES,
+        ));
     }
-    Some(crate::step_token(true))
+    if scan.truncated {
+        return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
+    }
+    Some(crate::step_token(
+        true,
+        crate::scores::HOOK_WINDOWS_PRIVATE_EXEC_PAGES,
+    ))
 }
 
 #[cfg(windows)]
@@ -964,10 +973,10 @@ pub fn text_integrity() -> Option<u64> {
     use crate::detect::hook::contracts::ScanState;
 
     let Some(modules) = pe::enumerate_modules() else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     };
     if modules.is_empty() {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     }
     let mut state = ScanState::new();
     let mut total_compared = 0usize;
@@ -991,7 +1000,10 @@ pub fn text_integrity() -> Option<u64> {
             }
         }
     }
-    state.finish()
+    state.finish(
+        crate::scores::HOOK_WINDOWS_TEXT_INTEGRITY,
+        crate::scores::TRUNCATED_SCORE,
+    )
 }
 
 #[cfg(test)]

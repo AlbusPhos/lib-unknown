@@ -11,9 +11,20 @@
 
 所有探针独立返回 `Option<u64>`：
 
-- `Some(token)`：`lib_unknown_opaque::verify(token)` 返回 `Ok((true, _))` 表示检查通过，`Ok((false, _))` 表示命中风险或核心输入被截断/缺失，`Err(_)` 表示令牌损坏或被篡改。
+- `Some(token)`：`lib_unknown_opaque::verify(token)` 返回 `Ok((bool, (fold8, score)))`：
+  - `bool == true` 表示检查通过、未发现风险；此时 `score` 不承诺语义。
+  - `bool == false` 表示命中风险或核心输入被截断/缺失；`score`（即 `verify(token)?.1.1`，取值范围 `1..=255`）是该 `false` 判定为真实风险而非误报/环境失败的确定性评分。评分越高确定性越高，`1` 保留给核心输入不可读等 fail-closed 路径。
+  - `Err(_)` 表示令牌损坏或被篡改。
 - `None`：运行时无法判定（辅助模块缺失、CPU 特性不足、视图不可读等），**不要当作通过**。平台/架构专属探针仅在受支持的当前 OS/架构上编译与导出，不提供总是返回 `None` 的桩函数。
 
+crate 同时提供分层聚合入口：
+
+- 根模块 `lib_unknown_protect::detect()`（等价于 `detect::run()`）：运行当前启用 feature 下的全部模块探针；
+- 模块入口 `detect::dbg::detect()`、`detect::sandbox::detect()`、`detect::vm::detect()`、`detect::hook::detect()`：只运行对应模块探针。
+
+聚合入口按固定层序 `L0 → L4` 执行（低开销、低可观测性优先：纯 CPU/指令/PEB → 轻量环境/查询 → 中等 API/枚举 → 重解析扫描 → 侵入/阻塞探针），层内顺序在运行期随机化。风险语义令牌（`false`）的评分会累加，累计达到 `230` 时立即返回风险令牌（`false`，分数 `255`）；高确定性探针的单项评分不低于 `230`，可单项触发风险；低/中置信度探针需组合累加触发。`None` 跳过且不计分；内部令牌校验失败或探针表超出单层容量时 fail-closed 返回 `255` 分风险令牌。全部层执行完仍未达到阈值时返回通过语义令牌（低字节为剩余累计分，仅诊断用途）；所有探针均为 `None` 时返回 `None`。
+
+> 聚合入口包含 L4 探针（如 `ptrace_traceme`、`clock_drift`、`wmf::check` 与 Windows 全模块扫描），可能存在 fork/ptrace、同步休眠、COM/临时文件或较长耗时；`unexpected_libs` 仍需调用方预先初始化基线。显式别名 `maps_suspicious` 与参数化变体 `plt_got_with_policy` 不重复注册进调度表，其余模块探针（含 `unix::maps::anonymous_rwx`）均纳入聚合。
 
 crate 始终以 `#![no_std]` 编译；需要堆分配的探针通过 `alloc` 工作。
 
@@ -231,7 +242,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 REPORT_THREADS=1 nopause=1 \
   cargo run --release -p lib-unknown-protect --example report --all-features
 
-# 稳定 TSV 模式（无耗时噪声，便于保存与跨环境 diff）
+# 稳定 TSV 模式（无耗时噪声，便于保存与跨环境 diff；schema=2 含 score 列）
 REPORT_THREADS=1 REPORT_ROUNDS=1 REPORT_FORMAT=tsv REPORT_LABEL=linux-bare nopause=1 \
   cargo run --release -p lib-unknown-protect --example report --all-features \
   > report-linux-bare.tsv

@@ -71,31 +71,38 @@ impl ScanState {
         self.examined = self.examined.saturating_add(other.examined);
     }
 
-    /// 按统一规则收尾为探针返回值。
+    /// 按统一规则收尾为带分数的探针返回值。
+    ///
+    /// - 确认风险：`Some(false)`，分数 `risk_score`；
+    /// - 仅扫描截断：`Some(false)`，分数 `truncated_score`（低分兜底）；
+    /// - 不可判定或未完成任何检查：`None`；
+    /// - 完成至少一次检查且无上述情况：`Some(true)`，分数 `risk_score`。
     #[poly]
-    pub(crate) fn finish(self) -> Option<u64> {
-        if self.risk || self.truncated {
-            Some(crate::step_token(false))
+    pub(crate) fn finish(self, risk_score: u8, truncated_score: u8) -> Option<u64> {
+        if self.risk {
+            Some(crate::step_token(false, risk_score))
+        } else if self.truncated {
+            Some(crate::step_token(false, truncated_score))
         } else if self.undecidable || self.examined == 0 {
             None
         } else {
-            Some(crate::step_token(true))
+            Some(crate::step_token(true, risk_score))
         }
     }
 
-    /// 将预算截断视为无法完整判定（`None`）的收尾规则。
+    /// 将预算截断视为无法完整判定（`None`）的带分数收尾规则。
     ///
-    /// - 确认风险：`Some(false)` 风险令牌（即使同时发生截断）；
+    /// - 确认风险：`Some(false)` 风险令牌（即使同时发生截断），分数 `risk_score`；
     /// - 预算截断、辅助数据不可判定或未完成任何检查：`None`；
-    /// - 完成至少一次检查且无上述情况：`Some(true)` 通过令牌。
+    /// - 完成至少一次检查且无上述情况：`Some(true)` 通过令牌，分数 `risk_score`。
     #[poly]
-    pub(crate) fn finish_truncation_undecidable(self) -> Option<u64> {
+    pub(crate) fn finish_truncation_undecidable(self, risk_score: u8) -> Option<u64> {
         if self.risk {
-            Some(crate::step_token(false))
+            Some(crate::step_token(false, risk_score))
         } else if self.truncated || self.undecidable || self.examined == 0 {
             None
         } else {
-            Some(crate::step_token(true))
+            Some(crate::step_token(true, risk_score))
         }
     }
 }
@@ -218,60 +225,85 @@ mod tests {
 
     #[test]
     fn scan_state_finish_semantics() {
-        assert!(ScanState::new().finish().is_none());
+        use crate::scores::TRUNCATED_SCORE;
+        const RISK: u8 = 200;
+
+        assert!(ScanState::new().finish(RISK, TRUNCATED_SCORE).is_none());
 
         let mut pass = ScanState::new();
         pass.record_examined();
-        assert!(verify(pass.finish().expect("pass token")).unwrap().0);
+        let token = pass.finish(RISK, TRUNCATED_SCORE).expect("pass token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(is_pass);
+        assert_eq!(score, RISK);
 
         let mut undecided = ScanState::new();
         undecided.record_examined();
         undecided.record_undecidable();
-        assert!(undecided.finish().is_none());
+        assert!(undecided.finish(RISK, TRUNCATED_SCORE).is_none());
 
         let mut trunc = ScanState::new();
         trunc.record_examined();
         trunc.record_truncated();
-        assert!(!verify(trunc.finish().expect("risk token")).unwrap().0);
+        let token = trunc.finish(RISK, TRUNCATED_SCORE).expect("risk token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(!is_pass);
+        assert_eq!(score, TRUNCATED_SCORE);
 
         let mut risk = ScanState::new();
         risk.record_risk();
         risk.record_undecidable();
-        assert!(!verify(risk.finish().expect("risk token")).unwrap().0);
-
-        // 截断视为不可判定的收尾规则：仅截断 -> None；risk 仍优先 -> risk token。
-        let mut pass = ScanState::new();
-        pass.record_examined();
-        assert!(
-            verify(pass.finish_truncation_undecidable().expect("pass token"))
-                .unwrap()
-                .0
-        );
-
-        let mut trunc = ScanState::new();
-        trunc.record_examined();
-        trunc.record_truncated();
-        assert!(trunc.finish_truncation_undecidable().is_none());
+        let token = risk.finish(RISK, TRUNCATED_SCORE).expect("risk token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(!is_pass);
+        assert_eq!(score, RISK);
 
         let mut risk_trunc = ScanState::new();
         risk_trunc.record_examined();
         risk_trunc.record_truncated();
         risk_trunc.record_risk();
-        assert!(
-            !verify(
-                risk_trunc
-                    .finish_truncation_undecidable()
-                    .expect("risk token")
-            )
-            .unwrap()
-            .0
-        );
+        let token = risk_trunc
+            .finish(RISK, TRUNCATED_SCORE)
+            .expect("risk token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(!is_pass);
+        assert_eq!(score, RISK);
+
+        // 截断视为不可判定的收尾规则：仅截断 -> None；risk 仍优先 -> risk token。
+        let mut pass = ScanState::new();
+        pass.record_examined();
+        let token = pass
+            .finish_truncation_undecidable(RISK)
+            .expect("pass token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(is_pass);
+        assert_eq!(score, RISK);
+
+        let mut trunc = ScanState::new();
+        trunc.record_examined();
+        trunc.record_truncated();
+        assert!(trunc.finish_truncation_undecidable(RISK).is_none());
+
+        let mut risk_trunc = ScanState::new();
+        risk_trunc.record_examined();
+        risk_trunc.record_truncated();
+        risk_trunc.record_risk();
+        let token = risk_trunc
+            .finish_truncation_undecidable(RISK)
+            .expect("risk token");
+        let (is_pass, (_, score)) = verify(token).unwrap();
+        assert!(!is_pass);
+        assert_eq!(score, RISK);
 
         let mut undecided = ScanState::new();
         undecided.record_examined();
         undecided.record_undecidable();
-        assert!(undecided.finish_truncation_undecidable().is_none());
+        assert!(undecided.finish_truncation_undecidable(RISK).is_none());
 
-        assert!(ScanState::new().finish_truncation_undecidable().is_none());
+        assert!(
+            ScanState::new()
+                .finish_truncation_undecidable(RISK)
+                .is_none()
+        );
     }
 }

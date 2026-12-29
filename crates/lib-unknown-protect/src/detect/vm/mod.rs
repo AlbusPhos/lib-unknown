@@ -8,8 +8,9 @@
 //! 环境无法安全判定，调用方不得将 `None` 当作检查通过。
 //!
 //! 探针按当前目标 OS/架构条件编译并导出：不支持的平台不会编译桩函数，也不会
-//! 出现在示例报告中。本模块不提供权重、评分、启发式阈值或聚合函数；需要组合
-//! 多个探针时，由调用方自行合并令牌并决定策略。
+//! 出现在示例报告中。各探针在 `false` 令牌摘要低字节编码 `1..=255` 的命中确定性
+//! 评分（仅在 `false` 时有意义）；模块提供 [`detect()`] 分层聚合入口（层内随机、
+//! 累计 230 分早退），顶层 [`crate::detect()`] 可跨模块统一调度。
 
 use lib_unknown_sys as _;
 
@@ -279,4 +280,317 @@ pub fn windows_vbox_ga_iso_label() -> Option<u64> {
 #[lib_unknown_polymorphism::poly]
 pub fn wine_signature() -> Option<u64> {
     wine::wine_signature()
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[allow(dead_code)]
+const CPUID_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.hypervisor_signature",
+        hypervisor_signature,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.hypervisor_leaf_consistent",
+        hypervisor_leaf_consistent,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.cpuid_vbox_hypervisor",
+        cpuid_vbox_hypervisor,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.cpuid_virtual_brand",
+        cpuid_virtual_brand,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.cpuid_identity_consistent",
+        cpuid_identity_consistent,
+    ),
+];
+
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+const INSN_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.bt_flags",
+        bt_flags,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.fprem_pc",
+        fprem_pc,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.fsin_inf",
+        fsin_inf,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.stack_overflow",
+        stack_overflow,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.x87_control_word_anomaly",
+        x87_control_word_anomaly,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.vex_three_operand",
+        vex_three_operand,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.vminss_daz",
+        vminss_daz,
+    ),
+];
+
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android"),
+    target_endian = "little"
+))]
+const AARCH64_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "vm.lse_signed_minmax",
+        lse_signed_minmax,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.arm64_dt_hypervisor",
+        arm64_dt_hypervisor,
+    ),
+];
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+const LINUX_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.env_fingerprint",
+        env_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.sysfs_hypervisor_type",
+        sysfs_hypervisor_type,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.dmi_fingerprint",
+        dmi_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.pci_virtual_device",
+        pci_virtual_device,
+    ),
+];
+
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const MACOS_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.env_fingerprint",
+        env_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.hypervisor_present",
+        hypervisor_present,
+    ),
+];
+
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+const WINDOWS_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "vm.env_fingerprint",
+        env_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.dmi_fingerprint",
+        dmi_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.pci_virtual_device",
+        pci_virtual_device,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_scsi_vbox_device",
+        windows_scsi_vbox_device,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_vbox_usb_device",
+        windows_vbox_usb_device,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_acpi_hypervisor_vendor",
+        windows_acpi_hypervisor_vendor,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_acpi_oem_fingerprint",
+        windows_acpi_oem_fingerprint,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_guest_additions_registry",
+        windows_guest_additions_registry,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_guest_additions_files",
+        windows_guest_additions_files,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.windows_mac_oui_virtualbox",
+        windows_mac_oui_virtualbox,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L3,
+        "vm.windows_storage_vbox_ident",
+        windows_storage_vbox_ident,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L3,
+        "vm.windows_vbox_shared_folder",
+        windows_vbox_shared_folder,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L3,
+        "vm.windows_vbox_ga_iso_label",
+        windows_vbox_ga_iso_label,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "vm.wine_signature",
+        wine_signature,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L4,
+        "vm.wmf_check",
+        wmf::check,
+    ),
+];
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[CPUID_PROBES, INSN_PROBES, LINUX_PROBES];
+
+#[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[CPUID_PROBES, LINUX_PROBES];
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64",
+    target_endian = "little"
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[AARCH64_PROBES, LINUX_PROBES];
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        all(target_arch = "aarch64", target_endian = "little")
+    )),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[LINUX_PROBES];
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[CPUID_PROBES, INSN_PROBES, MACOS_PROBES];
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[MACOS_PROBES];
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[CPUID_PROBES, INSN_PROBES, WINDOWS_PROBES];
+
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[CPUID_PROBES, WINDOWS_PROBES];
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[WINDOWS_PROBES];
+
+#[cfg(not(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(windows, target_arch = "x86"),
+    all(windows, target_arch = "aarch64")
+)))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[];
+
+/// 按分层顺序运行当前平台的虚拟化 / 模拟执行探针。
+///
+/// 层内顺序运行期随机化；累计风险分达到 230 时立即返回风险令牌。
+#[lib_unknown_polymorphism::poly]
+pub fn detect() -> Option<u64> {
+    crate::detect::scheduler::run_source(PROBE_TABLES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vm_probe_tables_are_valid() {
+        crate::detect::scheduler::assert_probe_tables_valid(PROBE_TABLES);
+    }
 }

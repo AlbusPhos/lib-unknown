@@ -39,7 +39,6 @@ use core::ptr;
 
 use lib_unknown_errors::{ErrType, Error, Result};
 use lib_unknown_hide::hide_bytes;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::fs;
 use lib_unknown_sys::os::win::path::WideStr;
@@ -731,9 +730,10 @@ fn claim_probe_path() -> Option<ProbeFile> {
 #[must_use]
 #[poly]
 pub fn check() -> Option<u64> {
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(check_hardware_authenticity()));
-    Some(ret)
+    Some(crate::step_token(
+        check_hardware_authenticity(),
+        crate::scores::VM_WMF_CHECK,
+    ))
 }
 
 /// 检测当前系统是否具备真实的硬件 H.264 编码能力。

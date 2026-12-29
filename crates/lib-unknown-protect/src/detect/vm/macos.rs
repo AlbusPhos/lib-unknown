@@ -135,7 +135,10 @@ pub fn hypervisor_present() -> Option<u64> {
     if vmm.is_none() && model.is_none() {
         return None;
     }
-    Some(crate::step_token(!risk))
+    Some(crate::step_token(
+        !risk,
+        crate::scores::VM_MACOS_HYPERVISOR_PRESENT,
+    ))
 }
 
 #[cfg(test)]

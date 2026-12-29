@@ -353,19 +353,19 @@ pub fn page_private() -> Option<u64> {
     let path_bytes = lib_unknown_hide::hide_bytes!(b"/proc/self/smaps\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
     let Some(outcome) = crate::detect::unix_procfs::read_limited(path, SMAPS_READ_LIMIT) else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     };
     if !outcome.is_complete() {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
     }
     let Some(regions) = parse_smaps(&outcome.bytes) else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
     };
     let self_exe = crate::detect::unix_procfs::read_self_exe();
-    Some(crate::step_token(smaps_regions_are_clean(
-        &regions,
-        self_exe.as_deref(),
-    )))
+    Some(crate::step_token(
+        smaps_regions_are_clean(&regions, self_exe.as_deref()),
+        crate::scores::HOOK_LINUX_SMAPS_PAGE_PRIVATE,
+    ))
 }
 
 #[cfg(test)]

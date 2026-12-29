@@ -88,7 +88,10 @@ pub(super) fn windows_acpi_oem_fingerprint() -> Option<u64> {
     if !saw_valid {
         return None;
     }
-    Some(crate::step_token(!hit))
+    Some(crate::step_token(
+        !hit,
+        crate::scores::VM_WINDOWS_ACPI_OEM_FINGERPRINT,
+    ))
 }
 
 #[cfg(test)]

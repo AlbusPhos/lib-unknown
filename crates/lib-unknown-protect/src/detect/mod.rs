@@ -5,6 +5,12 @@
 //! `sandbox`（`protect-sandbox`）：沙箱探针（时钟漂移、用户名/主机名不一致）；
 //! `vm`（`protect-vm`）：虚拟化 / 模拟执行与 Windows 硬件编码器探针；
 //! `hook`（`protect-hook`）：运行时 hook 与完整性探针。
+//!
+//! [`run()`] 提供跨模块分层聚合调度：固定 L0→L4 层序、层内运行期随机、风险分
+//! 累计达到 230 立即返回；各模块亦提供对应的 `detect()` 入口。
+
+/// 分层探针调度器与探针表类型。
+pub(crate) mod scheduler;
 
 /// 探针公共的无分配字节 / 宽字符串匹配与裁剪工具。
 pub(crate) mod util;
@@ -50,3 +56,43 @@ pub mod vm;
 /// 运行时 hook / 完整性探针（由 `protect-hook` 启用，`protect` 聚合默认包含）。
 #[cfg(feature = "protect-hook")]
 pub mod hook;
+
+/// 按分层顺序运行当前启用的全部探针。
+///
+/// 从低开销、低可观测性的 `L0` 开始逐层执行，层内顺序在运行期随机化；风险语义
+/// 令牌的评分会累加，累计达到 230（高确定性探针单项即可达到）时立即返回风险
+/// 令牌（`false`，分数 255），不再执行后续探针。内部令牌校验失败或探针表溢出
+/// 同样 fail-closed 返回 255 分风险令牌。
+///
+/// 全部层执行完且未达到阈值时返回通过语义令牌（`true`，低字节携带剩余累计分，
+/// 仅诊断用途）；若所有探针均返回 `None`，返回 `None`。
+#[cfg(any(
+    feature = "protect-dbg",
+    feature = "protect-sandbox",
+    feature = "protect-vm",
+    feature = "protect-hook"
+))]
+#[lib_unknown_polymorphism::poly]
+pub fn run() -> Option<u64> {
+    #[cfg(feature = "protect-dbg")]
+    let dbg_source = Some(dbg::PROBE_TABLES);
+    #[cfg(not(feature = "protect-dbg"))]
+    let dbg_source: Option<scheduler::ProbeSource> = None;
+
+    #[cfg(feature = "protect-sandbox")]
+    let sandbox_source = Some(sandbox::PROBE_TABLES);
+    #[cfg(not(feature = "protect-sandbox"))]
+    let sandbox_source: Option<scheduler::ProbeSource> = None;
+
+    #[cfg(feature = "protect-vm")]
+    let vm_source = Some(vm::PROBE_TABLES);
+    #[cfg(not(feature = "protect-vm"))]
+    let vm_source: Option<scheduler::ProbeSource> = None;
+
+    #[cfg(feature = "protect-hook")]
+    let hook_source = Some(hook::PROBE_TABLES);
+    #[cfg(not(feature = "protect-hook"))]
+    let hook_source: Option<scheduler::ProbeSource> = None;
+
+    scheduler::run_sources(&[dbg_source, sandbox_source, vm_source, hook_source])
+}

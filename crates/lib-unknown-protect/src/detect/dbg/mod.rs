@@ -1,9 +1,10 @@
 //! 反调试探针。
 //!
 //! 每个探针独立返回 `Option<u64>`：`Some(token)` 为 `lib-unknown-opaque` 的不透明谓词令牌，
-//! 经校验后布尔值为 `true` 表示检查通过、无风险，`false` 表示命中风险；
+//! 经校验后布尔值为 `true` 表示检查通过、无风险，`false` 表示命中风险，摘要低字节给出
+//! `1..=255` 的命中确定性评分（仅在 `false` 时有意义）；
 //! `None` 表示当前环境无法判定，调用方不应把 `None` 当作「检查通过」。
-//! 本模块不提供聚合入口。平台实现按目标自动选择：
+//! 本模块提供 [`detect()`] 分层聚合入口（层内随机、累计 230 分早退）。平台实现按目标自动选择：
 //!
 //! - Linux / Android 受支持架构：`TracerPid`、`wchan`、可疑映射库、注入环境变量；
 //!   `ptrace` 探针需要 fork 子进程并要求单线程启动阶段，需单独调用；
@@ -34,26 +35,6 @@
     )
 ))]
 use lib_unknown_hide::hide_bytes;
-#[cfg(all(
-    unix,
-    any(
-        all(
-            any(target_os = "linux", target_os = "android"),
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64",
-                target_arch = "riscv64",
-                target_arch = "loongarch64"
-            )
-        ),
-        all(
-            target_os = "macos",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )
-    )
-))]
-use lib_unknown_opaque::opaque_true;
 #[cfg(all(
     unix,
     any(
@@ -196,12 +177,12 @@ pub fn env() -> Option<u64> {
         &hide_bytes!(b"_JAVA_OPTIONS")[..],
         &hide_bytes!(b"QEMU_SET_ENV")[..],
     ];
-    let mut ret = opaque_true!();
+    let mut ret = crate::scored_base(crate::scores::DBG_ENV);
     let mut decided = false;
     for name in names {
         if let Some(set) = is_set(name) {
             decided = true;
-            crate::merge_token(&mut ret, crate::step_token(!set));
+            crate::merge_step(&mut ret, !set);
         }
     }
     if decided { Some(ret) } else { None }
@@ -247,8 +228,177 @@ fn env_injection_enabled(
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+const LINUX_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(crate::detect::scheduler::L1, "dbg.env", env),
+    crate::detect::scheduler::ProbeEntry::new(crate::detect::scheduler::L1, "dbg.wchan", wchan),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "dbg.suspicious_dylibs",
+        suspicious_dylibs,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.tracer_pid",
+        tracer_pid,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L4,
+        "dbg.ptrace_traceme",
+        ptrace_traceme,
+    ),
+];
+
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const MACOS_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(crate::detect::scheduler::L1, "dbg.env", env),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L1,
+        "dbg.sysctl_ptrace",
+        sysctl_ptrace,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.suspicious_dylibs",
+        suspicious_dylibs,
+    ),
+];
+
+#[cfg(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+const WINDOWS_COMMON_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.is_debugger_present",
+        is_debugger_present,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.remote_debugger_present",
+        remote_debugger_present,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.debug_port",
+        debug_port,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.debug_object",
+        debug_object,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.debug_flags",
+        debug_flags,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "dbg.peb_being_debugged",
+        peb_being_debugged,
+    ),
+];
+
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "x86")))]
+const WINDOWS_X86_EXTRA_PROBES: &[crate::detect::scheduler::ProbeEntry] =
+    &[crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L0,
+        "dbg.peb_nt_global_flag",
+        peb_nt_global_flag,
+    )];
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+const WINDOWS_X64_EXTRA_PROBES: &[crate::detect::scheduler::ProbeEntry] =
+    &[crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "dbg.hardware_breakpoints",
+        hardware_breakpoints,
+    )];
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    )
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[LINUX_PROBES];
+
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[MACOS_PROBES];
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[
+    WINDOWS_COMMON_PROBES,
+    WINDOWS_X86_EXTRA_PROBES,
+    WINDOWS_X64_EXTRA_PROBES,
+];
+
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource =
+    &[WINDOWS_COMMON_PROBES, WINDOWS_X86_EXTRA_PROBES];
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[WINDOWS_COMMON_PROBES];
+
+#[cfg(not(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64"),
+    all(windows, target_arch = "x86"),
+    all(windows, target_arch = "aarch64")
+)))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[];
+
+/// 按分层顺序运行当前平台的反调试探针。
+///
+/// 层内顺序运行期随机化；累计风险分达到 230 时立即返回风险令牌。
+#[lib_unknown_polymorphism::poly]
+pub fn detect() -> Option<u64> {
+    crate::detect::scheduler::run_source(PROBE_TABLES)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn dbg_probe_tables_are_valid() {
+        crate::detect::scheduler::assert_probe_tables_valid(PROBE_TABLES);
+    }
+
     #[cfg(all(
         unix,
         any(

@@ -237,7 +237,7 @@ mod probe {
 pub fn lse_signed_minmax() -> Option<u64> {
     probe::supported()
         .then(probe::semantics_ok)
-        .map(crate::step_token)
+        .map(|pass| crate::step_token(pass, crate::scores::VM_INSN_AARCH64_LSE_SIGNED_MINMAX))
 }
 
 #[cfg(test)]

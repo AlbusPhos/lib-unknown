@@ -9,7 +9,8 @@
 //! 每个探针返回 `Option<u64>`：`Some(token)` 为不透明谓词令牌，校验为
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
 //! 时钟漂移探针两轮窗口各自最多尝试 3 次；仅当某一轮全部尝试均无法判定时
-//! 返回 `None`（不会把采样失败误报为风险或通过）。
+//! 返回 `None`（不会把采样失败误报为风险或通过）。模块提供 [`detect()`] 分层
+//! 聚合入口（`clock_drift` 位于最末 L4 层）。
 //!
 //! # 平台支持
 //!
@@ -295,10 +296,13 @@ mod imp {
 
         let first = measure_sleep_round(1, t1)?;
         if !first {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, crate::scores::SANDBOX_CLOCK_DRIFT));
         }
         let second = measure_sleep_round(3, t2)?;
-        Some(crate::step_token(second))
+        Some(crate::step_token(
+            second,
+            crate::scores::SANDBOX_CLOCK_DRIFT,
+        ))
     }
 
     #[cfg(test)]
@@ -515,3 +519,98 @@ mod imp {
     )
 ))]
 pub use imp::clock_drift;
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+const SANDBOX_PROBES: &[crate::detect::scheduler::ProbeEntry] = &[
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L2,
+        "sandbox.env_identity_mismatch",
+        env_identity_mismatch,
+    ),
+    crate::detect::scheduler::ProbeEntry::new(
+        crate::detect::scheduler::L4,
+        "sandbox.clock_drift",
+        clock_drift,
+    ),
+];
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[SANDBOX_PROBES];
+
+#[cfg(not(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        windows,
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    )
+)))]
+pub(crate) const PROBE_TABLES: crate::detect::scheduler::ProbeSource = &[];
+
+/// 按分层顺序运行当前平台的沙箱探针。
+///
+/// 层内顺序运行期随机化；累计风险分达到 230 时立即返回风险令牌。
+#[lib_unknown_polymorphism::poly]
+pub fn detect() -> Option<u64> {
+    crate::detect::scheduler::run_source(PROBE_TABLES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_probe_tables_are_valid() {
+        crate::detect::scheduler::assert_probe_tables_valid(PROBE_TABLES);
+    }
+}

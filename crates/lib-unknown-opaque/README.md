@@ -11,7 +11,7 @@
 
 `lib-unknown-opaque` 是 [`lib-unknown`](https://crates.io/crates/lib-unknown) 的不透明谓词子 crate，可在完整 `#![no_std]` 环境下工作（启用门面 `"opaque"` feature 时经 `lib_unknown::opaque` 导出）。
 
-每个 `opaque_*!` 宏在编译期通过 `const_random!` 与 `poly_branch!` 随机选取一条数学恒真或恒假谓词分支，返回带校验头和滚动 nonce 掩码的 `u64` 令牌；调用方再经 `verify` 或 `verify_with` 系列函数还原布尔结果并完成抗优化分发，防止静态分析或编译器轻易将条件折叠为常量。另可经 `token_and` / `token_or` 在不短路的情况下聚合一组令牌的布尔结果，再统一还原。
+每个 `opaque_*!` 宏在编译期通过 `const_random!` 与 `poly_branch!` 随机选取一条数学恒真或恒假谓词分支，返回带校验头和滚动 nonce 掩码的 `u64` 令牌；调用方再经 `verify` 或 `verify_with` 系列函数还原布尔结果并完成抗优化分发，防止静态分析或编译器轻易将条件折叠为常量。另可经 `token_and` / `token_or` 在不短路的情况下聚合一组令牌的布尔结果，再统一还原，或经 `token_not` 在保留摘要的前提下对单个令牌取反。
 
 ## 快速开始
 
@@ -58,6 +58,7 @@ fn main() {
 |:--------------|:---------|
 | `verify(r)` | 解码并校验掩码令牌，返回 `Result<(bool, (u8, u8))>`：首项为布尔值，次项为 `mask` 输入的 16 位摘要 `(o 全字折叠高 8 位, o 原始低 8 位)`；校验头遭篡改时返回 `ErrType::DataTampered`。只关心结果时用 `.0` 取布尔值 |
 | `token_and(&[u64])` / `token_or(&[u64])` | 对一组令牌归约求与 / 或并重新签发聚合令牌：逐一校验全部令牌（布尔维度不短路），摘要逐字节异或累积；空切片返回 `ErrType::EmptyInput`，任一令牌被篡改则于首个失败处返回 `ErrType::DataTampered` |
+| `token_not(r)` | 对令牌执行逻辑取反并重新签发，保留原始 16 位摘要 `(fold8, low8)`；输入令牌校验失败返回 `ErrType::DataTampered` |
 | `verify_with_true` / `verify_with_false` | 单分支校验分发（校验失败则进入自旋阻断，防止攻击者篡改令牌跳过判断） |
 | `verify_with(r, i, tf, ff)` | 同构双分支校验分发，依据还原的布尔值调用 `tf` 或 `ff` |
 | `cfg_if!` / `cfg_match!` | 基于函数指针表的抗优化运行时分发宏（支持非 `Copy` 捕获值） |

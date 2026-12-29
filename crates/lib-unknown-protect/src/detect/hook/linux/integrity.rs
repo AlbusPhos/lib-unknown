@@ -110,10 +110,10 @@ mod imp {
         seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_1234_5678
     }
 
-    /// 把布尔判定结果编码为不透明谓词令牌。
+    /// 把布尔判定结果编码为带分数的令牌。
     #[poly]
-    fn encode_pass(pass: bool) -> u64 {
-        crate::step_token(pass)
+    fn encode_pass(pass: bool, score: u8) -> u64 {
+        crate::step_token(pass, score)
     }
 
     /// 全可执行段 diff 单次允许读取的 ELF 文件上限。
@@ -494,13 +494,15 @@ mod imp {
     /// Linux / Android 有界全可执行段磁盘↔内存 diff。
     #[poly]
     pub(super) fn text_integrity_linux() -> Option<u64> {
+        use crate::scores::{FAIL_CLOSED_SCORE, HOOK_LINUX_TEXT_INTEGRITY, TRUNCATED_SCORE};
+
         let Some(maps) = read_self_maps() else {
-            // 核心 /proc/self/maps 视图不可读/畸形/超限：按风险编码。
-            return Some(encode_pass(false));
+            // 核心 /proc/self/maps 视图不可读/畸形/超限：按 fail-closed 低分编码。
+            return Some(encode_pass(false, FAIL_CLOSED_SCORE));
         };
         let (modules, overflow) = collect_executable_modules(&maps);
         if overflow {
-            return Some(encode_pass(false));
+            return Some(encode_pass(false, TRUNCATED_SCORE));
         }
         let mem = ProcMem::open_self()?;
         let mut inconclusive = false;
@@ -515,12 +517,17 @@ mod imp {
                 &mut total_compared,
             ) {
                 DiffOutcome::Clean => compared_any = true,
-                DiffOutcome::Risk | DiffOutcome::Truncated => return Some(encode_pass(false)),
+                DiffOutcome::Risk => {
+                    return Some(encode_pass(false, HOOK_LINUX_TEXT_INTEGRITY));
+                }
+                DiffOutcome::Truncated => {
+                    return Some(encode_pass(false, TRUNCATED_SCORE));
+                }
                 DiffOutcome::Undecidable => inconclusive = true,
             }
         }
         if compared_any && !inconclusive {
-            Some(encode_pass(true))
+            Some(encode_pass(true, HOOK_LINUX_TEXT_INTEGRITY))
         } else {
             None
         }
@@ -557,20 +564,24 @@ mod imp {
     /// Linux / Android 上的自身序言探针实现。
     #[poly]
     pub(super) fn prologue_self_linux() -> Option<u64> {
+        use crate::scores::{FAIL_CLOSED_SCORE, HOOK_LINUX_PROLOGUE_SELF};
+
         let Some(maps) = read_self_maps() else {
-            return Some(encode_pass(false));
+            return Some(encode_pass(false, FAIL_CLOSED_SCORE));
         };
         let canary: fn(u64) -> u64 = core::hint::black_box(self_canary);
         let addr = canary as usize;
         let pass = prologue_at(addr, &maps)?;
-        Some(encode_pass(pass))
+        Some(encode_pass(pass, HOOK_LINUX_PROLOGUE_SELF))
     }
 
     /// 逐个解析关键系统库函数并比较序言；任一函数无法判定时返回 `None`。
     #[poly]
     pub(super) fn prologue_libs_linux() -> Option<u64> {
+        use crate::scores::{FAIL_CLOSED_SCORE, HOOK_LINUX_PROLOGUE_LIBS};
+
         let Some(maps) = read_self_maps() else {
-            return Some(encode_pass(false));
+            return Some(encode_pass(false, FAIL_CLOSED_SCORE));
         };
 
         type CloseFn = unsafe extern "C" fn(c_int) -> c_int;
@@ -593,10 +604,10 @@ mod imp {
             let addr = addr?;
             let matches = prologue_at(addr, &maps)?;
             if !matches {
-                return Some(encode_pass(false));
+                return Some(encode_pass(false, HOOK_LINUX_PROLOGUE_LIBS));
             }
         }
-        Some(encode_pass(true))
+        Some(encode_pass(true, HOOK_LINUX_PROLOGUE_LIBS))
     }
 
     #[cfg(test)]

@@ -22,9 +22,15 @@ pub fn named_pages() -> Option<u64> {
         return maps::core_failure();
     };
     if maps::has_named_pages(&scanned.regions) {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(
+            false,
+            crate::scores::HOOK_ANDROID_NAMED_PAGES,
+        ));
     }
-    Some(crate::step_token(true))
+    Some(crate::step_token(
+        true,
+        crate::scores::HOOK_ANDROID_NAMED_PAGES,
+    ))
 }
 
 /// 检测 `/proc/self/maps` 中的框架关键词、匿名 rwx、`memfd:`、`(deleted)` 与命名页。
@@ -35,9 +41,15 @@ pub fn maps_features() -> Option<u64> {
         return maps::core_failure();
     };
     if maps::has_maps_features(&scanned.regions, scanned.own_exe.as_deref()) {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(
+            false,
+            crate::scores::HOOK_ANDROID_MAPS_FEATURES,
+        ));
     }
-    Some(crate::step_token(true))
+    Some(crate::step_token(
+        true,
+        crate::scores::HOOK_ANDROID_MAPS_FEATURES,
+    ))
 }
 
 #[cfg(test)]

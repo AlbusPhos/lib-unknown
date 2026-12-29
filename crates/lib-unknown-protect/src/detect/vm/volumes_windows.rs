@@ -168,7 +168,10 @@ pub(super) fn vbox_shared_folder() -> Option<u64> {
             }
         }
     }
-    Some(crate::step_token(!hit))
+    Some(crate::step_token(
+        !hit,
+        crate::scores::VM_WINDOWS_VBOX_SHARED_FOLDER,
+    ))
 }
 
 /// 检查 Windows 是否存在卷标以 `VBox_GAs_` 开头的 CD-ROM（Guest Additions ISO）。
@@ -219,7 +222,10 @@ pub(super) fn vbox_ga_iso_label() -> Option<u64> {
             }
         }
     }
-    Some(crate::step_token(!hit))
+    Some(crate::step_token(
+        !hit,
+        crate::scores::VM_WINDOWS_VBOX_GA_ISO_LABEL,
+    ))
 }
 
 #[cfg(test)]

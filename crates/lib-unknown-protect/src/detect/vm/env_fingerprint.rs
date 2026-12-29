@@ -169,9 +169,9 @@ pub fn env_fingerprint() -> Option<u64> {
         );
     }
     if risk {
-        Some(crate::step_token(false))
+        Some(crate::step_token(false, crate::scores::VM_ENV_FINGERPRINT))
     } else if saw_value && !undecidable {
-        Some(crate::step_token(true))
+        Some(crate::step_token(true, crate::scores::VM_ENV_FINGERPRINT))
     } else {
         None
     }

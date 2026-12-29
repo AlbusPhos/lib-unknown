@@ -130,9 +130,10 @@ pub fn bt_flags() -> Option<u64> {
         return None;
     }
     let (lahf, overflow) = read_flags_after_add_bt();
-    Some(crate::step_token(matches_native_fingerprint(
-        lahf, overflow,
-    )))
+    Some(crate::step_token(
+        matches_native_fingerprint(lahf, overflow),
+        crate::scores::VM_INSN_BT_FLAGS,
+    ))
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -159,14 +160,20 @@ mod tests {
     #[test]
     fn classifier_maps_to_verifiable_token() {
         assert!(
-            verify(crate::step_token(matches_native_fingerprint(0x12, 0)))
-                .unwrap()
-                .0
+            verify(crate::step_token(
+                matches_native_fingerprint(0x12, 0),
+                crate::scores::VM_INSN_BT_FLAGS
+            ))
+            .unwrap()
+            .0
         );
         assert!(
-            !verify(crate::step_token(matches_native_fingerprint(0x02, 0)))
-                .unwrap()
-                .0
+            !verify(crate::step_token(
+                matches_native_fingerprint(0x02, 0),
+                crate::scores::VM_INSN_BT_FLAGS
+            ))
+            .unwrap()
+            .0
         );
     }
 

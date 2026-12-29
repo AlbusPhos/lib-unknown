@@ -320,6 +320,7 @@ pub(super) fn windows_guest_additions_registry() -> Option<u64> {
     };
     Some(crate::step_token(
         !(service_hit || product_hit || uninstall_hit),
+        crate::scores::VM_GUEST_ADDITIONS_REGISTRY,
     ))
 }
 
@@ -453,7 +454,10 @@ pub(super) fn windows_guest_additions_files() -> Option<u64> {
             get_last_error,
         )?
     };
-    Some(crate::step_token(!hit))
+    Some(crate::step_token(
+        !hit,
+        crate::scores::VM_GUEST_ADDITIONS_FILES,
+    ))
 }
 
 #[cfg(test)]

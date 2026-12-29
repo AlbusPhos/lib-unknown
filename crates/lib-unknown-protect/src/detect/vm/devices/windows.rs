@@ -326,7 +326,7 @@ unsafe fn query_device_id_list(
 
 /// 解析 CfgMgr32 导出、枚举指定 filter 并应用规则。
 #[poly]
-fn enumerate_device_rule(filter: &[u16], rule: DeviceIdRule) -> Option<u64> {
+fn enumerate_device_rule(filter: &[u16], rule: DeviceIdRule, score: u8) -> Option<u64> {
     // SAFETY: `CmGetDeviceIdListSizeWFn` 与 cfgmgr32!CM_Get_Device_ID_List_SizeW
     // 的 system ABI 签名一致。
     let get_size: CmGetDeviceIdListSizeWFn =
@@ -339,7 +339,7 @@ fn enumerate_device_rule(filter: &[u16], rule: DeviceIdRule) -> Option<u64> {
     // 枚举器序列。
     let list = unsafe { query_device_id_list(get_size, get_list, filter) }?;
     let hit = device_id_list_has_match(&list, rule)?;
-    Some(crate::step_token(!hit))
+    Some(crate::step_token(!hit, score))
 }
 
 /// 通过 CfgMgr32 枚举当前存在的 PCI 设备并匹配已知虚拟设备 ID。
@@ -350,7 +350,11 @@ fn enumerate_device_rule(filter: &[u16], rule: DeviceIdRule) -> Option<u64> {
 #[poly]
 pub(super) fn pci_virtual_device() -> Option<u64> {
     let filter = pci_filter();
-    enumerate_device_rule(&filter, DeviceIdRule::Pci)
+    enumerate_device_rule(
+        &filter,
+        DeviceIdRule::Pci,
+        crate::scores::VM_PCI_VIRTUAL_DEVICE,
+    )
 }
 
 /// 通过 CfgMgr32 枚举当前存在的 SCSI 设备并匹配 VirtualBox 磁盘/光驱 ID。
@@ -361,7 +365,11 @@ pub(super) fn pci_virtual_device() -> Option<u64> {
 #[poly]
 pub(super) fn scsi_vbox_device() -> Option<u64> {
     let filter = scsi_filter();
-    enumerate_device_rule(&filter, DeviceIdRule::ScsiVirtualBox)
+    enumerate_device_rule(
+        &filter,
+        DeviceIdRule::ScsiVirtualBox,
+        crate::scores::VM_WINDOWS_SCSI_VBOX_DEVICE,
+    )
 }
 
 /// 通过 CfgMgr32 枚举当前存在的 USB 设备并匹配 VirtualBox vendor `80EE`。
@@ -371,7 +379,11 @@ pub(super) fn scsi_vbox_device() -> Option<u64> {
 #[poly]
 pub(super) fn vbox_usb_device() -> Option<u64> {
     let filter = usb_filter();
-    enumerate_device_rule(&filter, DeviceIdRule::UsbVirtualBox)
+    enumerate_device_rule(
+        &filter,
+        DeviceIdRule::UsbVirtualBox,
+        crate::scores::VM_WINDOWS_VBOX_USB_DEVICE,
+    )
 }
 
 /// `IOCTL_STORAGE_QUERY_PROPERTY` 控制码。
@@ -610,9 +622,15 @@ pub(super) fn storage_vbox_ident() -> Option<u64> {
         )
     }?;
     if hit_disk || hit_cdrom {
-        Some(crate::step_token(false))
+        Some(crate::step_token(
+            false,
+            crate::scores::VM_WINDOWS_STORAGE_VBOX_IDENT,
+        ))
     } else if saw_disk || saw_cdrom {
-        Some(crate::step_token(true))
+        Some(crate::step_token(
+            true,
+            crate::scores::VM_WINDOWS_STORAGE_VBOX_IDENT,
+        ))
     } else {
         None
     }

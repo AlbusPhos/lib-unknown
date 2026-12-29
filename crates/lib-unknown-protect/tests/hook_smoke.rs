@@ -46,6 +46,18 @@ fn assert_patch_info_fields(info: PatchInfo) {
 type ProbeCase = (&'static str, fn() -> Option<u64>);
 
 #[test]
+// [SMOKE] 仅验证聚合入口可调用且令牌可校验，不验证检测语义。
+fn smoke_hook_aggregate_detect_returns_none_or_valid_token() {
+    if let Some(token) = lib_unknown_protect::detect::hook::detect() {
+        let (pass, (_, score)) =
+            verify(token).expect("hook::detect returned a token that failed verification");
+        if !pass {
+            assert!(score > 0, "risk token must carry a positive score");
+        }
+    }
+}
+
+#[test]
 // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
 fn smoke_hook_probes_return_none_or_valid_tokens() {
     let mut probes: Vec<ProbeCase> = Vec::new();
@@ -171,10 +183,11 @@ fn smoke_hook_probes_return_none_or_valid_tokens() {
 
     for (name, probe) in probes {
         if let Some(token) = probe() {
-            assert!(
-                verify(token).is_ok(),
-                "{name} returned a token that failed verification"
-            );
+            let (pass, (_, score)) = verify(token)
+                .unwrap_or_else(|_| panic!("{name} returned a token that failed verification"));
+            if !pass {
+                assert!(score > 0, "{name} risk token must carry a positive score");
+            }
         }
     }
 }

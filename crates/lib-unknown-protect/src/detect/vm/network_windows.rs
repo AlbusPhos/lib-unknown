@@ -130,7 +130,10 @@ pub(super) fn mac_oui_virtualbox() -> Option<u64> {
     let mut status =
         unsafe { get_adapters(AF_UNSPEC, 0, ptr::null_mut(), ptr::null_mut(), &mut size) };
     if status == ERROR_NO_DATA {
-        return Some(crate::step_token(true));
+        return Some(crate::step_token(
+            true,
+            crate::scores::VM_WINDOWS_MAC_OUI_VIRTUALBOX,
+        ));
     }
     let mut attempt = 0usize;
     while attempt < 2 {
@@ -168,10 +171,16 @@ pub(super) fn mac_oui_virtualbox() -> Option<u64> {
             let bytes =
                 unsafe { core::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), written) };
             let hit = evaluate_adapter_buffer(bytes)?;
-            return Some(crate::step_token(!hit));
+            return Some(crate::step_token(
+                !hit,
+                crate::scores::VM_WINDOWS_MAC_OUI_VIRTUALBOX,
+            ));
         }
         if status == ERROR_NO_DATA {
-            return Some(crate::step_token(true));
+            return Some(crate::step_token(
+                true,
+                crate::scores::VM_WINDOWS_MAC_OUI_VIRTUALBOX,
+            ));
         }
         if status == ERROR_BUFFER_OVERFLOW && attempt == 0 {
             size = written_size;

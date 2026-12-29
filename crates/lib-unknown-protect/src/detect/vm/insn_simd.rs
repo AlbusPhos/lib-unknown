@@ -136,7 +136,10 @@ pub fn vex_three_operand() -> Option<u64> {
     if !avx_available() {
         return None;
     }
-    Some(crate::step_token(vex_addss_is_correct(run_vex_vaddss())))
+    Some(crate::step_token(
+        vex_addss_is_correct(run_vex_vaddss()),
+        crate::scores::VM_INSN_SIMD_VEX_THREE_OPERAND,
+    ))
 }
 
 /// 检查 `VMINSS` 在 MXCSR.DAZ 置位时是否正确处理 denormal 输入。
@@ -154,7 +157,10 @@ pub fn vminss_daz() -> Option<u64> {
     if !avx_available() {
         return None;
     }
-    Some(crate::step_token(vminss_daz_is_correct(run_vminss_daz())))
+    Some(crate::step_token(
+        vminss_daz_is_correct(run_vminss_daz()),
+        crate::scores::VM_INSN_SIMD_VMINSS_DAZ,
+    ))
 }
 
 #[cfg(test)]

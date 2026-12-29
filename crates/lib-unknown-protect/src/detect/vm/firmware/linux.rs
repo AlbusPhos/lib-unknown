@@ -249,7 +249,10 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
         board_vendor,
     };
 
-    Some(crate::step_token(!classify(&fields)))
+    Some(crate::step_token(
+        !classify(&fields),
+        crate::scores::VM_DMI_FINGERPRINT,
+    ))
 }
 
 #[cfg(test)]

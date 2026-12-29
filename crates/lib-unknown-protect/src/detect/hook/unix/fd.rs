@@ -185,45 +185,46 @@ mod imp {
     #[poly]
     pub(super) fn probe() -> Option<u64> {
         use super::super::super::contracts::ScanState;
+        use crate::scores::{HOOK_UNIX_FD, TRUNCATED_SCORE};
 
         const MAX_FD_ENTRIES: usize = 65_536;
 
         let mut state = ScanState::new();
         let Ok(mut entries) = fs::read_dir(c"/proc/self/fd") else {
             state.record_truncated();
-            return state.finish();
+            return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
         };
         let prefix = b"/proc/self/fd/";
         let mut count = 0usize;
         while let Some(entry) = entries.next() {
             let Ok(entry) = entry else {
                 state.record_truncated();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             };
             count = count.saturating_add(1);
             if count > MAX_FD_ENTRIES {
                 state.record_truncated();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             }
             let name = entry.file_name().to_bytes();
             // /proc/self/fd 仅包含十进制 fd 编号；异常条目视为核心视图畸形。
             if name.is_empty() || name.len() > 20 || !name.iter().all(|&byte| byte.is_ascii_digit())
             {
                 state.record_truncated();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             }
             let mut path = [0u8; 64];
             let path_len = prefix.len() + name.len();
             if path_len + 1 > path.len() {
                 state.record_truncated();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             }
             path[..prefix.len()].copy_from_slice(prefix);
             path[prefix.len()..path_len].copy_from_slice(name);
             path[path_len] = 0;
             let Some(c_path) = CStr::from_bytes_with_nul(&path[..=path_len]).ok() else {
                 state.record_truncated();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             };
             let mut target = [0u8; 1024];
             let len = match readlink_entry(c_path, &mut target) {
@@ -241,10 +242,10 @@ mod imp {
             state.record_examined();
             if fd_target_is_suspicious(&target[..len]) {
                 state.record_risk();
-                return state.finish();
+                return state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE);
             }
         }
-        state.finish()
+        state.finish(HOOK_UNIX_FD, TRUNCATED_SCORE)
     }
 }
 

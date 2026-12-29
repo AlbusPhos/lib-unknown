@@ -128,7 +128,7 @@ fn pci_virtual_device_in(root: &CStr) -> Option<u64> {
         }
         scanned += 1;
         if scanned > MAX_PCI_DEVICES {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, crate::scores::TRUNCATED_SCORE));
         }
 
         let dir = entry.path();
@@ -142,12 +142,18 @@ fn pci_virtual_device_in(root: &CStr) -> Option<u64> {
 
         saw_any_device = true;
         if is_virtual_pci_device(vendor, device) {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(
+                false,
+                crate::scores::VM_PCI_VIRTUAL_DEVICE,
+            ));
         }
     }
 
     if saw_any_device {
-        Some(crate::step_token(true))
+        Some(crate::step_token(
+            true,
+            crate::scores::VM_PCI_VIRTUAL_DEVICE,
+        ))
     } else {
         None
     }

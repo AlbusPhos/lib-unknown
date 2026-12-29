@@ -7,7 +7,7 @@
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
 //!
 //! [`ptrace_traceme`] 会 fork 子进程并要求单线程启动阶段，需单独调用。
-//! 本模块不提供聚合入口，调用方不应把 `None` 当作「检查通过」。
+//! 模块聚合入口见父模块 [`detect()`](super::detect)，调用方不应把 `None` 当作「检查通过」。
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,7 +15,6 @@ use core::ffi::CStr;
 
 use lib_unknown_hide::hide_bytes;
 use lib_unknown_lock::Mutex;
-use lib_unknown_opaque::opaque_true;
 use lib_unknown_polymorphism::poly;
 use lib_unknown_sys::os::unix::process::{exit, fork, getpid, ptrace, wait4};
 use lib_unknown_sys::syscall::flags::ptrace_req;
@@ -187,9 +186,12 @@ fn any_thread_traced() -> Option<bool> {
 /// 或核心 `/proc` 视图不可用/畸形/超限（按风险编码）。
 #[poly]
 pub fn tracer_pid() -> Option<u64> {
+    use crate::scores::{DBG_TRACER_PID, FAIL_CLOSED_SCORE};
+
     match any_thread_traced() {
-        Some(false) => Some(crate::step_token(true)),
-        Some(true) | None => Some(crate::step_token(false)),
+        Some(false) => Some(crate::step_token(true, DBG_TRACER_PID)),
+        Some(true) => Some(crate::step_token(false, DBG_TRACER_PID)),
+        None => Some(crate::step_token(false, FAIL_CLOSED_SCORE)),
     }
 }
 
@@ -212,34 +214,36 @@ fn thread_count() -> Option<usize> {
 /// `false` 表示发现 `ptrace_stop` 或核心视图不可用/超限/畸形（按风险编码）。
 #[poly]
 pub fn wchan() -> Option<u64> {
+    use crate::scores::{DBG_WCHAN, FAIL_CLOSED_SCORE};
+
     const MAX_TASKS: usize = 4096;
     let mut entries = lib_unknown_sys::fs::read_dir(c"/proc/self/task").ok()?;
     let mut count = 0usize;
     let mut risky = false;
     while let Some(entry) = entries.next() {
         let Ok(entry) = entry else {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         };
         count += 1;
         if count > MAX_TASKS {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         }
         let tid = entry.file_name().to_bytes();
         if tid.is_empty() || !tid.iter().all(|byte| byte.is_ascii_digit()) {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         }
         let Some(path) = task_file_path(tid, b"wchan") else {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         };
         let Some(c_path) = CStr::from_bytes_with_nul(&path).ok() else {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         };
         // 任务退出竞态：跳过该条目；仍读到至少一个线程才能给通过。
         let Some(outcome) = read_limited(c_path, 128) else {
             continue;
         };
         if !outcome.is_complete() {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
         }
         let text = String::from_utf8_lossy(&outcome.bytes);
         let wchan = text.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
@@ -249,9 +253,9 @@ pub fn wchan() -> Option<u64> {
         }
     }
     if count == 0 {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
     }
-    Some(crate::step_token(!risky))
+    Some(crate::step_token(!risky, DBG_WCHAN))
 }
 
 /// 从单行 `/proc/self/maps` 中提取用于关键字匹配的路径 basename。
@@ -319,21 +323,21 @@ fn map_line_is_suspicious(line: &[u8]) -> bool {
 /// `None`（无法判定），不返回通过令牌。
 #[poly]
 pub fn suspicious_dylibs() -> Option<u64> {
+    use crate::scores::{DBG_SUSPICIOUS_DYLIBS, FAIL_CLOSED_SCORE};
+
     let path_bytes = hide_bytes!(b"/proc/self/maps\0");
     let path = CStr::from_bytes_with_nul(&path_bytes).ok()?;
     let Some(outcome) = read_limited(path, 512 * 1024) else {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
     };
     if !outcome.is_complete() || outcome.bytes.is_empty() {
-        return Some(crate::step_token(false));
+        return Some(crate::step_token(false, FAIL_CLOSED_SCORE));
     }
     let suspicious = outcome
         .bytes
         .split(|&byte| byte == b'\n')
         .any(map_line_is_suspicious);
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(!suspicious));
-    Some(ret)
+    Some(crate::step_token(!suspicious, DBG_SUSPICIOUS_DYLIBS))
 }
 
 /// 把 `PTRACE_SEIZE` 失败的 errno 映射为非零子进程退出码。
@@ -403,10 +407,15 @@ pub fn ptrace_traceme() -> Option<u64> {
     let _guard = CHECK_LOCK.try_lock()?;
 
     // 已附着调试器（任意线程 TracerPid != 0）优先判为风险；核心视图不可用
-    // 按风险编码。
+    // 按 fail-closed 低分编码。
     match any_thread_traced() {
         Some(false) => {}
-        Some(true) | None => return Some(crate::step_token(false)),
+        Some(true) => {
+            return Some(crate::step_token(false, crate::scores::DBG_PTRACE_TRACEME));
+        }
+        None => {
+            return Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE));
+        }
     }
 
     // 无效 PID 的 PEEKTEXT 在未被跟踪时应返回 ESRCH；异常成功说明 ptrace
@@ -416,7 +425,12 @@ pub fn ptrace_traceme() -> Option<u64> {
     match unsafe { ptrace(ptrace_req::PTRACE_PEEKTEXT, -1, 0, 0) } {
         Err(error) if errno(&error) == ESRCH => {}
         Err(_) => return None,
-        Ok(_) => return Some(crate::step_token(false)),
+        Ok(_) => {
+            return Some(crate::step_token(
+                false,
+                crate::scores::DBG_PTRACE_ABI_ANOMALY,
+            ));
+        }
     }
 
     // 多线程进程中 fork 只复制调用线程；无法确认恰好单线程时不做判定。
@@ -530,9 +544,7 @@ pub fn ptrace_traceme() -> Option<u64> {
     // 子进程正常退出：仅退出码 0 表示 seize 成功，其余按无法判定处理。
     let exit_code = (status >> 8) & 0xff;
     let pass = seize_exit_outcome(exit_code)?;
-    let mut ret = opaque_true!();
-    crate::merge_token(&mut ret, crate::step_token(pass));
-    Some(ret)
+    Some(crate::step_token(pass, crate::scores::DBG_PTRACE_TRACEME))
 }
 
 #[cfg(test)]

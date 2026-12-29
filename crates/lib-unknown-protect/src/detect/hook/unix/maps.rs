@@ -63,10 +63,10 @@ pub(crate) fn read_self_maps() -> Option<Vec<MemoryRegion>> {
     parse_maps(&bytes)
 }
 
-/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按风险编码。
+/// 核心 `/proc/self/maps` 视图不可读/畸形/超限时按 fail-closed 低分风险编码。
 #[poly]
 pub(crate) fn core_maps_failure() -> Option<u64> {
-    Some(crate::step_token(false))
+    Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE))
 }
 
 /// 查找包含 `addr` 的映射区域（`start <= addr < end`）。
@@ -409,7 +409,10 @@ pub fn maps() -> Option<u64> {
         return core_maps_failure();
     };
     let suspicious = regions_have_suspicious_mapping(&regions);
-    Some(crate::step_token(!suspicious))
+    Some(crate::step_token(
+        !suspicious,
+        crate::scores::HOOK_UNIX_MAPS,
+    ))
 }
 
 /// [`maps()`] 的显式扫描语义别名，行为与误报边界完全相同。
@@ -427,7 +430,10 @@ pub fn anonymous_rwx() -> Option<u64> {
         return core_maps_failure();
     };
     let found = regions_have_anonymous_rwx(&regions);
-    Some(crate::step_token(!found))
+    Some(crate::step_token(
+        !found,
+        crate::scores::HOOK_UNIX_ANONYMOUS_RWX,
+    ))
 }
 
 /// 从映射集合提取模块路径（可执行、非匿名、非 `memfd:` 的文件映射）。
@@ -508,7 +514,10 @@ pub fn unexpected_libs() -> Option<u64> {
     };
     let current = capture_modules(&regions);
     let unexpected = unexpected_modules(&baseline, &current);
-    Some(crate::step_token(unexpected.is_empty()))
+    Some(crate::step_token(
+        unexpected.is_empty(),
+        crate::scores::HOOK_UNIX_UNEXPECTED_LIBS,
+    ))
 }
 
 #[cfg(test)]

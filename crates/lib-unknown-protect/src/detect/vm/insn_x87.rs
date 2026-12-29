@@ -542,7 +542,10 @@ fn stack_overflow_x86_64() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn fsin_inf() -> Option<u64> {
-    Some(crate::step_token(fsin_inf_x86_64()))
+    Some(crate::step_token(
+        fsin_inf_x86_64(),
+        crate::scores::VM_INSN_X87_FSIN_INF,
+    ))
 }
 
 /// 检查 x87 `FPREM` 结果是否不受精度控制字段影响。
@@ -559,7 +562,10 @@ pub fn fsin_inf() -> Option<u64> {
 #[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn fprem_pc() -> Option<u64> {
-    Some(crate::step_token(fprem_pc_x86_64()))
+    Some(crate::step_token(
+        fprem_pc_x86_64(),
+        crate::scores::VM_INSN_X87_FPREM_PC,
+    ))
 }
 
 /// 检查 x87 栈上溢与空栈弹出下溢时是否正确设置异常状态。
@@ -577,7 +583,10 @@ pub fn fprem_pc() -> Option<u64> {
 #[cfg(target_arch = "x86_64")]
 #[poly]
 pub fn stack_overflow() -> Option<u64> {
-    Some(crate::step_token(stack_overflow_x86_64()))
+    Some(crate::step_token(
+        stack_overflow_x86_64(),
+        crate::scores::VM_INSN_X87_STACK_OVERFLOW,
+    ))
 }
 
 /// 检查当前线程 x87 控制字是否处于明确异常初值。
@@ -600,7 +609,10 @@ pub fn stack_overflow() -> Option<u64> {
 #[poly]
 pub fn x87_control_word_anomaly() -> Option<u64> {
     let cw = read_x87_control_word();
-    Some(crate::step_token(!control_word_is_anomalous(cw)))
+    Some(crate::step_token(
+        !control_word_is_anomalous(cw),
+        crate::scores::VM_INSN_X87_CONTROL_WORD_ANOMALY,
+    ))
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]

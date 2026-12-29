@@ -171,7 +171,10 @@ mod probe {
         match read_dt_file(hypervisor_path, DT_FILE_LIMIT) {
             DtFile::Error => return None,
             DtFile::Content(content) if hypervisor_node_has_content(&content) => {
-                return Some(crate::step_token(false));
+                return Some(crate::step_token(
+                    false,
+                    crate::scores::VM_ARM64_DT_HYPERVISOR,
+                ));
             }
             DtFile::Content(_) | DtFile::NotFound => {}
         }
@@ -184,10 +187,16 @@ mod probe {
         };
 
         if compatible_has_virtual_platform(&compatible) {
-            return Some(crate::step_token(false));
+            return Some(crate::step_token(
+                false,
+                crate::scores::VM_ARM64_DT_HYPERVISOR,
+            ));
         }
         if compatible_has_entries(&compatible) {
-            Some(crate::step_token(true))
+            Some(crate::step_token(
+                true,
+                crate::scores::VM_ARM64_DT_HYPERVISOR,
+            ))
         } else {
             None
         }

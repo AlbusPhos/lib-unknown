@@ -129,7 +129,8 @@ pub fn hypervisor_signature() -> Option<u64> {
     } else {
         (0, [0; VENDOR_LEN])
     };
-    signature_verdict(present, max_leaf, vendor).map(crate::step_token)
+    signature_verdict(present, max_leaf, vendor)
+        .map(|pass| crate::step_token(pass, crate::scores::VM_CPUID_HYPERVISOR_SIGNATURE))
 }
 
 /// 检查 CPUID hypervisor 位与 hypervisor 叶是否自洽。
@@ -150,7 +151,8 @@ pub fn hypervisor_leaf_consistent() -> Option<u64> {
     let basic_max = cpuid_registers(0).0;
     let present = basic_max >= BASIC_FEATURE_LEAF && hypervisor_present(cpuid_registers(1).2);
     let (max_leaf, vendor) = read_hypervisor_leaf();
-    consistency_verdict(present, max_leaf, vendor).map(crate::step_token)
+    consistency_verdict(present, max_leaf, vendor)
+        .map(|pass| crate::step_token(pass, crate::scores::VM_CPUID_HYPERVISOR_LEAF_CONSISTENT))
 }
 
 /// 判定 CPUID hypervisor 厂商串与接口签名是否匹配 VirtualBox 组合。
@@ -177,10 +179,10 @@ pub fn cpuid_vbox_hypervisor() -> Option<u64> {
     }
     let (_, vendor) = read_hypervisor_leaf();
     let (interface_eax, _, _, _) = cpuid_registers(HYPERVISOR_INTERFACE_LEAF);
-    Some(crate::step_token(!vbox_hypervisor_identity_verdict(
-        vendor,
-        interface_eax,
-    )))
+    Some(crate::step_token(
+        !vbox_hypervisor_identity_verdict(vendor, interface_eax),
+        crate::scores::VM_CPUID_VBOX_HYPERVISOR,
+    ))
 }
 
 /// 检查 CPUID 品牌串是否命中已知虚拟/模拟器标识。
@@ -200,7 +202,7 @@ pub fn cpuid_virtual_brand() -> Option<u64> {
         return None;
     }
     let brand = read_brand_string();
-    brand_verdict(&brand).map(crate::step_token)
+    brand_verdict(&brand).map(|pass| crate::step_token(pass, crate::scores::VM_CPUID_VIRTUAL_BRAND))
 }
 
 /// 检查 CPUID 厂商、品牌串与虚拟化特性位是否自洽。
@@ -246,7 +248,7 @@ pub fn cpuid_identity_consistent() -> Option<u64> {
     } else {
         identity_consistency_verdict(vendor, None, vmx, svm)
     };
-    verdict.map(crate::step_token)
+    verdict.map(|pass| crate::step_token(pass, crate::scores::VM_CPUID_IDENTITY_CONSISTENT))
 }
 
 /// 读取指定 CPUID 叶（子叶 0）的四个寄存器，返回 `(EAX, EBX, ECX, EDX)`。

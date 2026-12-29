@@ -391,7 +391,7 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
         FirmwareTableRead::Table(buffer) => buffer,
         FirmwareTableRead::Missing | FirmwareTableRead::Malformed => return None,
     };
-    evaluate_table(&buffer).map(crate::step_token)
+    evaluate_table(&buffer).map(|pass| crate::step_token(pass, crate::scores::VM_DMI_FINGERPRINT))
 }
 
 #[cfg(test)]

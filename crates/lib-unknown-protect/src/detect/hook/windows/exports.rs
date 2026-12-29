@@ -274,11 +274,6 @@ fn is_nt_or_zw_export(bytes: &[u8]) -> bool {
     bytes.len() > nt.len() && (bytes.starts_with(&nt) || bytes.starts_with(&zw))
 }
 
-#[poly]
-fn token_for(pass: bool) -> Option<u64> {
-    Some(crate::step_token(pass))
-}
-
 #[cfg(windows)]
 #[poly]
 fn disk_baseline_matches(module: &pe::LoadedModule, disk: &PeFile<'_>) -> Option<bool> {
@@ -404,7 +399,7 @@ fn compare_export_prologue(
 #[cfg(windows)]
 #[poly]
 fn core_failure_token() -> Option<u64> {
-    token_for(false)
+    Some(crate::step_token(false, crate::scores::FAIL_CLOSED_SCORE))
 }
 
 #[cfg(windows)]
@@ -419,19 +414,31 @@ fn ntdll_stubs_windows() -> Option<u64> {
     let mut state = ScanState::new();
     if !is_trusted_system_path(&module.path) {
         state.record_undecidable();
-        return state.finish();
+        return state.finish(
+            crate::scores::HOOK_WINDOWS_NTDLL_STUBS,
+            crate::scores::TRUNCATED_SCORE,
+        );
     }
     let Some(disk_raw) = pe::read_disk_image(&module.path) else {
         state.record_undecidable();
-        return state.finish();
+        return state.finish(
+            crate::scores::HOOK_WINDOWS_NTDLL_STUBS,
+            crate::scores::TRUNCATED_SCORE,
+        );
     };
     let Some(disk) = PeFile::parse(&disk_raw) else {
         state.record_undecidable();
-        return state.finish();
+        return state.finish(
+            crate::scores::HOOK_WINDOWS_NTDLL_STUBS,
+            crate::scores::TRUNCATED_SCORE,
+        );
     };
     if disk_baseline_matches(&module, &disk) != Some(true) {
         state.record_undecidable();
-        return state.finish();
+        return state.finish(
+            crate::scores::HOOK_WINDOWS_NTDLL_STUBS,
+            crate::scores::TRUNCATED_SCORE,
+        );
     }
     let arch = current_arch();
     let extension_pages = fothk::extension_pages_from_modules(core::slice::from_ref(&module));
@@ -477,7 +484,10 @@ fn ntdll_stubs_windows() -> Option<u64> {
     if !enumerated {
         state.record_undecidable();
     }
-    state.finish()
+    state.finish(
+        crate::scores::HOOK_WINDOWS_NTDLL_STUBS,
+        crate::scores::TRUNCATED_SCORE,
+    )
 }
 
 #[cfg(windows)]
@@ -565,7 +575,7 @@ fn export_prologue_windows() -> Option<u64> {
             break;
         }
     }
-    state.finish_truncation_undecidable()
+    state.finish_truncation_undecidable(crate::scores::HOOK_WINDOWS_EXPORT_PROLOGUE)
 }
 
 /// 固定清单调试相关 API 序言完整性探针。
@@ -633,7 +643,10 @@ fn dbg_api_integrity_windows() -> Option<u64> {
             }
         }
     }
-    state.finish()
+    state.finish(
+        crate::scores::HOOK_WINDOWS_DBG_API_INTEGRITY,
+        crate::scores::TRUNCATED_SCORE,
+    )
 }
 
 /// 检测 ntdll `Nt*` / `Zw*` 导出入口是否与磁盘基线一致。
@@ -795,17 +808,24 @@ mod tests {
         let mut truncated = ScanState::new();
         truncated.record_examined();
         truncated.record_truncated();
-        assert!(truncated.finish_truncation_undecidable().is_none());
+        assert!(
+            truncated
+                .finish_truncation_undecidable(crate::scores::HOOK_WINDOWS_EXPORT_PROLOGUE)
+                .is_none()
+        );
 
         let mut risky = ScanState::new();
         risky.record_examined();
         risky.record_truncated();
         risky.record_risk();
-        assert!(
-            !verify(risky.finish_truncation_undecidable().expect("risk token"))
-                .unwrap()
-                .0
-        );
+        let (pass, (_, score)) = verify(
+            risky
+                .finish_truncation_undecidable(crate::scores::HOOK_WINDOWS_EXPORT_PROLOGUE)
+                .expect("risk token"),
+        )
+        .unwrap();
+        assert!(!pass);
+        assert_eq!(score, crate::scores::HOOK_WINDOWS_EXPORT_PROLOGUE);
     }
 
     #[test]
