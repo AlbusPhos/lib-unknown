@@ -330,7 +330,8 @@ mod tests {
         target_endian = "little"
     ))]
     #[test]
-    fn probe_returns_verifiable_token() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_probe_returns_verifiable_token() {
         if let Some(token) = super::arm64_dt_hypervisor() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }

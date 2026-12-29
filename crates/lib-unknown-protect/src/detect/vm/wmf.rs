@@ -1099,7 +1099,8 @@ mod tests {
     }
 
     #[test]
-    fn token_is_well_formed() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_token_is_well_formed() {
         // 虚拟机 / 无硬件编码器环境下结论可为风险（false），但 token 必须可验证。
         assert!(verify(check().unwrap()).is_ok());
     }

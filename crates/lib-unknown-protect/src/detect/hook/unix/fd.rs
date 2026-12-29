@@ -335,7 +335,8 @@ mod tests {
     }
 
     #[test]
-    fn fd_probe_returns_verifiable_token_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_fd_probe_returns_verifiable_token() {
         if let Some(token) = fd() {
             assert!(verify(token).is_ok());
         }
@@ -343,7 +344,8 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn fd_probe_enumerates_proc_self_fd_on_linux() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_fd_probe_enumerates_proc_self_fd_on_linux() {
         let token = fd().expect("enumerate /proc/self/fd");
         assert!(verify(token).is_ok());
     }

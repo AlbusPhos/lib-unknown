@@ -212,6 +212,35 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 | `alloc` | ✅ | 堆分配支持，各探针特性会自动启用 |
 
 
+## 测试分层与人工验证
+
+本 crate 的自动化测试按可信度分为以下层级：
+
+- **纯逻辑/解析器单元测试**：覆盖边界、畸形输入与状态机规则；使用的字节/字符串夹具均为手写合成样本（见 `tests/fixtures/README.md`），不代表真实二进制、固件或系统状态。
+- **令牌契约冒烟测试**：统一以 `smoke_` 前缀命名，仅验证探针可调用、不 panic 且返回令牌可通过 `lib_unknown_opaque::verify`；`if let Some` / `flatten` 形式允许 `None`，不验证检测结论。
+- **单边 host smoke 测试**：仅在当前运行主机上断言“干净时通过/可判定”，用于防误报回归，不代表检出能力验证。
+- **复杂环境/原生指令测试**：部分带 `#[ignore]`，需人工在对应平台执行：
+  ```bash
+  cargo test -p lib-unknown-protect --all-features -- --ignored
+  ```
+
+真实环境判定由 `examples/report.rs` 人工在不同环境中运行并对比验证（当前阶段暂不构造复杂注入/真实样本自动化测试）：
+
+```bash
+# 默认表格模式
+REPORT_THREADS=1 nopause=1 \
+  cargo run --release -p lib-unknown-protect --example report --all-features
+
+# 稳定 TSV 模式（无耗时噪声，便于保存与跨环境 diff）
+REPORT_THREADS=1 REPORT_ROUNDS=1 REPORT_FORMAT=tsv REPORT_LABEL=linux-bare nopause=1 \
+  cargo run --release -p lib-unknown-protect --example report --all-features \
+  > report-linux-bare.tsv
+```
+
+可选环境变量：`REPORT_LABEL`（环境标签，如 `win11-native`、`vbox-win10`、`android-emulator`）、`REPORT_FILTER`（按探针名子串过滤）、`REPORT_THREADS` / `REPORT_ROUNDS`（并发一致性检查配置；设为 `REPORT_THREADS=1` 可跳过多线程校验）。
+
+人工对比建议覆盖：干净原生 Linux/Windows/macOS、VirtualBox/VMware/QEMU/KVM/Hyper-V 等虚拟机、Wine、被调试器附加的进程，以及 Android 设备/模拟器；重点确认预期命中的探针在风险环境中返回 `risk`、干净环境返回 `pass`，并记录 `none` 项的环境原因（`none` 表示无法判定，不得当作通过）。后续版本再补充真实样本语料与复杂环境构造的自动化验证。
+
 ## 安全性
 
 本 crate 用于授权安全研究、对抗性评估与受控载荷开发。所有 `unsafe` 块均附带 `// SAFETY:` 注释；探针结果是由 `lib-unknown-opaque` 生成的不透明谓词令牌（非密码学 MAC，不抵抗可主动读写进程内存的攻击者），校验失败时应按 fail-closed 处理。

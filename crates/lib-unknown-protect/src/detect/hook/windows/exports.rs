@@ -779,8 +779,9 @@ mod tests {
         assert!(attribute_address(&empty, 0x1000).is_none());
     }
 
+    /// [SMOKE] 仅校验常量阈值下限，不加载真实系统 DLL；真实导出规模验证由人工在不同 Windows 版本运行 report 对比。
     #[test]
-    fn export_prologue_budgets_cover_system_dll_export_counts() {
+    fn export_prologue_budget_constants_meet_minimums() {
         assert!(MAX_EXPORTS_PER_MODULE >= 4096);
         assert!(MAX_TOTAL_EXPORTS >= MAX_EXPORTS_PER_MODULE * 4);
         assert!(MAX_MODULES >= 64);

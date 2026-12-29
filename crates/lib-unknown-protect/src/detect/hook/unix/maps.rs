@@ -801,7 +801,8 @@ a000-b000 --xp 00000000 00:00 0\n";
     }
 
     #[test]
-    fn scan_probes_return_verifiable_tokens_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_scan_probes_return_verifiable_tokens() {
         for token in [maps(), maps_suspicious(), anonymous_rwx()]
             .into_iter()
             .flatten()
@@ -812,7 +813,8 @@ a000-b000 --xp 00000000 00:00 0\n";
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn self_maps_probes_decide_on_linux() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_maps_probes_decide_on_linux() {
         let regions = read_self_maps().expect("read /proc/self/maps");
         assert!(!regions.is_empty());
         assert!(maps().is_some());

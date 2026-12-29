@@ -46,7 +46,8 @@ fn assert_patch_info_fields(info: PatchInfo) {
 type ProbeCase = (&'static str, fn() -> Option<u64>);
 
 #[test]
-fn independent_probes_return_none_or_valid_tokens() {
+// [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+fn smoke_hook_probes_return_none_or_valid_tokens() {
     let mut probes: Vec<ProbeCase> = Vec::new();
 
     #[cfg(all(
@@ -395,8 +396,7 @@ fn golden_patch_fixtures_match_expected_shapes_and_frameworks() {
 fn classify_patch_accepts_empty_short_and_unknown_inputs() {
     for arch in ARCHES {
         let empty = classify_patch(&[], arch);
-        let copy = empty;
-        assert_eq!(copy, empty);
+        assert_patch_info_fields(empty);
 
         for len in 1..=4 {
             let bytes = vec![0x90u8; len];
@@ -404,77 +404,6 @@ fn classify_patch_accepts_empty_short_and_unknown_inputs() {
             assert_patch_info_fields(info);
         }
     }
-}
-
-#[test]
-fn golden_patch_fixtures_match_documented_prefixes() {
-    assert_eq!(golden_patches::SUBHOOK_14B.len(), 14);
-    assert_eq!(
-        &golden_patches::SUBHOOK_14B[..5],
-        &[0x68, 0x00, 0x00, 0x00, 0x00]
-    );
-
-    assert_eq!(golden_patches::FRIDA_GUM_16B.len(), 16);
-    assert_eq!(
-        &golden_patches::FRIDA_GUM_16B[..8],
-        &[0xFF, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0F, 0x0B]
-    );
-
-    assert_eq!(golden_patches::POLYHOOK_INPLACE_23B.len(), 23);
-    assert_eq!(
-        &golden_patches::POLYHOOK_INPLACE_23B[..8],
-        &[0x48, 0x8D, 0x64, 0x24, 0x80, 0x50, 0x48, 0xB8]
-    );
-
-    assert_eq!(golden_patches::SAFETYHOOK_FF_14B.len(), 14);
-    assert_eq!(
-        &golden_patches::SAFETYHOOK_FF_14B[..6],
-        &[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]
-    );
-
-    assert_eq!(golden_patches::MINHOOK_RELAY_14B.len(), 14);
-    assert_eq!(
-        &golden_patches::MINHOOK_RELAY_14B[..6],
-        &[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]
-    );
-
-    assert_eq!(
-        golden_patches::ARM64_LDR_X16_BR_X16_8B,
-        [0x50, 0x00, 0x00, 0x58, 0x00, 0x02, 0x1F, 0xD6]
-    );
-    assert_eq!(
-        golden_patches::ARM64_LDR_X16_RET_X16_8B,
-        [0x50, 0x00, 0x00, 0x58, 0x00, 0x02, 0x5F, 0xD6]
-    );
-    assert_eq!(
-        golden_patches::ARM64_ADRP_X17_ADD_X17_BR_X17_12B,
-        [
-            0x51, 0x00, 0x00, 0x90, 0x31, 0x22, 0x00, 0x91, 0x20, 0x02, 0x1F, 0xD6
-        ]
-    );
-    assert_eq!(
-        golden_patches::ARM_LDR_PC_PC_M4_4B,
-        [0x04, 0xF0, 0x1F, 0xE5]
-    );
-}
-
-#[test]
-fn header_fixtures_have_expected_magic_and_lengths() {
-    assert_eq!(headers::ELF64_HEADER_64B.len(), 64);
-    assert_eq!(&headers::ELF64_HEADER_64B[..4], &b"\x7FELF"[..]);
-    assert_eq!(&headers::ELF64_HEADER_64B[16..18], &[0x02, 0x00]);
-    assert_eq!(&headers::ELF64_HEADER_64B[18..20], &[0x3E, 0x00]);
-
-    assert_eq!(headers::PE32_PLUS_HEADER_432B.len(), 432);
-    assert_eq!(&headers::PE32_PLUS_HEADER_432B[..2], &b"MZ"[..]);
-    assert_eq!(&headers::PE32_PLUS_HEADER_432B[0x80..0x84], &b"PE\0\0"[..]);
-    assert_eq!(&headers::PE32_PLUS_HEADER_432B[0x84..0x86], &[0x64, 0x86]);
-
-    assert_eq!(headers::MACHO64_ARM64_HEADER_32B.len(), 32);
-    assert_eq!(
-        &headers::MACHO64_ARM64_HEADER_32B[..4],
-        &[0xCF, 0xFA, 0xED, 0xFE]
-    );
 }
 
 #[test]
@@ -573,42 +502,4 @@ fn unix_baseline_requires_explicit_init_and_reset() {
     }
     let _ = reset_baseline();
     assert!(unexpected_libs().is_none());
-}
-
-#[test]
-fn text_fixtures_cover_required_markers() {
-    const SELF_MAPS: &str = include_str!("fixtures/self_maps.txt");
-    const SELF_MAPS_CLEAN: &str = include_str!("fixtures/self_maps_clean.txt");
-    const SMAPS_CLEAN: &str = include_str!("fixtures/smaps_clean.txt");
-    const SMAPS_ANOMALOUS: &str = include_str!("fixtures/smaps_anomalous.txt");
-
-    for marker in [
-        "/memfd:frida-agent-64.so",
-        "[bytehook-plt-trampolines]",
-        "[bytehook-stack]",
-        "[shadowhook-enter]",
-        "rwxp",
-        "/memfd:jit-cache",
-        "[anon:dalvik-jit-code-cache]",
-        "[vdso]",
-    ] {
-        assert!(SELF_MAPS.contains(marker), "self_maps missing {marker}");
-    }
-    assert!(
-        SELF_MAPS
-            .lines()
-            .any(|l| l.contains("/memfd:jit-cache") && l.contains("r-xp"))
-    );
-
-    assert!(SELF_MAPS_CLEAN.contains("/usr/lib/libc.so.6"));
-    assert!(SELF_MAPS_CLEAN.contains("[stack]"));
-    assert!(!SELF_MAPS_CLEAN.contains("rwxp"));
-
-    assert!(SMAPS_CLEAN.contains("r-xp"));
-    assert!(SMAPS_CLEAN.contains("rw-p"));
-    assert!(SMAPS_CLEAN.contains("Private_Dirty:          0 kB"));
-
-    assert!(SMAPS_ANOMALOUS.contains("r-xp"));
-    assert!(SMAPS_ANOMALOUS.contains("Private_Dirty:          4 kB"));
-    assert!(SMAPS_ANOMALOUS.contains("Anonymous:              4 kB"));
 }

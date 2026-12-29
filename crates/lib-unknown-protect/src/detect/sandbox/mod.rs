@@ -339,7 +339,8 @@ mod imp {
         /// 高负载 CI 上调度抖动可能让单次采样偶发超差或采样失败，因此允许最多
         /// 3 次重试；系统性回归（例如时钟判定恒为风险）仍会在所有重试中稳定失败。
         #[test]
-        fn clock_drift_is_clean_on_physical_time() {
+        // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+        fn smoke_host_clock_drift_clean_on_physical_time() {
             let mut passed = false;
             for _ in 0..3 {
                 let Some(token) = clock_drift() else {

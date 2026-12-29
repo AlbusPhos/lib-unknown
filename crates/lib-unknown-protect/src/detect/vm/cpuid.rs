@@ -937,7 +937,8 @@ mod tests {
     }
 
     #[test]
-    fn public_probe_tokens_verify_when_present() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_public_probe_tokens_verify() {
         if let Some(token) = hypervisor_signature() {
             assert!(lib_unknown_opaque::verify(token).is_ok());
         }

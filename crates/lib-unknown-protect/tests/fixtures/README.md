@@ -4,6 +4,12 @@
 的形态/框架/歧义与头/maps 夹具，`unix::maps`、`linux::smaps` 单元测试与
 `android` 解析器测试也直接接入以下夹具。
 
+> **合成说明**：本目录所有字节数组、maps/smaps 文本均为手写合成夹具，不来自真实
+> 框架产物、真实二进制或真实系统抓取，仅用于验证解析器与分类规则的自洽性及边界
+> 行为，不能作为真实环境兼容性或检出能力的证明。真实环境判定请使用
+> `cargo run --release -p lib-unknown-protect --example report --all-features`
+> 并在不同环境人工对比结果（建议设置 `REPORT_FORMAT=tsv` 保存）。
+
 ## 文件
 
 | 文件 | 内容 | 预期用途 |

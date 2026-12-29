@@ -1056,7 +1056,8 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn runtime_plt_got_returns_verifiable_token_or_none() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_runtime_plt_got_returns_verifiable_token_or_none() {
         use lib_unknown_opaque::verify;
 
         if let Some(token) = plt_got() {
@@ -1069,7 +1070,9 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn runtime_plt_got_policy_all_is_clean_on_linux() {
+    // [SMOKE] 仅验证当前 Linux/glibc 宿主机上可判定且未误报，不代表 Android/bionic 环境验证；
+    // Android 真实环境验证由 examples/report.rs 人工对比。
+    fn smoke_android_plt_got_on_linux() {
         use lib_unknown_opaque::verify;
 
         let token =

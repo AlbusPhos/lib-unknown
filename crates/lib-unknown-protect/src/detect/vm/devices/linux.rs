@@ -276,7 +276,7 @@ mod tests {
 
     /// 命中虚拟设备返回可校验的风险令牌（校验为 `false`）。
     #[test]
-    fn pci_probe_reports_risk_for_virtual_device() {
+    fn synthetic_sysfs_pci_probe_reports_risk_for_virtual_device() {
         let root = TempRoot::new("hit");
         root.add_device("0000:00:01.0", Some(b"0x15ad\n"), Some(b"0x0740\n"));
         let token =
@@ -286,7 +286,7 @@ mod tests {
 
     /// 普通设备均解析成功且未命中时返回通过令牌（校验为 `true`）。
     #[test]
-    fn pci_probe_passes_for_physical_devices() {
+    fn synthetic_sysfs_pci_probe_passes_for_physical_devices() {
         let root = TempRoot::new("pass");
         root.add_device("0000:00:00.0", Some(b"0x8086\n"), Some(b"0x1234\n"));
         root.add_device("0000:00:02.0", Some(b"0x8086\n"), Some(b"0x9999\n"));
@@ -296,7 +296,7 @@ mod tests {
 
     /// 空目录、缺失属性、畸形内容与读取错误均返回 `None`。
     #[test]
-    fn pci_probe_returns_none_when_undecidable() {
+    fn synthetic_sysfs_pci_probe_returns_none_when_undecidable() {
         let empty = TempRoot::new("empty");
         assert!(pci_virtual_device_in(&empty.c_root()).is_none());
 
@@ -335,7 +335,8 @@ mod tests {
 
     /// 当前环境可判定时，返回的令牌必须能通过校验。
     #[test]
-    fn pci_virtual_device_token_verifies_when_present() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_pci_virtual_device_token_verifies() {
         if let Some(token) = pci_virtual_device() {
             assert!(verify(token).is_ok());
         }

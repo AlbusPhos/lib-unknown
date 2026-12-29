@@ -594,7 +594,8 @@ mod tests {
     }
 
     #[test]
-    fn page_private_token_verifies_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_page_private_token_verifies() {
         if let Some(token) = page_private() {
             assert!(verify(token).is_ok());
         }
@@ -602,7 +603,8 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn page_private_accepts_clean_process() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_page_private_clean_process() {
         let token = page_private().expect("smaps probe should be decidable");
         assert!(verify(token).unwrap().0, "clean process should pass");
     }

@@ -46,7 +46,8 @@ mod tests {
     use lib_unknown_opaque::verify;
 
     #[test]
-    fn probes_return_verifiable_tokens_when_decided() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_probes_return_verifiable_tokens() {
         for token in [named_pages(), maps_features(), plt_got()]
             .into_iter()
             .flatten()

@@ -250,7 +250,8 @@ mod tests {
         target_endian = "little"
     ))]
     #[test]
-    fn returns_token_only_when_lse_is_advertised() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_returns_token_only_when_lse_is_advertised() {
         if probe::supported() {
             let token = lse_signed_minmax().expect("HWCAP_ATOMICS 置位时应返回令牌");
             assert!(lib_unknown_opaque::verify(token).is_ok());

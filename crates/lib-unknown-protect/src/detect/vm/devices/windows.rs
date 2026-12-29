@@ -786,7 +786,8 @@ mod tests {
 
     /// 当前环境可判定时，返回的令牌必须能通过校验。
     #[test]
-    fn pci_virtual_device_token_verifies_when_present() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_pci_virtual_device_token_verifies() {
         if let Some(token) = pci_virtual_device() {
             assert!(verify(token).is_ok());
         }
@@ -930,7 +931,8 @@ mod tests {
 
     /// 可判定的 Windows 环境下，SCSI/USB/存储探针令牌必须可校验。
     #[test]
-    fn extra_windows_probes_return_verifiable_tokens() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_extra_windows_probes_return_verifiable_tokens() {
         for token in [scsi_vbox_device(), vbox_usb_device(), storage_vbox_ident()]
             .into_iter()
             .flatten()

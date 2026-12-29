@@ -362,7 +362,8 @@ mod tests {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     #[test]
-    fn macos_probes_return_verifiable_tokens() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_macos_probes_return_verifiable_tokens() {
         use lib_unknown_opaque::verify;
 
         if let Some(token) = sysctl_ptrace() {

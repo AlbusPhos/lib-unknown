@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(evaluate_acpi_fadt_table(&short), None);
     }
 
-    /// 真实 VirtualBox 固件形状：rev4 / 244 字节的合法 FADT 不含字段，返回 `None`。
+    /// 合成的 244 字节 FADT 形状（rev4，不含 hypervisor vendor 字段）返回 `None`。
     #[test]
     fn acpi_4_0_fadt_without_hypervisor_field_returns_none() {
         let mut table = vec![0u8; 244];
@@ -259,7 +259,8 @@ mod tests {
 
     /// 探针返回的令牌可被统一校验。
     #[test]
-    fn probe_returns_verifiable_token() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_probe_returns_verifiable_token() {
         if let Some(token) = windows_acpi_hypervisor_vendor() {
             assert!(verify(token).is_ok());
         }

@@ -7,6 +7,10 @@
 //! ```text
 //! cargo run --release -p lib-unknown-protect --example report --all-features
 //! ```
+//!
+//! 人工跨环境对比建议使用 `REPORT_FORMAT=tsv`（输出不含耗时、便于 diff/保存），
+//! 并可用 `REPORT_LABEL` 标记环境、`REPORT_FILTER` 过滤探针名子串；
+//! `REPORT_THREADS=1` 可跳过并发校验，`nopause=1` 跳过退出等待。
 
 #[cfg(any(
     feature = "protect-dbg",
@@ -154,6 +158,105 @@ mod runner {
         (threads, rounds)
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum OutputFormat {
+        Table,
+        Tsv,
+    }
+
+    pub fn output_format() -> OutputFormat {
+        match std::env::var("REPORT_FORMAT").ok().as_deref() {
+            Some("tsv" | "TSV") => OutputFormat::Tsv,
+            _ => OutputFormat::Table,
+        }
+    }
+
+    fn single_line(value: &str) -> String {
+        value
+            .chars()
+            .map(|ch| {
+                if matches!(ch, '\n' | '\r' | '\t') {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .collect()
+    }
+
+    fn probe_filter() -> Option<String> {
+        std::env::var("REPORT_FILTER")
+            .ok()
+            .map(|value| single_line(&value))
+            .filter(|value| !value.is_empty())
+    }
+
+    fn enabled_features() -> String {
+        let mut features = Vec::new();
+        if cfg!(feature = "protect-dbg") {
+            features.push("protect-dbg");
+        }
+        if cfg!(feature = "protect-sandbox") {
+            features.push("protect-sandbox");
+        }
+        if cfg!(feature = "protect-vm") {
+            features.push("protect-vm");
+        }
+        if cfg!(feature = "protect-hook") {
+            features.push("protect-hook");
+        }
+        features.join(",")
+    }
+
+    pub fn print_header() {
+        let format = output_format();
+        let label = std::env::var("REPORT_LABEL")
+            .ok()
+            .map(|value| single_line(&value))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "unlabeled".to_string());
+        let (threads, rounds) = concurrency_config();
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        let ptr = usize::BITS;
+        let features = enabled_features();
+        let filter = probe_filter();
+
+        match format {
+            OutputFormat::Tsv => {
+                println!("# report-schema=1");
+                println!("# label={label}");
+                println!("# os={os} arch={arch} ptr={ptr} profile={profile}");
+                println!("# features={features}");
+                println!("# threads={threads} rounds={rounds}");
+                if let Some(filter) = &filter {
+                    println!("# filter={filter}");
+                }
+                println!(
+                    "# status: pass=no risk detected | risk=risk detected or truncated | none=undecidable (not pass) | error=tampered token"
+                );
+                println!("probe\tstatus\tconcurrency");
+            }
+            OutputFormat::Table => {
+                println!("== environment ==");
+                println!("label: {label}");
+                println!("target: {os} / {arch} / {ptr}-bit");
+                println!("profile: {profile}");
+                println!("features: {features}");
+                println!("threads: {threads}, rounds: {rounds}");
+                if let Some(filter) = &filter {
+                    println!("filter: {filter}");
+                }
+                println!();
+            }
+        }
+    }
+
     pub fn format_duration(d: Duration) -> String {
         let ns = d.as_nanos();
         if ns < 1_000 {
@@ -172,6 +275,17 @@ mod runner {
     }
 
     pub fn run_and_print(title: &str, probes: &[Probe], global: &mut SuiteSummary) {
+        let filter = probe_filter();
+        let probes: Vec<Probe> = probes
+            .iter()
+            .copied()
+            .filter(|probe| {
+                filter
+                    .as_deref()
+                    .is_none_or(|needle| probe.name.contains(needle))
+            })
+            .collect();
+        let probes = probes.as_slice();
         if probes.is_empty() {
             return;
         }
@@ -365,18 +479,28 @@ mod runner {
             );
         };
 
-        println!("== {title} ==");
-        border("┌", "┬", "┐");
-        println!(
-            "│ {H_PROBE:<w_probe$} │ {H_STATUS:<w_status$} │ {H_TOOK:>w_took$} │ {H_CONC:<w_conc$} │"
-        );
-        border("├", "┼", "┤");
-        for (name, status, took, conc) in &rows {
-            println!(
-                "│ {name:<w_probe$} │ {status:<w_status$} │ {took:>w_took$} │ {conc:<w_conc$} │"
-            );
+        let format = output_format();
+        match format {
+            OutputFormat::Table => {
+                println!("== {title} ==");
+                border("┌", "┬", "┐");
+                println!(
+                    "│ {H_PROBE:<w_probe$} │ {H_STATUS:<w_status$} │ {H_TOOK:>w_took$} │ {H_CONC:<w_conc$} │"
+                );
+                border("├", "┼", "┤");
+                for (name, status, took, conc) in &rows {
+                    println!(
+                        "│ {name:<w_probe$} │ {status:<w_status$} │ {took:>w_took$} │ {conc:<w_conc$} │"
+                    );
+                }
+                border("└", "┴", "┘");
+            }
+            OutputFormat::Tsv => {
+                for (name, status, _, conc) in &rows {
+                    println!("{name}\t{status}\t{conc}");
+                }
+            }
         }
-        border("└", "┴", "┘");
 
         let (mut pass, mut risk, mut none, mut error, mut mismatch) = (0, 0, 0, 0, 0);
         let mut checked_any = false;
@@ -412,28 +536,55 @@ mod runner {
         } else {
             "n/a".to_string()
         };
-        println!(
-            "summary: {} probes | pass={pass} risk={risk} none={none} error={total_errors} | serial={} | concurrency({threads}t x {rounds}r): {conc_summary}",
-            records.len(),
-            format_duration(serial_total),
-        );
-        if worker_panics > 0 {
-            println!("  [!] concurrency worker panicked: {worker_panics}");
-        }
-
-        for r in records {
-            if let ConcurrencyState::Mismatch { sample, .. } = &r.concurrency {
+        match format {
+            OutputFormat::Table => {
                 println!(
-                    "  [!] {}: baseline={}, thread#{} round#{} got={}",
-                    r.name,
-                    sample.expected.as_str(),
-                    sample.thread_id,
-                    sample.round,
-                    sample.actual.as_str()
+                    "summary: {} probes | pass={pass} risk={risk} none={none} error={total_errors} | serial={} | concurrency({threads}t x {rounds}r): {conc_summary}",
+                    records.len(),
+                    format_duration(serial_total),
                 );
+                if worker_panics > 0 {
+                    println!("  [!] concurrency worker panicked: {worker_panics}");
+                }
+
+                for r in records {
+                    if let ConcurrencyState::Mismatch { sample, .. } = &r.concurrency {
+                        println!(
+                            "  [!] {}: baseline={}, thread#{} round#{} got={}",
+                            r.name,
+                            sample.expected.as_str(),
+                            sample.thread_id,
+                            sample.round,
+                            sample.actual.as_str()
+                        );
+                    }
+                }
+            }
+            OutputFormat::Tsv => {
+                println!(
+                    "# summary: probes={} pass={pass} risk={risk} none={none} error={total_errors} concurrency={conc_summary}",
+                    records.len(),
+                );
+                if worker_panics > 0 {
+                    println!("# worker-panics={worker_panics}");
+                }
+                for r in records {
+                    if let ConcurrencyState::Mismatch { sample, .. } = &r.concurrency {
+                        println!(
+                            "# mismatch: {} baseline={} thread#{} round#{} got={}",
+                            r.name,
+                            sample.expected.as_str(),
+                            sample.thread_id,
+                            sample.round,
+                            sample.actual.as_str()
+                        );
+                    }
+                }
             }
         }
-        println!();
+        if format == OutputFormat::Table {
+            println!();
+        }
     }
 }
 
@@ -884,9 +1035,12 @@ fn main() {
         feature = "protect-hook"
     ))]
     {
+        runner::print_header();
         let mut global = runner::SuiteSummary::default();
         #[cfg(debug_assertions)]
-        println!("[info] report 以 debug 配置运行；性能计时请使用 --release");
+        if runner::output_format() == runner::OutputFormat::Table {
+            println!("[info] report 以 debug 配置运行；性能计时请使用 --release");
+        }
 
         #[cfg(feature = "protect-dbg")]
         report_dbg(&mut global);
@@ -919,22 +1073,30 @@ fn main() {
         #[cfg(feature = "protect-hook")]
         report_hook(&mut global);
 
-        println!(
-            "== total == probes={} errors={} concurrency_mismatches={} serial_time={}",
-            global.total_probes,
-            global.errors,
-            global.mismatches,
-            runner::format_duration(global.total_serial_time),
-        );
+        match runner::output_format() {
+            runner::OutputFormat::Table => println!(
+                "== total == probes={} errors={} concurrency_mismatches={} serial_time={}",
+                global.total_probes,
+                global.errors,
+                global.mismatches,
+                runner::format_duration(global.total_serial_time),
+            ),
+            runner::OutputFormat::Tsv => println!(
+                "# total: probes={} errors={} concurrency_mismatches={}",
+                global.total_probes, global.errors, global.mismatches,
+            ),
+        }
         runner::flush_stdout();
 
         if global.mismatches > 0 {
             std::process::exit(1);
         }
-    }
 
-    if std::env::var("nopause").is_err() {
-        println!("Press the Enter key to exit");
-        let _ = std::io::stdin().read_line(&mut String::new());
+        if std::env::var("nopause").is_err()
+            && runner::output_format() == runner::OutputFormat::Table
+        {
+            println!("Press the Enter key to exit");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
     }
 }

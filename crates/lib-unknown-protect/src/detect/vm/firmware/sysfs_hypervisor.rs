@@ -177,7 +177,8 @@ mod tests {
 
     /// 当前 Linux 环境可判定时，返回的令牌必须能通过校验。
     #[test]
-    fn sysfs_hypervisor_type_token_verifies_when_present() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_sysfs_hypervisor_type_token_verifies() {
         if let Some(token) = sysfs_hypervisor_type() {
             assert!(verify(token).is_ok());
         }

@@ -57,7 +57,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn token_is_well_formed() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_token_is_well_formed() {
         let token = wine_signature().expect("wine_signature always returns a token");
         assert!(lib_unknown_opaque::verify(token).is_ok());
     }

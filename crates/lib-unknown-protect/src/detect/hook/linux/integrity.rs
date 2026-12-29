@@ -750,7 +750,8 @@ mod tests {
     }
 
     #[test]
-    fn prologue_tokens_verify_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_prologue_tokens_verify() {
         if let Some(token) = prologue_self() {
             assert!(verify(token).is_ok());
         }
@@ -770,7 +771,8 @@ mod tests {
         )
     ))]
     #[test]
-    fn self_and_libc_prologues_match_disk_on_linux() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_prologues_match_disk_on_linux() {
         let token = prologue_self().expect("self prologue must be decidable on Linux");
         assert!(verify(token).unwrap().0, "self prologue mismatch");
         let token = prologue_libs().expect("libc prologues must be decidable on Linux");
@@ -788,7 +790,8 @@ mod tests {
         )
     ))]
     #[test]
-    fn text_integrity_is_clean_when_decidable_on_linux() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_text_integrity_clean_on_linux() {
         let token = text_integrity().expect("text integrity must be decidable on Linux");
         assert!(verify(token).unwrap().0, "executable segment mismatch");
     }

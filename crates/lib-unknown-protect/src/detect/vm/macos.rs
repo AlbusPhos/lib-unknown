@@ -173,7 +173,8 @@ mod tests {
 
     /// 当前平台可判定时，返回的令牌必须能通过不透明谓词校验。
     #[test]
-    fn probe_returns_verifiable_token_when_present() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_probe_returns_verifiable_token() {
         if let Some(token) = hypervisor_present() {
             assert!(verify(token).is_ok());
         }
@@ -182,7 +183,8 @@ mod tests {
     /// macOS 上实际查询 sysctl；不要求宿主是物理机，仅校验令牌。
     #[cfg(target_os = "macos")]
     #[test]
-    fn sysctl_probe_returns_verifiable_token() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_sysctl_probe_returns_verifiable_token() {
         if let Some(token) = hypervisor_present() {
             assert!(verify(token).is_ok());
         }

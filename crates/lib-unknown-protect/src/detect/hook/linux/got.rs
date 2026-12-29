@@ -1409,7 +1409,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn got_is_decidable_and_clean_on_linux() {
+    // [SMOKE] 仅验证当前主机可判定且未误报，不代表检出能力；真实判定由 examples/report.rs 人工对比。
+    fn smoke_host_got_clean_on_linux() {
         use lib_unknown_opaque::verify;
 
         let token = got().expect("got must be decidable on a clean Linux process");

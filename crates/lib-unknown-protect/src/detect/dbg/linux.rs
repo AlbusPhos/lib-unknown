@@ -705,14 +705,16 @@ mod tests {
     }
 
     #[test]
-    fn suspicious_dylibs_token_verifies_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_suspicious_dylibs_token_verifies() {
         if let Some(token) = suspicious_dylibs() {
             assert!(verify(token).is_ok());
         }
     }
 
     #[test]
-    fn tracer_pid_token_verifies_when_decidable() {
+    // [SMOKE] 仅验证探针可调用且令牌可校验，不验证检测语义；真实判定由 examples/report.rs 人工对比。
+    fn smoke_tracer_pid_token_verifies() {
         if let Some(token) = tracer_pid() {
             assert!(verify(token).is_ok());
         }
