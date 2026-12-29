@@ -89,7 +89,7 @@ mod imp {
     use core::ffi::{CStr, c_char, c_int, c_void};
     use core::ops::Range;
 
-    use lib_unknown_binfmt::elf::{ElfImage, PF_X, PT_LOAD};
+    use lib_unknown_binfmt::elf::{ElfFile, PF_X, PT_LOAD};
     use lib_unknown_polymorphism::poly;
     use lib_unknown_sys::fs::unix::{MetadataExt, OpenOptionsExt};
     use lib_unknown_sys::fs::{File, OpenOptions};
@@ -311,7 +311,7 @@ mod imp {
         if !bytes.is_complete() || bytes.bytes.len() as u64 != disk_file.size {
             return DiffOutcome::Undecidable;
         }
-        let Some(image) = ElfImage::parse(&bytes.bytes) else {
+        let Some(image) = ElfFile::parse(&bytes.bytes) else {
             return DiffOutcome::Undecidable;
         };
         if image.has_android_packed_relocations() {
@@ -334,28 +334,41 @@ mod imp {
         let Ok(base_u64) = u64::try_from(base) else {
             return DiffOutcome::Undecidable;
         };
-        let Some(reloc_ranges_raw) = image.relocation_ranges() else {
-            return DiffOutcome::Undecidable;
-        };
-        let mut reloc_ranges: Vec<Range<u64>> = Vec::with_capacity(reloc_ranges_raw.len());
-        for range in reloc_ranges_raw {
-            let Ok(start) = u64::try_from(range.start) else {
-                return DiffOutcome::Undecidable;
+        let mut reloc_ranges: Vec<Range<u64>> = Vec::new();
+        let mut range_overflow = false;
+        let Some(()) = image.try_for_each_relocation_range(|range| {
+            let (Ok(start), Ok(end)) = (u64::try_from(range.start), u64::try_from(range.end))
+            else {
+                range_overflow = true;
+                return core::ops::ControlFlow::Break(());
             };
-            let Ok(end) = u64::try_from(range.end) else {
-                return DiffOutcome::Undecidable;
-            };
-            let Some(start) = base_u64.checked_add(start) else {
-                return DiffOutcome::Undecidable;
-            };
-            let Some(end) = base_u64.checked_add(end) else {
-                return DiffOutcome::Undecidable;
+            let (Some(start), Some(end)) = (base_u64.checked_add(start), base_u64.checked_add(end))
+            else {
+                range_overflow = true;
+                return core::ops::ControlFlow::Break(());
             };
             if start < end {
                 reloc_ranges.push(start..end);
             }
+            core::ops::ControlFlow::Continue(())
+        }) else {
+            return DiffOutcome::Undecidable;
+        };
+        if range_overflow {
+            return DiffOutcome::Undecidable;
         }
         reloc_ranges.sort_by_key(|range| range.start);
+        let mut merged: Vec<Range<u64>> = Vec::with_capacity(reloc_ranges.len());
+        for range in reloc_ranges {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        let reloc_ranges = merged;
         let raw = image.raw();
         let mut compared = 0usize;
         for phdr in image.program_headers() {

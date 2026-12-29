@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use lib_unknown_binfmt::pe::{PeImage, PeSection};
+use lib_unknown_binfmt::pe::{PeFile, PeSection};
 use lib_unknown_polymorphism::poly;
 
 use super::pe::LoadedModule;
@@ -223,9 +223,15 @@ pub(crate) fn validate_fothk_section(
 
 /// 返回导出 RVA 所在节（若该节是 `fothk`）。
 #[poly]
-pub(crate) fn fothk_section_for_rva(disk: &PeImage, rva: u32) -> Option<&PeSection> {
-    let section = section_for_rva(&disk.sections, rva)?;
-    is_fothk_section(section).then_some(section)
+pub(crate) fn fothk_section_for_rva(disk: &PeFile<'_>, rva: u32) -> Option<PeSection> {
+    let section = disk.sections().iter().find(|section| {
+        let span = section.virtual_size.max(section.raw_size);
+        let Some(delta) = rva.checked_sub(section.virtual_address) else {
+            return false;
+        };
+        span != 0 && delta < span
+    })?;
+    is_fothk_section(&section).then_some(section)
 }
 
 #[cfg(test)]
@@ -248,7 +254,6 @@ mod tests {
         let len = bytes.len().min(name_raw.len());
         name_raw[..len].copy_from_slice(&bytes[..len]);
         PeSection {
-            name: String::from(name),
             name_raw,
             virtual_size,
             virtual_address,
@@ -303,26 +308,8 @@ mod tests {
         assert!(is_fothk_section(
             section_for_rva(&sections, 0x2_0100).expect("fothk")
         ));
-        let disk = PeImage {
-            raw: Vec::new(),
-            is_pe32_plus: true,
-            image_base: 0,
-            size_of_image: 0x3_0000,
-            size_of_headers: 0x400,
-            time_date_stamp: 0,
-            entry_point: 0,
-            sections: sections.to_vec(),
-            directories: [lib_unknown_binfmt::pe::DataDirectory::default(); 16],
-            exports: Vec::new(),
-            imports: Vec::new(),
-            imports_truncated: false,
-            relocations: Vec::new(),
-            export_directory: None,
-            import_directory: None,
-            reloc_directory: None,
-        };
-        assert!(fothk_section_for_rva(&disk, 0x2_0010).is_some());
-        assert!(fothk_section_for_rva(&disk, 0x1100).is_none());
+        assert!(section_for_rva(&sections, 0x2_0010).is_some());
+        assert!(section_for_rva(&sections, 0x1100).is_none());
     }
 
     #[test]

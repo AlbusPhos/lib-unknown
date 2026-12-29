@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 #[allow(unused_imports)]
-use lib_unknown_binfmt::pe::{DataDirectory, PeHeaders, parse_pe_headers, version_gate_matches};
+use lib_unknown_binfmt::pe::{DataDirectory, PeFile, PeHeaderScalars, PeHeaderView, PeSection};
 use lib_unknown_polymorphism::poly;
 
 #[cfg(windows)]
@@ -60,8 +60,8 @@ pub(crate) fn read_u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
 
 /// 取 PE 头中的第 `index` 个数据目录项；越界返回零项。
 #[poly]
-pub(crate) fn data_directory(headers: &PeHeaders, index: usize) -> DataDirectory {
-    headers.data_directory(index)
+pub(crate) fn data_directory(headers: &PeHeaderScalars, index: usize) -> DataDirectory {
+    headers.directories.get(index).copied().unwrap_or_default()
 }
 
 /// 取路径或模块名中的基名（最后一个 `/` 或 `\` 之后的部分）。
@@ -498,7 +498,12 @@ struct ParsedImports {
 
 /// 从磁盘原始文件切片中按 RVA 取一段字节。
 #[poly]
-fn disk_slice<'a>(raw: &'a [u8], headers: &PeHeaders, rva: u32, len: usize) -> Option<&'a [u8]> {
+fn disk_slice<'a>(
+    raw: &'a [u8],
+    headers: &PeHeaderView<'_>,
+    rva: u32,
+    len: usize,
+) -> Option<&'a [u8]> {
     let (offset, avail) = headers.rva_to_file_span(rva)?;
     if avail < len {
         return None;
@@ -523,9 +528,9 @@ fn delay_rva(field: u64, attributes: u32, image_base: u64) -> Option<u32> {
 }
 
 #[poly]
-fn parse_delay_iat_ranges(raw: &[u8], headers: &PeHeaders) -> Vec<(u32, u32)> {
+fn parse_delay_iat_ranges(raw: &[u8], headers: &PeHeaderView<'_>) -> Vec<(u32, u32)> {
     let mut ranges = Vec::new();
-    let directory = data_directory(headers, 13);
+    let directory = headers.data_directory(13);
     if directory.rva == 0 || directory.size == 0 {
         return ranges;
     }
@@ -778,7 +783,8 @@ fn read_memory_bytes(addr: Option<usize>, len: usize) -> Option<Vec<u8>> {
 pub(crate) struct DiskImage {
     file: lib_unknown_sys::fs::File,
     pub(crate) len: u64,
-    pub(crate) headers: PeHeaders,
+    header: Vec<u8>,
+    scalars: PeHeaderScalars,
 }
 
 #[cfg(windows)]
@@ -801,8 +807,29 @@ impl DiskImage {
         let mut header = vec![0u8; header_len];
         file.seek(SeekFrom::Start(0)).ok()?;
         file.read_exact(&mut header).ok()?;
-        let headers = parse_pe_headers(&header)?;
-        Some(Self { file, len, headers })
+        let scalars = PeHeaderView::parse(&header)?.scalars();
+        Some(Self {
+            file,
+            len,
+            header,
+            scalars,
+        })
+    }
+
+    /// 返回已缓存 PE 头标量字段。
+    #[must_use]
+    #[poly]
+    pub(crate) fn scalars(&self) -> PeHeaderScalars {
+        self.scalars
+    }
+
+    /// 返回缓存的节表副本。
+    #[must_use]
+    #[poly]
+    pub(crate) fn sections(&self) -> Vec<PeSection> {
+        PeHeaderView::parse(&self.header)
+            .map(|headers| headers.sections().iter().collect())
+            .unwrap_or_default()
     }
 
     /// 从文件绝对偏移读取并读满。
@@ -822,7 +849,10 @@ impl DiskImage {
     /// 按 RVA 读取 `len` 字节。
     #[poly]
     pub(crate) fn read_rva(&mut self, rva: u32, len: usize) -> Option<Vec<u8>> {
-        let (offset, avail) = self.headers.rva_to_file_span(rva)?;
+        let (offset, avail) = {
+            let headers = PeHeaderView::parse(&self.header)?;
+            headers.rva_to_file_span(rva)?
+        };
         if avail < len {
             return None;
         }
@@ -834,7 +864,10 @@ impl DiskImage {
     /// 按 RVA 读取 NUL 结尾字符串（最多 `max_len` 字节）。
     #[poly]
     pub(crate) fn read_rva_string(&mut self, rva: u32, max_len: usize) -> Option<Vec<u8>> {
-        let (offset, avail) = self.headers.rva_to_file_span(rva)?;
+        let (offset, avail) = {
+            let headers = PeHeaderView::parse(&self.header)?;
+            headers.rva_to_file_span(rva)?
+        };
         let len = avail.min(max_len);
         let mut buffer = vec![0u8; len];
         self.read_at(offset, &mut buffer)?;
@@ -888,17 +921,17 @@ fn find_module_named<'a>(modules: &'a [LoadedModule], name: &[u8]) -> Option<&'a
 struct LoadedExports {
     base: usize,
     size_of_image: u32,
-    headers: PeHeaders,
+    header: Vec<u8>,
     exports: ParsedExports,
 }
 
 #[cfg(windows)]
 #[poly]
-fn headers_rva_mapped(headers: &PeHeaders, rva: u32) -> bool {
+fn headers_rva_mapped(headers: &PeHeaderView<'_>, rva: u32) -> bool {
     if rva < headers.size_of_headers {
         return true;
     }
-    headers.sections.iter().any(|section| {
+    headers.sections().iter().any(|section| {
         let mapped_len = section.virtual_size.max(section.raw_size);
         let Some(end) = section.virtual_address.checked_add(mapped_len) else {
             return false;
@@ -918,8 +951,8 @@ fn load_module_exports(module: &LoadedModule) -> Option<LoadedExports> {
     if !read_process_memory_exact(module.base, &mut header) {
         return None;
     }
-    let headers = parse_pe_headers(&header)?;
-    let directory = data_directory(&headers, 0);
+    let headers = PeHeaderView::parse(&header)?;
+    let directory = headers.data_directory(0);
     if directory.rva == 0 || directory.size == 0 || directory.size > MAX_EXPORT_DIR_SIZE {
         return None;
     }
@@ -935,7 +968,7 @@ fn load_module_exports(module: &LoadedModule) -> Option<LoadedExports> {
     Some(LoadedExports {
         base: module.base,
         size_of_image: headers.size_of_image,
-        headers,
+        header,
         exports,
     })
 }
@@ -960,7 +993,7 @@ fn resolve_ordinal_target(
     cache: &mut BTreeMap<usize, Option<LoadedExports>>,
     base: usize,
     size_of_image: u32,
-    headers: &PeHeaders,
+    headers: &PeHeaderView<'_>,
     entry: &ExportOrdinal,
     depth: u8,
     authoritative: bool,
@@ -1024,7 +1057,7 @@ fn resolve_export_in_loaded(
         let loaded = load_module_exports(module);
         cache.insert(key, loaded);
     }
-    let (base, size_of_image, headers, entry) = {
+    let (base, size_of_image, header, entry) = {
         let Some(loaded) = cache.get(&key).and_then(Option::as_ref) else {
             return LookupOutcome::Unavailable;
         };
@@ -1038,9 +1071,12 @@ fn resolve_export_in_loaded(
         (
             loaded.base,
             loaded.size_of_image,
-            loaded.headers.clone(),
+            loaded.header.clone(),
             entry,
         )
+    };
+    let Some(headers) = PeHeaderView::parse(&header) else {
+        return LookupOutcome::Unavailable;
     };
     resolve_ordinal_target(
         modules,
@@ -1239,18 +1275,18 @@ fn check_eat_module(module: &LoadedModule) -> EatModuleVerdict {
     if !read_process_memory_exact(module.base, &mut memory_header) {
         return EatModuleVerdict::Unavailable;
     }
-    let Some(memory_headers) = parse_pe_headers(&memory_header) else {
+    let Some(memory_headers) = PeHeaderView::parse(&memory_header) else {
         return EatModuleVerdict::Unavailable;
     };
     let Some(mut disk) = DiskImage::open(module) else {
         return EatModuleVerdict::Unavailable;
     };
-    let disk_headers = disk.headers.clone();
-    if !version_gate_matches(&memory_headers, &disk_headers) {
+    let disk_scalars = disk.scalars();
+    if !memory_headers.scalars().version_gate_matches(&disk_scalars) {
         return EatModuleVerdict::Unavailable;
     }
-    let memory_dir = data_directory(&memory_headers, 0);
-    let disk_dir = data_directory(&disk_headers, 0);
+    let memory_dir = memory_headers.data_directory(0);
+    let disk_dir = data_directory(&disk_scalars, 0);
     let memory_absent = memory_dir.rva == 0 || memory_dir.size == 0;
     let disk_absent = disk_dir.rva == 0 || disk_dir.size == 0;
     if memory_absent && disk_absent {
@@ -1317,7 +1353,7 @@ fn check_iat_module(
         return counts;
     };
     let header_bytes = raw.len().min(MAX_DISK_HEADER_BYTES);
-    let Some(disk_headers) = parse_pe_headers(&raw[..header_bytes]) else {
+    let Some(disk_headers) = PeHeaderView::parse(&raw[..header_bytes]) else {
         counts.undecidable = true;
         return counts;
     };
@@ -1331,35 +1367,38 @@ fn check_iat_module(
         counts.undecidable = true;
         return counts;
     }
-    let Some(memory_headers) = parse_pe_headers(&memory_header) else {
+    let Some(memory_headers) = PeHeaderView::parse(&memory_header) else {
         counts.undecidable = true;
         return counts;
     };
-    if !version_gate_matches(&memory_headers, &disk_headers) {
+    if !memory_headers.version_gate_matches(&disk_headers) {
         counts.undecidable = true;
         return counts;
     }
-    let Some(disk) = pe::parse_pe(&raw) else {
+    let Some(disk) = PeFile::parse(&raw) else {
         counts.undecidable = true;
         return counts;
     };
-    if disk.imports_truncated {
+    let mut scan = disk.imports();
+    let import_count = scan.by_ref().count();
+    if scan.truncated() {
         counts.truncated = true;
+        return counts;
+    }
+    if import_count == 0 {
         return counts;
     }
     let parsed = ParsedImports {
         delay_iat_ranges: parse_delay_iat_ranges(&raw, &disk_headers),
     };
-    if disk.imports.is_empty() {
-        return counts;
-    }
     let ptr_size = if disk_headers.is_pe32_plus {
         8usize
     } else {
         4usize
     };
     let source_name = module_base_name(module);
-    for import in &disk.imports {
+    let scan = disk.imports();
+    for import in scan {
         let Some(iat_address) = module.base.checked_add(import.iat_rva as usize) else {
             counts.unknown += 1;
             continue;
@@ -1386,8 +1425,8 @@ fn check_iat_module(
                 }
             }
         };
-        let lookup = match (&import.name, import.ordinal) {
-            (Some(name), _) if !name.is_empty() => ExportLookup::Name(name.as_bytes().to_vec()),
+        let lookup = match (import.name, import.ordinal) {
+            (Some(name), _) if !name.is_empty() => ExportLookup::Name(name.to_vec()),
             (_, Some(ordinal)) => ExportLookup::Ordinal(u32::from(ordinal)),
             _ => {
                 counts.unknown += 1;
@@ -1399,18 +1438,13 @@ fn check_iat_module(
             ExportLookup::Ordinal(_) => &[],
         };
         let delay = rva_in_ranges(import.iat_rva, &parsed.delay_iat_ranges);
-        let wow64_exempt = is_wow64_exempt(
-            is_wow64,
-            source_name,
-            import.module.as_bytes(),
-            symbol_bytes,
-        );
+        let wow64_exempt = is_wow64_exempt(is_wow64, source_name, import.module, symbol_bytes);
         if delay || wow64_exempt {
             counts.exempt += 1;
             continue;
         }
         let (expected, authoritative) =
-            match resolve_symbol_in_modules(modules, cache, import.module.as_bytes(), &lookup, 0) {
+            match resolve_symbol_in_modules(modules, cache, import.module, &lookup, 0) {
                 LookupOutcome::Found {
                     addresses,
                     authoritative,
@@ -1518,16 +1552,14 @@ pub fn iat() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
-    use lib_unknown_binfmt::pe::parse_pe;
 
-    fn make_headers(is_64: bool) -> PeHeaders {
+    fn make_headers(is_64: bool) -> PeHeaderScalars {
         let mut dirs = [DataDirectory::default(); 16];
         dirs[0] = DataDirectory {
             rva: 0x2000,
             size: 0x200,
         };
-        PeHeaders {
+        PeHeaderScalars {
             is_pe32_plus: is_64,
             time_date_stamp: 0x1122_3344,
             size_of_image: 0x4000,
@@ -1535,15 +1567,6 @@ mod tests {
             image_base: 0x1_8000_0000,
             entry_point: 0,
             directories: dirs,
-            sections: vec![lib_unknown_binfmt::pe::PeSection {
-                name: String::from(".text"),
-                name_raw: *b".text\0\0\0",
-                virtual_size: 0x1000,
-                virtual_address: 0x1000,
-                raw_size: 0x1000,
-                raw_offset: 0x400,
-                characteristics: 0x6000_0020,
-            }],
         }
     }
 
@@ -1617,35 +1640,35 @@ mod tests {
     fn parse_pe_headers_and_rva_mapping() {
         for is_64 in [false, true] {
             let raw = minimal_pe(is_64);
-            let headers = parse_pe_headers(&raw).unwrap();
+            let headers = PeHeaderView::parse(&raw).unwrap();
             assert_eq!(headers.is_pe32_plus, is_64);
             assert_eq!(headers.time_date_stamp, 0xAABB_CCDD);
             assert_eq!(headers.size_of_image, 0x3000);
             assert_eq!(headers.size_of_headers, 0x400);
-            assert_eq!(data_directory(&headers, 0).rva, 0x2000);
-            assert_eq!(headers.sections.len(), 1);
+            assert_eq!(data_directory(&headers.scalars(), 0).rva, 0x2000);
+            assert_eq!(headers.section_count(), 1);
             let expected_base = if is_64 { 0x1_4000_0000 } else { 0x4000_0000 };
             assert_eq!(headers.image_base, expected_base);
             assert_eq!(headers.rva_to_file_span(0x100), Some((0x100, 0x300)));
             assert_eq!(headers.rva_to_file_span(0x1100), Some((0x500, 0xF00)));
             assert_eq!(headers.rva_to_file_span(0x3000), None);
         }
-        assert!(parse_pe_headers(b"MZ").is_none());
+        assert!(PeHeaderView::parse(b"MZ").is_none());
     }
 
     #[test]
     fn version_gate_checks_timestamp_size_and_width() {
         let memory = make_headers(true);
         let mut disk = make_headers(true);
-        assert!(version_gate_matches(&memory, &disk));
+        assert!(memory.version_gate_matches(&disk));
         disk.time_date_stamp += 1;
-        assert!(!version_gate_matches(&memory, &disk));
+        assert!(!memory.version_gate_matches(&disk));
         disk.time_date_stamp -= 1;
         disk.size_of_image += 0x1000;
-        assert!(!version_gate_matches(&memory, &disk));
+        assert!(!memory.version_gate_matches(&disk));
         disk.size_of_image -= 0x1000;
         disk.is_pe32_plus = false;
-        assert!(!version_gate_matches(&memory, &disk));
+        assert!(!memory.version_gate_matches(&disk));
     }
 
     #[test]
@@ -1999,15 +2022,18 @@ mod tests {
         put_u64(&mut raw, 0x660, 1);
         put_u64(&mut raw, 0x668, 0);
 
-        let headers = parse_pe_headers(&raw).unwrap();
-        let image = parse_pe(&raw).unwrap();
-        assert_eq!(image.imports.len(), 2);
-        assert_eq!(image.imports[0].module, "kernel32.dll");
-        assert_eq!(image.imports[0].name.as_deref(), Some("CreateFileW"));
-        assert_eq!(image.imports[0].ordinal, None);
-        assert_eq!(image.imports[0].iat_rva, 0x1160);
-        assert_eq!(image.imports[1].ordinal, Some(0x12));
-        assert_eq!(image.imports[1].iat_rva, 0x1168);
+        let headers = PeHeaderView::parse(&raw).unwrap();
+        let image = PeFile::parse(&raw).unwrap();
+        let mut imports = image.imports();
+        let first = imports.next().unwrap();
+        assert_eq!(first.module, b"kernel32.dll");
+        assert_eq!(first.name, Some(&b"CreateFileW"[..]));
+        assert_eq!(first.ordinal, None);
+        assert_eq!(first.iat_rva, 0x1160);
+        let second = imports.next().unwrap();
+        assert_eq!(second.ordinal, Some(0x12));
+        assert_eq!(second.iat_rva, 0x1168);
+        assert!(!imports.truncated());
         assert_eq!(
             parse_delay_iat_ranges(&raw, &headers),
             vec![(0x1240, 0x1248)]

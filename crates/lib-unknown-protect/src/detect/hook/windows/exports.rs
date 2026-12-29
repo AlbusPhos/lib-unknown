@@ -8,7 +8,7 @@ use lib_unknown_polymorphism::poly;
 use super::super::pattern::{Arch, PatchShape, classify_patch};
 use super::fothk;
 use super::pe;
-use super::pe::{ExportInfo, current_arch};
+use super::pe::{ExportRef, PeFile, current_arch};
 #[cfg(windows)]
 use crate::detect::hook::contracts::ScanState;
 
@@ -91,7 +91,7 @@ struct PrologueCheck {
 
 /// 比较内存与磁盘序言字节，忽略 `masked` 标记的重定位字节偏移。
 #[poly]
-fn diff_prologue(mem: &[u8], disk: &[u8], masked: &[usize]) -> Option<PrologueDiff> {
+fn diff_prologue(mem: &[u8], disk: &[u8], masked: u128) -> Option<PrologueDiff> {
     let compared = mem.len().min(disk.len());
     if compared == 0 {
         return None;
@@ -99,7 +99,7 @@ fn diff_prologue(mem: &[u8], disk: &[u8], masked: &[usize]) -> Option<PrologueDi
     let mut differing = 0usize;
     let mut first_diff = None;
     for index in 0..compared {
-        if mem[index] != disk[index] && !masked.contains(&index) {
+        if mem[index] != disk[index] && masked & (1u128 << index) == 0 {
             if first_diff.is_none() {
                 first_diff = Some(index);
             }
@@ -121,7 +121,7 @@ fn classify_prologue_shape(bytes: &[u8], arch: Arch) -> PatchShape {
 
 /// 综合字节比较与 patch 形态分类评估一个导出序言。
 #[poly]
-fn check_prologue(mem: &[u8], disk: &[u8], masked: &[usize], arch: Arch) -> Option<PrologueCheck> {
+fn check_prologue(mem: &[u8], disk: &[u8], masked: u128, arch: Arch) -> Option<PrologueCheck> {
     let diff = diff_prologue(mem, disk, masked)?;
     let status = if diff.differing == 0 {
         PrologueStatus::Clean
@@ -144,8 +144,29 @@ fn check_prologue(mem: &[u8], disk: &[u8], masked: &[usize], arch: Arch) -> Opti
 ///
 /// 用于内部诊断与后续全 `.text` diff 报告；未匹配任何导出时返回 `None`。
 #[poly]
-pub(crate) fn attribute_address(exports: &[ExportInfo], rva: u32) -> Option<&ExportInfo> {
-    pe::nearest_export_in(exports, rva)
+pub(crate) fn attribute_address<'a>(exports: &[ExportRef<'a>], rva: u32) -> Option<ExportRef<'a>> {
+    let mut before: Option<ExportRef<'a>> = None;
+    let mut after: Option<ExportRef<'a>> = None;
+    for export in exports {
+        if export.forwarded || export.rva == 0 {
+            continue;
+        }
+        if export.rva <= rva {
+            if before.is_none_or(|current| export.rva > current.rva) {
+                before = Some(*export);
+            }
+        } else if after.is_none_or(|current| export.rva < current.rva) {
+            after = Some(*export);
+        }
+    }
+    before.or(after)
+}
+
+#[cfg(windows)]
+#[poly]
+fn attribute_disk_address<'a>(disk: &PeFile<'a>, rva: u32) -> Option<ExportRef<'a>> {
+    let mut scratch = alloc::vec![0u64; disk.export_scratch_words()];
+    disk.nearest_export(&mut scratch, rva)
 }
 
 #[poly]
@@ -214,11 +235,11 @@ fn is_trusted_system_path(path: &str) -> bool {
 }
 
 #[poly]
-fn rva_exec_span_valid(disk: &pe::PeImage, rva: u32, len: usize) -> bool {
+fn rva_exec_span_valid(disk: &PeFile<'_>, rva: u32, len: usize) -> bool {
     let Ok(len) = u32::try_from(len) else {
         return false;
     };
-    disk.headers().sections.iter().any(|section| {
+    disk.sections().iter().any(|section| {
         if section.characteristics & 0x2000_0000 == 0 {
             return false;
         }
@@ -247,8 +268,7 @@ fn module_matches_name(module_name: &str, target: &[u8]) -> bool {
 }
 
 #[poly]
-fn is_nt_or_zw_export(name: &str) -> bool {
-    let bytes = name.as_bytes();
+fn is_nt_or_zw_export(bytes: &[u8]) -> bool {
     let nt = hide_bytes!(b"Nt");
     let zw = hide_bytes!(b"Zw");
     bytes.len() > nt.len() && (bytes.starts_with(&nt) || bytes.starts_with(&zw))
@@ -261,7 +281,7 @@ fn token_for(pass: bool) -> Option<u64> {
 
 #[cfg(windows)]
 #[poly]
-fn disk_baseline_matches(module: &pe::LoadedModule, disk: &pe::PeImage) -> Option<bool> {
+fn disk_baseline_matches(module: &pe::LoadedModule, disk: &PeFile<'_>) -> Option<bool> {
     if module.size < 0x40 {
         return None;
     }
@@ -270,8 +290,9 @@ fn disk_baseline_matches(module: &pe::LoadedModule, disk: &pe::PeImage) -> Optio
     if pe::read_process_memory(module.base, &mut header) != Some(header_len) {
         return None;
     }
-    let memory_headers = pe::parse_pe_headers(&header)?;
-    Some(pe::version_gate_matches(&memory_headers, &disk.headers()))
+    let memory_headers = pe::PeHeaderView::parse(&header)?;
+    let disk_headers = disk.headers();
+    Some(memory_headers.version_gate_matches(&disk_headers))
 }
 
 #[cfg(windows)]
@@ -287,8 +308,9 @@ enum FothkExportCheck {
 #[poly]
 fn check_fothk_export(
     module: &pe::LoadedModule,
-    disk: &pe::PeImage,
+    disk: &PeFile<'_>,
     export_rva: u32,
+    disk_sections: &[pe::PeSection],
     extension_pages: &[(usize, usize)],
 ) -> FothkExportCheck {
     let Some(section) = fothk::fothk_section_for_rva(disk, export_rva) else {
@@ -310,7 +332,7 @@ fn check_fothk_export(
     let Some(raw_end) = raw_start.checked_add(compare_len) else {
         return FothkExportCheck::Unreadable;
     };
-    let Some(raw) = disk.raw.get(raw_start..raw_end) else {
+    let Some(raw) = disk.raw().get(raw_start..raw_end) else {
         return FothkExportCheck::Unreadable;
     };
     let mut disk_bytes = alloc::vec![0u8; mapped_len];
@@ -325,11 +347,11 @@ fn check_fothk_export(
     }
     match fothk::validate_fothk_section(
         module.base,
-        disk.size_of_image,
-        section,
+        disk.size_of_image(),
+        &section,
         &disk_bytes,
         &memory_bytes,
-        &disk.sections,
+        disk_sections,
         extension_pages,
     ) {
         fothk::FothkVerdict::Clean => FothkExportCheck::Clean,
@@ -341,39 +363,38 @@ fn check_fothk_export(
 #[poly]
 fn compare_export_prologue(
     module: &pe::LoadedModule,
-    disk: &pe::PeImage,
-    export: &ExportInfo,
+    disk: &PeFile<'_>,
+    export: &ExportRef<'_>,
     arch: Arch,
+    disk_sections: &[pe::PeSection],
     extension_pages: &[(usize, usize)],
 ) -> Option<bool> {
     if export.forwarded || export.rva == 0 {
         return None;
     }
-    match check_fothk_export(module, disk, export.rva, extension_pages) {
+    match check_fothk_export(module, disk, export.rva, disk_sections, extension_pages) {
         FothkExportCheck::Clean => return Some(true),
         FothkExportCheck::Unreadable => return None,
         FothkExportCheck::Fallback => {}
     }
-    if !pe::rva_is_executable(disk, export.rva)
-        || !rva_exec_span_valid(disk, export.rva, PROLOGUE_LEN)
-    {
+    if !disk.rva_is_executable(export.rva) || !rva_exec_span_valid(disk, export.rva, PROLOGUE_LEN) {
         return None;
     }
-    let disk_offset = pe::rva_to_offset(disk, export.rva)?;
+    let disk_offset = disk.rva_to_offset(export.rva)?;
     let disk_end = disk_offset.checked_add(PROLOGUE_LEN)?;
-    let disk_bytes = disk.raw.get(disk_offset..disk_end)?;
+    let disk_bytes = disk.raw().get(disk_offset..disk_end)?;
     let mut memory = [0u8; PROLOGUE_LEN];
     let addr = module.base.checked_add(export.rva as usize)?;
     let read = pe::read_process_memory(addr, &mut memory)?;
     if read < PROLOGUE_LEN {
         return None;
     }
-    let masked = pe::relocation_offsets(disk, export.rva, PROLOGUE_LEN);
-    let check = check_prologue(&memory, disk_bytes, &masked, arch)?;
+    let masked = disk.relocation_mask(export.rva, PROLOGUE_LEN).unwrap_or(0);
+    let check = check_prologue(&memory, disk_bytes, masked, arch)?;
     if check.status != PrologueStatus::Clean {
         if let Some(diff_index) = check.first_diff {
             let diff_rva = export.rva.saturating_add(diff_index as u32);
-            let _diagnostic_owner = attribute_address(&disk.exports, diff_rva);
+            let _diagnostic_owner = attribute_disk_address(disk, diff_rva);
         }
         return Some(false);
     }
@@ -404,7 +425,7 @@ fn ntdll_stubs_windows() -> Option<u64> {
         state.record_undecidable();
         return state.finish();
     };
-    let Some(disk) = pe::parse_pe(&disk_raw) else {
+    let Some(disk) = PeFile::parse(&disk_raw) else {
         state.record_undecidable();
         return state.finish();
     };
@@ -414,31 +435,47 @@ fn ntdll_stubs_windows() -> Option<u64> {
     }
     let arch = current_arch();
     let extension_pages = fothk::extension_pages_from_modules(core::slice::from_ref(&module));
+    let disk_sections: alloc::vec::Vec<pe::PeSection> = disk.sections().iter().collect();
     let mut seen_rvas = BTreeSet::new();
-
-    for export in &disk.exports {
-        if export.forwarded || export.rva == 0 || !is_nt_or_zw_export(&export.name) {
-            continue;
+    let mut scratch = alloc::vec![0u64; disk.export_scratch_words()];
+    let mut stop = false;
+    let enumerated = disk.for_each_export(&mut scratch, |export| {
+        if stop {
+            return;
         }
-        if !pe::rva_is_executable(&disk, export.rva) {
-            continue;
+        if export.forwarded || export.rva == 0 || !is_nt_or_zw_export(export.name) {
+            return;
+        }
+        if !disk.rva_is_executable(export.rva) {
+            return;
         }
         if seen_rvas.len() >= MAX_STUB_EXPORTS {
             state.record_truncated();
-            break;
+            stop = true;
+            return;
         }
         if !seen_rvas.insert(export.rva) {
-            continue;
+            return;
         }
-        match compare_export_prologue(&module, &disk, export, arch, &extension_pages) {
+        match compare_export_prologue(
+            &module,
+            &disk,
+            &export,
+            arch,
+            &disk_sections,
+            &extension_pages,
+        ) {
             Some(true) => state.record_examined(),
             Some(false) => {
                 state.record_examined();
                 state.record_risk();
-                break;
+                stop = true;
             }
             None => state.record_undecidable(),
         }
+    });
+    if !enumerated {
+        state.record_undecidable();
     }
     state.finish()
 }
@@ -472,7 +509,7 @@ fn export_prologue_windows() -> Option<u64> {
             state.record_undecidable();
             continue;
         };
-        let Some(disk) = pe::parse_pe(&disk_raw) else {
+        let Some(disk) = PeFile::parse(&disk_raw) else {
             state.record_undecidable();
             continue;
         };
@@ -482,20 +519,32 @@ fn export_prologue_windows() -> Option<u64> {
         }
         let mut module_compared = 0usize;
         let mut truncated = false;
-        for export in &disk.exports {
-            if export.forwarded || export.rva == 0 {
-                continue;
+        let disk_sections: alloc::vec::Vec<pe::PeSection> = disk.sections().iter().collect();
+        let mut scratch = alloc::vec![0u64; disk.export_scratch_words()];
+        let enumerated = disk.for_each_export(&mut scratch, |export| {
+            if truncated || stop {
+                return;
             }
-            if !pe::rva_is_executable(&disk, export.rva) {
-                continue;
+            if export.forwarded || export.rva == 0 {
+                return;
+            }
+            if !disk.rva_is_executable(export.rva) {
+                return;
             }
             if module_compared >= MAX_EXPORTS_PER_MODULE || compared >= MAX_TOTAL_EXPORTS {
                 state.record_truncated();
                 truncated = true;
-                break;
+                return;
             }
             module_compared += 1;
-            match compare_export_prologue(module, &disk, export, arch, &extension_pages) {
+            match compare_export_prologue(
+                module,
+                &disk,
+                &export,
+                arch,
+                &disk_sections,
+                &extension_pages,
+            ) {
                 Some(true) => {
                     compared += 1;
                     state.record_examined();
@@ -505,10 +554,12 @@ fn export_prologue_windows() -> Option<u64> {
                     state.record_examined();
                     state.record_risk();
                     stop = true;
-                    break;
                 }
                 None => state.record_undecidable(),
             }
+        });
+        if !enumerated {
+            state.record_undecidable();
         }
         if truncated || stop {
             break;
@@ -546,7 +597,7 @@ fn dbg_api_integrity_windows() -> Option<u64> {
             state.record_undecidable();
             continue;
         };
-        let Some(disk) = pe::parse_pe(&disk_raw) else {
+        let Some(disk) = PeFile::parse(&disk_raw) else {
             state.record_undecidable();
             continue;
         };
@@ -554,8 +605,9 @@ fn dbg_api_integrity_windows() -> Option<u64> {
             state.record_undecidable();
             continue;
         }
+        let disk_sections: alloc::vec::Vec<pe::PeSection> = disk.sections().iter().collect();
         for api in apis {
-            let Some(export) = pe::export_by_name(&disk, api.as_bytes()) else {
+            let Some(export) = disk.lookup_export_by_name(api.as_bytes()) else {
                 state.record_undecidable();
                 continue;
             };
@@ -563,7 +615,14 @@ fn dbg_api_integrity_windows() -> Option<u64> {
                 state.record_undecidable();
                 continue;
             }
-            match compare_export_prologue(module, &disk, &export, arch, &extension_pages) {
+            match compare_export_prologue(
+                module,
+                &disk,
+                &export,
+                arch,
+                &disk_sections,
+                &extension_pages,
+            ) {
                 Some(true) => state.record_examined(),
                 Some(false) => {
                     state.record_examined();
@@ -604,7 +663,6 @@ pub fn dbg_api_integrity() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -623,25 +681,25 @@ mod tests {
         let disk = baseline_prologue();
         let mem = disk;
 
-        let diff = diff_prologue(&mem, &disk, &[]).unwrap();
+        let diff = diff_prologue(&mem, &disk, 0).unwrap();
         assert_eq!(diff.compared, PROLOGUE_LEN);
         assert_eq!(diff.differing, 0);
         assert_eq!(diff.first_diff, None);
 
-        let clean = check_prologue(&mem, &disk, &[], Arch::X86_64).unwrap();
+        let clean = check_prologue(&mem, &disk, 0, Arch::X86_64).unwrap();
         assert_eq!(clean.status, PrologueStatus::Clean);
         assert_eq!(clean.first_diff, None);
 
         let mut patched = disk;
         patched[0] = 0xe9;
         patched[1] = 0x0c;
-        let check = check_prologue(&patched, &disk, &[], Arch::X86_64).unwrap();
+        let check = check_prologue(&patched, &disk, 0, Arch::X86_64).unwrap();
         assert_ne!(check.status, PrologueStatus::Clean);
         assert_eq!(check.first_diff, Some(0));
 
         let mut tail_patched = disk;
         tail_patched[20] = 0x90;
-        let check = check_prologue(&tail_patched, &disk, &[], Arch::X86_64).unwrap();
+        let check = check_prologue(&tail_patched, &disk, 0, Arch::X86_64).unwrap();
         assert_ne!(check.status, PrologueStatus::Clean);
         assert_eq!(check.first_diff, Some(20));
     }
@@ -653,12 +711,13 @@ mod tests {
         loaded[3] ^= 0x55;
         loaded[4] ^= 0xaa;
 
-        let diff = diff_prologue(&loaded, &disk, &[3, 4]).unwrap();
+        let diff = diff_prologue(&loaded, &disk, (1u128 << 3) | (1u128 << 4)).unwrap();
         assert_eq!(diff.differing, 0);
-        let check = check_prologue(&loaded, &disk, &[3, 4], Arch::X86_64).unwrap();
+        let check =
+            check_prologue(&loaded, &disk, (1u128 << 3) | (1u128 << 4), Arch::X86_64).unwrap();
         assert_eq!(check.status, PrologueStatus::Clean);
 
-        let unmasked = check_prologue(&loaded, &disk, &[3], Arch::X86_64).unwrap();
+        let unmasked = check_prologue(&loaded, &disk, 1u128 << 3, Arch::X86_64).unwrap();
         assert_ne!(unmasked.status, PrologueStatus::Clean);
         assert_eq!(unmasked.first_diff, Some(4));
     }
@@ -669,54 +728,54 @@ mod tests {
 
         let mut ff25 = disk;
         ff25[..6].copy_from_slice(&[0xff, 0x25, 0x10, 0x00, 0x00, 0x00]);
-        let check = check_prologue(&ff25, &disk, &[], Arch::X86_64).unwrap();
+        let check = check_prologue(&ff25, &disk, 0, Arch::X86_64).unwrap();
         assert_ne!(check.status, PrologueStatus::Clean);
         let _shape = classify_prologue_shape(&ff25, Arch::X86_64);
 
         let mut hotpatch = disk;
         hotpatch[..2].copy_from_slice(&[0xeb, 0xf9]);
-        let check = check_prologue(&hotpatch, &disk, &[], Arch::X86_64).unwrap();
+        let check = check_prologue(&hotpatch, &disk, 0, Arch::X86_64).unwrap();
         assert_ne!(check.status, PrologueStatus::Clean);
 
-        assert!(diff_prologue(&[], &disk, &[]).is_none());
-        assert!(diff_prologue(&disk, &[], &[]).is_none());
+        assert!(diff_prologue(&[], &disk, 0).is_none());
+        assert!(diff_prologue(&disk, &[], 0).is_none());
     }
 
     #[test]
     fn attributes_diff_to_nearest_preceding_export() {
         let exports = vec![
-            ExportInfo {
-                name: String::from("First"),
+            ExportRef {
+                name: b"First",
                 rva: 0x1000,
                 ordinal: 1,
                 forwarded: false,
             },
-            ExportInfo {
-                name: String::from("Forwarded"),
+            ExportRef {
+                name: b"Forwarded",
                 rva: 0x1100,
                 ordinal: 2,
                 forwarded: true,
             },
-            ExportInfo {
-                name: String::from("Second"),
+            ExportRef {
+                name: b"Second",
                 rva: 0x1200,
                 ordinal: 3,
                 forwarded: false,
             },
-            ExportInfo {
-                name: String::from("Third"),
+            ExportRef {
+                name: b"Third",
                 rva: 0x1300,
                 ordinal: 4,
                 forwarded: false,
             },
         ];
 
-        assert_eq!(attribute_address(&exports, 0x0f00).unwrap().name, "First");
-        assert_eq!(attribute_address(&exports, 0x1004).unwrap().name, "First");
-        assert_eq!(attribute_address(&exports, 0x1104).unwrap().name, "First");
-        assert_eq!(attribute_address(&exports, 0x1208).unwrap().name, "Second");
-        assert_eq!(attribute_address(&exports, 0x1400).unwrap().name, "Third");
-        let empty: Vec<ExportInfo> = Vec::new();
+        assert_eq!(attribute_address(&exports, 0x0f00).unwrap().name, b"First");
+        assert_eq!(attribute_address(&exports, 0x1004).unwrap().name, b"First");
+        assert_eq!(attribute_address(&exports, 0x1104).unwrap().name, b"First");
+        assert_eq!(attribute_address(&exports, 0x1208).unwrap().name, b"Second");
+        assert_eq!(attribute_address(&exports, 0x1400).unwrap().name, b"Third");
+        let empty: Vec<ExportRef<'_>> = Vec::new();
         assert!(attribute_address(&empty, 0x1000).is_none());
     }
 
@@ -750,14 +809,14 @@ mod tests {
 
     #[test]
     fn classifies_nt_zw_names_and_system_paths() {
-        assert!(is_nt_or_zw_export("NtCreateFile"));
-        assert!(is_nt_or_zw_export("ZwClose"));
-        assert!(is_nt_or_zw_export("NtQueryInformationProcess"));
-        assert!(!is_nt_or_zw_export("RtlAllocateHeap"));
-        assert!(!is_nt_or_zw_export("LdrLoadDll"));
-        assert!(!is_nt_or_zw_export("ntdll"));
-        assert!(!is_nt_or_zw_export("Nt"));
-        assert!(!is_nt_or_zw_export(""));
+        assert!(is_nt_or_zw_export(b"NtCreateFile"));
+        assert!(is_nt_or_zw_export(b"ZwClose"));
+        assert!(is_nt_or_zw_export(b"NtQueryInformationProcess"));
+        assert!(!is_nt_or_zw_export(b"RtlAllocateHeap"));
+        assert!(!is_nt_or_zw_export(b"LdrLoadDll"));
+        assert!(!is_nt_or_zw_export(b"ntdll"));
+        assert!(!is_nt_or_zw_export(b"Nt"));
+        assert!(!is_nt_or_zw_export(b""));
 
         assert!(is_trusted_system_path(r"C:\Windows\System32\ntdll.dll"));
         assert!(is_trusted_system_path(r"c:\windows\syswow64\kernel32.dll"));

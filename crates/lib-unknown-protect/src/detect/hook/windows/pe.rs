@@ -31,14 +31,12 @@ pub(crate) struct LoadedModule {
     pub(crate) path: String,
 }
 
-// 纯 PE 解析统一由 `lib-unknown-binfmt` 提供；本模块只保留 Windows 目标下
-// 的 PEB/模块发现、进程内存读取与磁盘文件读取适配。
+// 纯 PE 解析统一由 `lib-unknown-binfmt` 的零分配借用视图提供；本模块只保留
+// Windows 目标下的 PEB/模块发现、进程内存读取与磁盘文件读取适配。
 #[allow(unused_imports)]
 pub(crate) use lib_unknown_binfmt::pe::{
-    DataDirectory, ExportInfo, ImportInfo, PeHeaders, PeImage, PeSection, Relocation,
-    export_by_name, export_by_ordinal, exports, imports, nearest_export, nearest_export_in,
-    parse_pe, parse_pe_headers, relocation_offsets, rva_is_executable, rva_to_offset,
-    section_by_name, version_gate_matches,
+    DataDirectory, ExportRef, ImportRef, ImportScan, PeFile, PeHeaderScalars, PeHeaderView,
+    PeSection, Relocation, SectionTable,
 };
 
 #[poly]
@@ -549,6 +547,7 @@ fn enumerate_modules_windows() -> Option<Vec<LoadedModule>> {
 mod tests {
     use super::*;
     use alloc::vec;
+    use alloc::vec::Vec;
 
     const NT_OFF: usize = 0x40;
     const OPT_OFF: usize = NT_OFF + 24;
@@ -681,22 +680,24 @@ mod tests {
 
     #[test]
     fn parses_pe32_plus_headers_and_sections() {
-        let image = parse_pe(&minimal_pe(true)).expect("PE32+ must parse");
+        let raw = minimal_pe(true);
+        let image = PeHeaderView::parse(&raw).expect("PE32+ must parse");
         assert!(image.is_pe32_plus);
         assert_eq!(image.image_base, 0x1_4000_0000);
         assert_eq!(image.size_of_image, 0x3000);
         assert_eq!(image.size_of_headers, 0x200);
         assert_eq!(image.time_date_stamp, 0x1234_5678);
         assert_eq!(image.entry_point, 0x1010);
-        assert_eq!(image.sections.len(), 2);
-        assert_eq!(image.sections[0].name, ".text");
-        assert_eq!(image.sections[1].name, ".rdata");
-        assert_eq!(image.sections[1].virtual_address, RDATA_RVA);
+        assert_eq!(image.section_count(), 2);
+        assert_eq!(image.section(0).unwrap().name_bytes(), b".text");
+        assert_eq!(image.section(1).unwrap().name_bytes(), b".rdata");
+        assert_eq!(image.section(1).unwrap().virtual_address, RDATA_RVA);
     }
 
     #[test]
     fn parses_pe32_headers() {
-        let image = parse_pe(&minimal_pe(false)).expect("PE32 must parse");
+        let raw = minimal_pe(false);
+        let image = PeHeaderView::parse(&raw).expect("PE32 must parse");
         assert!(!image.is_pe32_plus);
         assert_eq!(image.image_base, 0x1000_0000);
         assert_eq!(image.size_of_image, 0x3000);
@@ -705,70 +706,84 @@ mod tests {
 
     #[test]
     fn rva_to_offset_handles_headers_and_sections() {
-        let image = parse_pe(&minimal_pe(true)).unwrap();
-        assert_eq!(rva_to_offset(&image, 0x40), Some(0x40));
-        assert_eq!(rva_to_offset(&image, 0x1000), Some(TEXT_RAW));
-        assert_eq!(rva_to_offset(&image, 0x1010), Some(TEXT_RAW + 0x10));
-        assert_eq!(rva_to_offset(&image, 0x2000), Some(RDATA_RAW));
-        assert_eq!(rva_to_offset(&image, 0x2200), Some(RDATA_RAW + 0x200));
-        assert_eq!(rva_to_offset(&image, 0x1800), None);
-        assert_eq!(rva_to_offset(&image, 0x5000), None);
+        let raw = minimal_pe(true);
+        let image = PeFile::parse(&raw).unwrap();
+        assert_eq!(image.rva_to_offset(0x40), Some(0x40));
+        assert_eq!(image.rva_to_offset(0x1000), Some(TEXT_RAW));
+        assert_eq!(image.rva_to_offset(0x1010), Some(TEXT_RAW + 0x10));
+        assert_eq!(image.rva_to_offset(0x2000), Some(RDATA_RAW));
+        assert_eq!(image.rva_to_offset(0x2200), Some(RDATA_RAW + 0x200));
+        assert_eq!(image.rva_to_offset(0x1800), None);
+        assert_eq!(image.rva_to_offset(0x5000), None);
     }
 
     #[test]
     fn parses_exports_and_forwarders() {
-        let image = parse_pe(&minimal_pe(true)).unwrap();
-        assert_eq!(image.exports.len(), 3);
+        let raw = minimal_pe(true);
+        let image = PeFile::parse(&raw).unwrap();
+        let mut scratch = vec![0u64; image.export_scratch_words()];
+        let mut exports = Vec::new();
+        assert!(image.for_each_export(&mut scratch, |export| exports.push(export)));
+        assert_eq!(exports.len(), 3);
 
-        let add = export_by_name(&image, b"Add").unwrap();
+        let add = image.lookup_export_by_name(b"Add").unwrap();
         assert_eq!(add.rva, 0x1000);
         assert_eq!(add.ordinal, 1);
         assert!(!add.forwarded);
 
-        let sleep = export_by_name(&image, b"Sleep").unwrap();
+        let sleep = image.lookup_export_by_name(b"Sleep").unwrap();
         assert_eq!(sleep.rva, 0x1010);
         assert_eq!(sleep.ordinal, 3);
         assert!(!sleep.forwarded);
 
-        let forwarded = export_by_name(&image, b"Forwarded").unwrap();
+        let forwarded = image.lookup_export_by_name(b"Forwarded").unwrap();
         assert_eq!(forwarded.rva, 0x2200);
         assert_eq!(forwarded.ordinal, 2);
         assert!(forwarded.forwarded);
 
-        assert!(export_by_name(&image, b"Missing").is_none());
-        assert!(export_by_name(&image, b"add").is_none());
-        assert_eq!(export_by_ordinal(&image, 2).unwrap().name, "Forwarded");
-        assert!(rva_is_executable(&image, 0x1000));
-        assert!(!rva_is_executable(&image, RDATA_RVA));
-        assert_eq!(section_by_name(&image, b".text").unwrap().raw_offset, 0x200);
-        assert_eq!(nearest_export(&image, 0x1008).unwrap().name, "Add");
-        assert_eq!(nearest_export(&image, 0x1018).unwrap().name, "Sleep");
+        assert!(image.lookup_export_by_name(b"Missing").is_none());
+        assert!(image.lookup_export_by_name(b"add").is_none());
+        assert_eq!(
+            image.lookup_export_by_ordinal(2).unwrap().name,
+            b"Forwarded"
+        );
+        assert!(image.rva_is_executable(0x1000));
+        assert!(!image.rva_is_executable(RDATA_RVA));
+        assert_eq!(image.section_by_name(b".text").unwrap().raw_offset, 0x200);
+        assert_eq!(
+            image.nearest_export(&mut scratch, 0x1008).unwrap().name,
+            b"Add"
+        );
+        assert_eq!(
+            image.nearest_export(&mut scratch, 0x1018).unwrap().name,
+            b"Sleep"
+        );
     }
 
     #[test]
     fn rejects_malformed_images() {
-        assert!(parse_pe(&[]).is_none());
-        assert!(parse_pe(&[0u8; 0x80]).is_none());
+        assert!(PeFile::parse(&[]).is_none());
+        assert!(PeFile::parse(&[0u8; 0x80]).is_none());
 
         let mut bad_dos = minimal_pe(true);
         write_u16(&mut bad_dos, 0, 0);
-        assert!(parse_pe(&bad_dos).is_none());
+        assert!(PeFile::parse(&bad_dos).is_none());
 
         let mut bad_nt = minimal_pe(true);
         write_u32(&mut bad_nt, NT_OFF, 0);
-        assert!(parse_pe(&bad_nt).is_none());
+        assert!(PeFile::parse(&bad_nt).is_none());
 
         let mut bad_magic = minimal_pe(true);
         write_u16(&mut bad_magic, OPT_OFF, 0x9999);
-        assert!(parse_pe(&bad_magic).is_none());
+        assert!(PeFile::parse(&bad_magic).is_none());
 
         let mut bad_lfanew = minimal_pe(true);
         write_u32(&mut bad_lfanew, 0x3c, 0xffff_fff0);
-        assert!(parse_pe(&bad_lfanew).is_none());
+        assert!(PeFile::parse(&bad_lfanew).is_none());
 
         let mut truncated = minimal_pe(true);
         truncated.truncate(OPT_OFF + 0x20);
-        assert!(parse_pe(&truncated).is_none());
+        assert!(PeFile::parse(&truncated).is_none());
     }
 
     #[test]

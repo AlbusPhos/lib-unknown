@@ -201,7 +201,7 @@ mod runtime {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
-    use lib_unknown_binfmt::elf::{ElfImage, PF_X, RelocKind, VERSYM_HIDDEN};
+    use lib_unknown_binfmt::elf::{ElfFile, PF_X, ProgramHeader, RelocKind, VERSYM_HIDDEN};
 
     /// 单个模块文件读取上限（32 MiB）。
     const MAX_MODULE_FILE: usize = 32 * 1024 * 1024;
@@ -218,7 +218,16 @@ mod runtime {
         load_bias: usize,
         identity: FileIdentity,
         arch: Arch,
-        image: ElfImage,
+        bytes: Vec<u8>,
+        phdrs: Vec<ProgramHeader>,
+        has_android_packed_relocations: bool,
+    }
+
+    impl ParsedModule {
+        #[lib_unknown_polymorphism::poly]
+        fn elf(&self) -> Option<ElfFile<'_>> {
+            ElfFile::parse(&self.bytes)
+        }
     }
 
     /// 符号定义记录。
@@ -237,7 +246,7 @@ mod runtime {
     }
 
     #[lib_unknown_polymorphism::poly]
-    fn image_arch(image: &ElfImage) -> Option<Arch> {
+    fn image_arch(image: &ElfFile<'_>) -> Option<Arch> {
         match image.machine() {
             62 => Some(Arch::X86_64),
             183 => Some(Arch::Aarch64),
@@ -275,7 +284,7 @@ mod runtime {
     /// 用 `lib-unknown-binfmt` 的 ELF 视图计算映射对应的加载基址。
     #[lib_unknown_polymorphism::poly]
     fn load_bias_for_image(
-        image: &ElfImage,
+        image: &ElfFile<'_>,
         path: &str,
         identity: FileIdentity,
         regions: &[MemoryRegion],
@@ -309,7 +318,7 @@ mod runtime {
         let Ok(base) = u64::try_from(module.load_bias) else {
             return false;
         };
-        module.image.program_headers().iter().any(|phdr| {
+        module.phdrs.iter().any(|phdr| {
             phdr.p_type == 1
                 && phdr.p_memsz != 0
                 && (!require_exec || phdr.p_flags & PF_X != 0)
@@ -353,9 +362,7 @@ mod runtime {
         if modules.is_empty() {
             return None;
         }
-        let arch = modules
-            .iter()
-            .find_map(|module| image_arch(&module.image))?;
+        let arch = modules.first()?.arch;
         let definitions = collect_definitions(&modules);
         let mem = ProcMem::open_self()?;
         let mut grouped: BTreeMap<Vec<u8>, Vec<SlotObservation>> = BTreeMap::new();
@@ -512,7 +519,7 @@ mod runtime {
                 undecidable = true;
                 continue;
             }
-            let Some(image) = ElfImage::parse(&bytes) else {
+            let Some(image) = ElfFile::parse(&bytes) else {
                 undecidable = true;
                 continue;
             };
@@ -529,12 +536,16 @@ mod runtime {
                 undecidable = true;
                 continue;
             };
+            let phdrs: Vec<ProgramHeader> = image.program_headers().iter().collect();
+            let has_android_packed_relocations = image.has_android_packed_relocations();
             modules.push(ParsedModule {
                 path: path.clone(),
                 load_bias,
                 identity: mapped_identity,
                 arch,
-                image,
+                bytes,
+                phdrs,
+                has_android_packed_relocations,
             });
         }
         (modules, undecidable, truncated)
@@ -545,9 +556,12 @@ mod runtime {
     fn collect_definitions(modules: &[ParsedModule]) -> BTreeMap<Vec<u8>, Vec<Definition>> {
         let mut definitions: BTreeMap<Vec<u8>, Vec<Definition>> = BTreeMap::new();
         for (module_index, module) in modules.iter().enumerate() {
-            let count = module.image.symbol_count();
+            let Some(image) = module.elf() else {
+                continue;
+            };
+            let count = image.symbol_count();
             for index in 1..count {
-                let Some(sym) = module.image.symbol_at(index) else {
+                let Some(sym) = image.symbol_at(index) else {
                     continue;
                 };
                 if sym.shndx == 0 || sym.shndx == 0xfff1 || sym.shndx == 0xfff2 {
@@ -561,7 +575,7 @@ mod runtime {
                 if kind == 6 || sym.value == 0 {
                     continue;
                 }
-                let Some(name) = module.image.symbol_name(&sym) else {
+                let Some(name) = image.symbol_name(&sym) else {
                     continue;
                 };
                 if name.is_empty() {
@@ -646,20 +660,25 @@ mod runtime {
         if outcome.undecidable {
             return outcome;
         }
-        if module.image.has_android_packed_relocations() {
+        if module.has_android_packed_relocations {
             outcome.undecidable = true;
             return outcome;
         }
-        let Some(relocs) = module.image.got_relocations() else {
+        let Some(image) = module.elf() else {
             outcome.undecidable = true;
             return outcome;
         };
-        let slot_size = module.image.class().word_size();
-        let bind_now = module
-            .image
-            .dynamic()
-            .is_some_and(|dynamic| dynamic.bind_now);
-        for reloc in relocs {
+        let Some(relocs) = image.got_relocations() else {
+            outcome.undecidable = true;
+            return outcome;
+        };
+        let slot_size = image.class().word_size();
+        let bind_now = image.dynamic().is_some_and(|dynamic| dynamic.bind_now);
+        for item in relocs {
+            let Ok(reloc) = item else {
+                outcome.undecidable = true;
+                return outcome;
+            };
             if reloc.sym_index == 0 {
                 continue;
             }
@@ -667,7 +686,7 @@ mod runtime {
                 outcome.undecidable = true;
                 continue;
             };
-            let Some(sym) = module.image.symbol_at(symbol_index) else {
+            let Some(sym) = image.symbol_at(symbol_index) else {
                 outcome.undecidable = true;
                 continue;
             };
@@ -680,7 +699,7 @@ mod runtime {
                 // TLS 等非代码符号不参与 PLT/GOT 代码指针比较，局部跳过。
                 continue;
             }
-            let Some(name) = module.image.symbol_name(&sym) else {
+            let Some(name) = image.symbol_name(&sym) else {
                 outcome.undecidable = true;
                 continue;
             };
@@ -726,7 +745,7 @@ mod runtime {
             if ifunc {
                 // 未解析的 lazy binding 仍指向调用模块 PLT stub，先按精确 stub 豁免。
                 if !bind_now && reloc.kind == RelocKind::JumpSlot {
-                    match module.image.lazy_plt_target_candidates(&reloc) {
+                    match image.lazy_plt_target_candidates(&reloc) {
                         Some(candidates) => {
                             let is_stub = candidates.iter().any(|&vaddr| {
                                 usize::try_from(vaddr)
@@ -780,7 +799,7 @@ mod runtime {
             // 未解析的 lazy binding 仅当能精确证明为当前 JUMP_SLOT 的 stub 时豁免；
             // 无节头的 stripped ELF 无法建立映射时，不将未解析槽判为风险。
             if !bind_now && reloc.kind == RelocKind::JumpSlot {
-                match module.image.lazy_plt_target_candidates(&reloc) {
+                match image.lazy_plt_target_candidates(&reloc) {
                     Some(candidates) => {
                         let is_stub = candidates.iter().any(|&vaddr| {
                             usize::try_from(vaddr)

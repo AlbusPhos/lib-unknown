@@ -10,13 +10,10 @@ use alloc::vec::Vec;
 
 use lib_unknown_polymorphism::poly;
 
-const IMAGE_DOS_SIGNATURE: u16 = 0x5a4d;
-const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
-const IMAGE_NT_OPTIONAL_HDR32_MAGIC: u16 = 0x010b;
-const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020b;
+use super::view::{DataDirectory, PeHeaderView, PeSection, Relocation};
+
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
-const MAX_SECTIONS: usize = 96;
 const MAX_EXPORT_FUNCTIONS: usize = 65_536;
 const MAX_EXPORT_NAMES: usize = 65_536;
 const MAX_EXPORT_NAME_LEN: usize = 512;
@@ -25,61 +22,6 @@ const MAX_IMPORT_THUNKS: usize = 65_536;
 const MAX_TOTAL_IMPORTS: usize = 262_144;
 const MAX_RELOCATION_BLOCKS: usize = 65_536;
 const MAX_RELOCATIONS: usize = 262_144;
-
-/// PE 节头摘要。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeSection {
-    /// 节名（NUL 去除后的有损 UTF-8）。
-    pub name: String,
-    /// 节名原始 8 字节。
-    pub name_raw: [u8; 8],
-    /// 节在镜像中的 RVA。
-    pub virtual_address: u32,
-    /// 节虚拟大小。
-    pub virtual_size: u32,
-    /// 节在文件中的原始偏移。
-    pub raw_offset: u32,
-    /// 节在文件中的原始大小。
-    pub raw_size: u32,
-    /// 节特性位。
-    pub characteristics: u32,
-}
-
-impl PeSection {
-    /// 返回去除尾部 NUL 填充后的原始节名切片。
-    #[must_use]
-    #[poly]
-    pub fn name_bytes(&self) -> &[u8] {
-        let len = self
-            .name_raw
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(self.name_raw.len());
-        &self.name_raw[..len]
-    }
-}
-
-/// PE 数据目录项（RVA + 大小）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DataDirectory {
-    /// 目录 RVA。
-    pub rva: u32,
-    /// 目录大小。
-    pub size: u32,
-}
-
-impl DataDirectory {
-    /// 目录存在（RVA 与大小均非零）时返回 `(rva, size)`。
-    #[must_use]
-    #[poly]
-    pub const fn as_pair(self) -> Option<(u32, u32)> {
-        if self.rva == 0 || self.size == 0 {
-            None
-        } else {
-            Some((self.rva, self.size))
-        }
-    }
-}
 
 /// 轻量 PE 头与节表视图（用于内存中头部读取与版本闸门）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +58,7 @@ impl PeHeaders {
     pub fn section_by_name(&self, name: &[u8]) -> Option<&PeSection> {
         self.sections
             .iter()
-            .find(|section| section.name.as_bytes() == name)
+            .find(|section| section.name_bytes() == name)
     }
 
     /// 将 RVA 映射为文件绝对偏移与从该位置起连续可用的字节数。
@@ -156,15 +98,6 @@ pub fn version_gate_matches(memory: &PeHeaders, disk: &PeHeaders) -> bool {
     memory.time_date_stamp == disk.time_date_stamp
         && memory.size_of_image == disk.size_of_image
         && memory.is_pe32_plus == disk.is_pe32_plus
-}
-
-/// 单条基址重定位目标范围。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Relocation {
-    /// 目标 RVA。
-    pub rva: u32,
-    /// 目标字节宽度。
-    pub size: u8,
 }
 
 /// 单条导入记录。
@@ -255,113 +188,16 @@ pub struct ExportInfo {
 #[must_use]
 #[poly]
 pub fn parse_pe_headers(image: &[u8]) -> Option<PeHeaders> {
-    if image.len() < 0x40 {
-        return None;
-    }
-    if read_u16_at(image, 0)? != IMAGE_DOS_SIGNATURE {
-        return None;
-    }
-    let e_lfanew = read_u32_at(image, 0x3c)? as usize;
-    if e_lfanew < 0x40 {
-        return None;
-    }
-    let nt_end = e_lfanew.checked_add(24)?;
-    if nt_end > image.len() {
-        return None;
-    }
-    if read_u32_at(image, e_lfanew)? != IMAGE_NT_SIGNATURE {
-        return None;
-    }
-
-    let num_sections = read_u16_at(image, e_lfanew + 6)? as usize;
-    if num_sections == 0 || num_sections > MAX_SECTIONS {
-        return None;
-    }
-    let time_date_stamp = read_u32_at(image, e_lfanew + 8)?;
-    let opt_size = read_u16_at(image, e_lfanew + 20)? as usize;
-    let opt = nt_end;
-    let opt_end = opt.checked_add(opt_size)?;
-    if opt_size < 2 || opt_end > image.len() {
-        return None;
-    }
-
-    let magic = read_u16_at(image, opt)?;
-    let is_pe32_plus = match magic {
-        IMAGE_NT_OPTIONAL_HDR32_MAGIC => false,
-        IMAGE_NT_OPTIONAL_HDR64_MAGIC => true,
-        _ => return None,
-    };
-    // 至少覆盖到 NumberOfRvaAndSizes 字段（PE32: 0x60，PE32+: 0x70）。
-    let min_opt_size = if is_pe32_plus { 0x70 } else { 0x60 };
-    if opt_size < min_opt_size {
-        return None;
-    }
-
-    let entry_point = read_u32_at(image, opt.checked_add(16)?)?;
-    let (image_base, num_rva_off, dirs_off) = if is_pe32_plus {
-        (
-            read_u64_at(image, opt.checked_add(24)?)?,
-            0x6c_usize,
-            0x70_usize,
-        )
-    } else {
-        (
-            u64::from(read_u32_at(image, opt.checked_add(28)?)?),
-            0x5c_usize,
-            0x60_usize,
-        )
-    };
-    let size_of_image = read_u32_at(image, opt.checked_add(0x38)?)?;
-    let size_of_headers = read_u32_at(image, opt.checked_add(0x3c)?)?;
-    let num_rva = read_u32_at(image, opt.checked_add(num_rva_off)?)? as usize;
-    let available_dirs = opt_size.saturating_sub(dirs_off) / 8;
-    let dir_count = num_rva.min(available_dirs).min(16);
-    let mut directories = [DataDirectory::default(); 16];
-    for (index, directory) in directories.iter_mut().enumerate().take(dir_count) {
-        let base = opt
-            .checked_add(dirs_off)?
-            .checked_add(index.checked_mul(8)?)?;
-        *directory = DataDirectory {
-            rva: read_u32_at(image, base)?,
-            size: read_u32_at(image, base.checked_add(4)?)?,
-        };
-    }
-
-    let section_table = opt_end;
-    let section_bytes = num_sections.checked_mul(40)?;
-    let section_end = section_table.checked_add(section_bytes)?;
-    if section_end > image.len() {
-        return None;
-    }
-    let mut sections = Vec::with_capacity(num_sections);
-    for index in 0..num_sections {
-        let base = section_table.checked_add(index.checked_mul(40)?)?;
-        let name_raw: [u8; 8] = image.get(base..base.checked_add(8)?)?.try_into().ok()?;
-        let name_len = name_raw
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(name_raw.len());
-        let name = String::from_utf8_lossy(&name_raw[..name_len]).into_owned();
-        sections.push(PeSection {
-            name,
-            name_raw,
-            virtual_size: read_u32_at(image, base.checked_add(8)?)?,
-            virtual_address: read_u32_at(image, base.checked_add(12)?)?,
-            raw_size: read_u32_at(image, base.checked_add(16)?)?,
-            raw_offset: read_u32_at(image, base.checked_add(20)?)?,
-            characteristics: read_u32_at(image, base.checked_add(36)?)?,
-        });
-    }
-
+    let view = PeHeaderView::parse(image)?;
     Some(PeHeaders {
-        is_pe32_plus,
-        time_date_stamp,
-        size_of_image,
-        size_of_headers,
-        image_base,
-        entry_point,
-        directories,
-        sections,
+        is_pe32_plus: view.is_pe32_plus,
+        time_date_stamp: view.time_date_stamp,
+        size_of_image: view.size_of_image,
+        size_of_headers: view.size_of_headers,
+        image_base: view.image_base,
+        entry_point: view.entry_point,
+        directories: view.directories,
+        sections: view.sections().iter().collect(),
     })
 }
 
@@ -869,7 +705,7 @@ pub fn section_by_name<'a>(image: &'a PeImage, name: &[u8]) -> Option<&'a PeSect
     image
         .sections
         .iter()
-        .find(|section| section.name.as_bytes() == name)
+        .find(|section| section.name_bytes() == name)
 }
 
 /// 判断 RVA 是否落在可执行节区中。
@@ -1185,5 +1021,172 @@ mod tests {
         let image = parse_pe(&raw).unwrap();
         assert!(image.imports.is_empty());
         assert!(image.imports_truncated);
+    }
+    #[test]
+    fn borrowed_view_matches_owned_headers_exports_and_relocations() {
+        let raw = export_pe();
+        let owned_headers = parse_pe_headers(&raw).unwrap();
+        let view_headers = crate::pe::PeHeaderView::parse(&raw).unwrap();
+        assert_eq!(view_headers.is_pe32_plus, owned_headers.is_pe32_plus);
+        assert_eq!(view_headers.image_base, owned_headers.image_base);
+        assert_eq!(view_headers.directories, owned_headers.directories);
+        assert_eq!(
+            view_headers.sections().iter().collect::<Vec<_>>(),
+            owned_headers.sections
+        );
+        assert!(view_headers.version_gate_matches(&crate::pe::PeHeaderView::parse(&raw).unwrap()));
+
+        let owned = parse_pe(&raw).unwrap();
+        let view = crate::pe::PeFile::parse(&raw).unwrap();
+        let mut scratch = vec![0u64; view.export_scratch_words()];
+        let mut view_exports = Vec::new();
+        assert!(view.for_each_export(&mut scratch, |export| view_exports.push(export)));
+        assert_eq!(view_exports.len(), owned.exports.len());
+        for (view_export, owned_export) in view_exports.iter().zip(&owned.exports) {
+            assert_eq!(view_export.name, owned_export.name.as_bytes());
+            assert_eq!(view_export.rva, owned_export.rva);
+            assert_eq!(view_export.ordinal, owned_export.ordinal);
+            assert_eq!(view_export.forwarded, owned_export.forwarded);
+        }
+        for name in [&b"Foo"[..], b"AliasFoo", b"Missing"] {
+            assert_eq!(
+                view.lookup_export_by_name(name).map(|e| (
+                    e.rva,
+                    e.ordinal,
+                    e.forwarded,
+                    e.name.to_vec()
+                )),
+                export_by_name(&owned, name).map(|e| (
+                    e.rva,
+                    e.ordinal,
+                    e.forwarded,
+                    e.name.into_bytes()
+                ))
+            );
+        }
+        assert_eq!(
+            view.lookup_export_by_ordinal(11).map(|e| (
+                e.rva,
+                e.ordinal,
+                e.forwarded,
+                e.name.to_vec()
+            )),
+            export_by_ordinal(&owned, 11).map(|e| (
+                e.rva,
+                e.ordinal,
+                e.forwarded,
+                e.name.into_bytes()
+            ))
+        );
+        assert_eq!(
+            view.nearest_export(&mut scratch, 0x1110).map(|e| e.ordinal),
+            nearest_export(&owned, 0x1110).map(|e| e.ordinal)
+        );
+        assert_eq!(view.rva_to_offset(0x1030), rva_to_offset(&owned, 0x1030));
+        assert!(view.rva_is_executable(0x1000));
+        assert_eq!(
+            view.section_by_name(b".text").unwrap().raw_offset,
+            owned.sections[0].raw_offset
+        );
+
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 5 * 8, 0x1100);
+        put_u32(&mut raw, dir_base + 5 * 8 + 4, 14);
+        put_u32(&mut raw, 0x500, 0x2000);
+        put_u32(&mut raw, 0x504, 14);
+        put_u16(&mut raw, 0x508, 0x0000);
+        put_u16(&mut raw, 0x50A, 0x1001);
+        put_u16(&mut raw, 0x50C, 0xA000);
+        let owned_reloc = parse_pe(&raw).unwrap();
+        let view_reloc = crate::pe::PeFile::parse(&raw).unwrap();
+        let mut view_relocations = Vec::new();
+        view_reloc.for_each_relocation(|relocation| {
+            view_relocations.push(relocation);
+            core::ops::ControlFlow::Continue(())
+        });
+        assert_eq!(view_relocations, owned_reloc.relocations);
+        let mut offsets = Vec::new();
+        view_reloc.for_each_relocation_overlapping(0x1FFF, 4, |offset| offsets.push(offset));
+        offsets.sort_unstable();
+        offsets.dedup();
+        assert_eq!(offsets, relocation_offsets(&owned_reloc, 0x1FFF, 4));
+        assert_eq!(view_reloc.relocation_mask(0x1FFF, 4), Some(0b1110));
+    }
+
+    #[test]
+    fn borrowed_view_imports_match_owned_parser() {
+        let mut raw = minimal_pe(true);
+        let dir_base = dir_base(true);
+        put_u32(&mut raw, dir_base + 8, 0x1100);
+        put_u32(&mut raw, dir_base + 12, 0x28);
+        let desc = 0x500usize;
+        put_u32(&mut raw, desc, 0x1140);
+        put_u32(&mut raw, desc + 12, 0x1130);
+        put_u32(&mut raw, desc + 16, 0x1160);
+        raw[0x530..0x53D].copy_from_slice(b"kernel32.dll\0");
+        put_u64(&mut raw, 0x540, 0x1180);
+        put_u64(&mut raw, 0x548, 0x8000_0000_0000_0012);
+        raw[0x580..0x582].copy_from_slice(&[0x34, 0x12]);
+        raw[0x582..0x58E].copy_from_slice(b"CreateFileW\0");
+        let owned = parse_pe(&raw).unwrap();
+        let view = crate::pe::PeFile::parse(&raw).unwrap();
+        let mut imports = view.imports();
+        let view_imports: Vec<_> = core::iter::from_fn(|| imports.next()).collect();
+        assert!(!imports.truncated());
+        assert_eq!(view_imports.len(), owned.imports.len());
+        for (view_import, owned_import) in view_imports.iter().zip(&owned.imports) {
+            assert_eq!(view_import.module, owned_import.module.as_bytes());
+            assert_eq!(
+                view_import.name,
+                owned_import.name.as_deref().map(str::as_bytes)
+            );
+            assert_eq!(view_import.ordinal, owned_import.ordinal);
+            assert_eq!(view_import.iat_rva, owned_import.iat_rva);
+        }
+
+        raw.truncate(0x514);
+        let owned = parse_pe(&raw).unwrap();
+        assert!(owned.imports.is_empty());
+        assert!(owned.imports_truncated);
+        let view = crate::pe::PeFile::parse(&raw).unwrap();
+        let mut imports = view.imports();
+        assert!(imports.next().is_none());
+        assert!(imports.truncated());
+    }
+    struct CopyOnlyReader<'a>(&'a [u8]);
+
+    impl crate::ReadAt for CopyOnlyReader<'_> {
+        fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
+            if out.is_empty() {
+                return Some(0);
+            }
+            let offset = usize::try_from(offset).ok()?;
+            if offset >= self.0.len() {
+                return Some(0);
+            }
+            let count = (self.0.len() - offset).min(out.len());
+            out[..count].copy_from_slice(&self.0[offset..offset + count]);
+            Some(count)
+        }
+
+        fn len(&self) -> Option<u64> {
+            Some(self.0.len() as u64)
+        }
+    }
+
+    #[test]
+    fn prefilter_slice_and_copy_paths_agree() {
+        let raw = export_pe();
+        let slice = SliceReader::new(&raw);
+        let copy = CopyOnlyReader(&raw);
+        for name in [&b"Foo"[..], b"AliasFoo", b"Missing"] {
+            assert_eq!(
+                memory::contains_export_in_read_at(&slice, name),
+                memory::contains_export_in_read_at(&copy, name)
+            );
+        }
+        assert!(memory::contains_export_in_read_at(&slice, b"Foo"));
+        assert!(memory::contains_export_in_read_at(&copy, b"Foo"));
     }
 }

@@ -11,84 +11,6 @@ use lib_unknown_polymorphism::poly;
 use super::*;
 use crate::arch::Arch;
 
-/// 解析后的 ELF 头摘要。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ElfHeader {
-    /// 位宽类别。
-    pub class: Class,
-    /// 文件类型（`ET_EXEC` / `ET_DYN`）。
-    pub e_type: u16,
-    /// 机器类型。
-    pub machine: u16,
-    /// 入口虚拟地址。
-    pub entry: u64,
-    /// 程序头表文件偏移。
-    pub phoff: u64,
-    /// 节头表文件偏移。
-    pub shoff: u64,
-    /// 程序头条目大小。
-    pub phentsize: u16,
-    /// 程序头数量。
-    pub phnum: u16,
-    /// 节头条目大小。
-    pub shentsize: u16,
-    /// 节头数量。
-    pub shnum: u16,
-    /// 节名字符串表节索引。
-    pub shstrndx: u16,
-}
-
-/// 程序头。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProgramHeader {
-    /// 段类型。
-    pub p_type: u32,
-    /// 段权限位。
-    pub p_flags: u32,
-    /// 文件偏移。
-    pub p_offset: u64,
-    /// 虚拟地址。
-    pub p_vaddr: u64,
-    /// 文件内大小。
-    pub p_filesz: u64,
-    /// 内存内大小。
-    pub p_memsz: u64,
-    /// 对齐。
-    pub p_align: u64,
-}
-
-/// 节头。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SectionHeader {
-    /// 节名字符串表偏移。
-    pub sh_name: u32,
-    /// 节类型。
-    pub sh_type: u32,
-    /// 节标志。
-    pub sh_flags: u64,
-    /// 节虚拟地址。
-    pub sh_addr: u64,
-    /// 节文件偏移。
-    pub sh_offset: u64,
-    /// 节大小。
-    pub sh_size: u64,
-    /// 关联节索引。
-    pub sh_link: u32,
-    /// 条目大小。
-    pub sh_entsize: u64,
-}
-
-/// 动态段中的表位置。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DynamicTable {
-    /// 链接时虚拟地址。
-    pub vaddr: u64,
-    /// 文件偏移。
-    pub file_offset: usize,
-    /// 字节大小。
-    pub size: usize,
-}
-
 /// 解析后的动态段元数据。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DynamicInfo {
@@ -136,156 +58,6 @@ pub struct DynamicInfo {
     pub pltgot: Option<u64>,
     /// 动态段是否包含 Android 打包重定位标签（`DT_ANDROID_REL/RELA/RELR`）。
     pub has_android_packed_relocations: bool,
-}
-
-/// 动态符号条目。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ElfSymbol {
-    /// 名称在字符串表中的偏移。
-    pub name_offset: u32,
-    /// 符号值。
-    pub value: u64,
-    /// 符号大小。
-    pub size: u64,
-    /// `st_info`（绑定与类型）。
-    pub info: u8,
-    /// `st_other`（可见性）。
-    pub other: u8,
-    /// 节索引。
-    pub shndx: u16,
-    /// 版本索引（若存在）。
-    pub version: Option<u16>,
-    /// 符号表下标。
-    pub index: usize,
-}
-
-impl ElfSymbol {
-    /// 符号绑定。
-    #[must_use]
-    #[poly]
-    pub const fn binding(self) -> u8 {
-        self.info >> 4
-    }
-
-    /// 符号类型。
-    #[must_use]
-    #[poly]
-    pub const fn sym_type(self) -> u8 {
-        self.info & 0x0f
-    }
-
-    /// 是否为弱符号。
-    #[must_use]
-    #[poly]
-    pub const fn is_weak(self) -> bool {
-        self.binding() == STB_WEAK
-    }
-
-    /// 是否为未定义符号。
-    #[must_use]
-    #[poly]
-    pub const fn is_undefined(self) -> bool {
-        self.shndx == SHN_UNDEF
-    }
-
-    /// 是否为已定义符号。
-    #[must_use]
-    #[poly]
-    pub const fn is_defined(self) -> bool {
-        !self.is_undefined() && self.shndx != SHN_COMMON
-    }
-
-    /// 是否为 IFUNC 符号。
-    #[must_use]
-    #[poly]
-    pub const fn is_ifunc(self) -> bool {
-        self.sym_type() == STT_GNU_IFUNC
-    }
-
-    /// 是否带有效符号版本（版本索引大于 1 或设置隐藏位）。
-    #[must_use]
-    #[poly]
-    pub const fn is_versioned(self) -> bool {
-        match self.version {
-            Some(version) => (version & 0x7fff) > 1 || (version & 0x8000) != 0,
-            None => false,
-        }
-    }
-}
-
-/// 符号地址匹配结论。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SymbolMatch {
-    /// 存在同名已定义强符号，运行期地址与观测值一致。
-    Match,
-    /// 存在同名强符号但运行期地址不一致。
-    Mismatch,
-    /// 符号缺失、弱符号、IFUNC、绝对/公共符号或无法可靠判断。
-    Unreliable,
-}
-
-/// 重定位来源。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelocSource {
-    /// `DT_JMPREL` 表。
-    Jmprel,
-    /// `DT_RELA` 表。
-    Rela,
-    /// `DT_REL` 表。
-    Rel,
-    /// `DT_RELR` 表。
-    Relr,
-}
-
-/// 归类后的重定位种类。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelocKind {
-    /// 无操作/保留。
-    None,
-    /// 相对重定位。
-    Relative,
-    /// GOT PLT 跳转槽。
-    JumpSlot,
-    /// GOT 全局数据槽。
-    GlobDat,
-    /// 绝对地址。
-    Absolute,
-    /// COPY。
-    Copy,
-    /// TLS。
-    Tls,
-    /// IRELATIVE。
-    IRelative,
-    /// 其它类型（保留原始类型号）。
-    Other(u32),
-}
-
-impl RelocKind {
-    /// 是否属于 GOT 槽重定位。
-    #[must_use]
-    #[poly]
-    pub const fn is_got_slot(self) -> bool {
-        matches!(self, Self::JumpSlot | Self::GlobDat)
-    }
-}
-
-/// 单条重定位记录。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Relocation {
-    /// 目标虚拟地址/偏移。
-    pub offset: u64,
-    /// 原始重定位类型号。
-    pub raw_type: u32,
-    /// 归类后的种类。
-    pub kind: RelocKind,
-    /// 符号表下标。
-    pub sym_index: u32,
-    /// RELA 加数。
-    pub addend: Option<i64>,
-    /// 来源表。
-    pub source: RelocSource,
-    /// 在源重定位表中的索引（仅 `Jmprel` 源有效）。
-    pub plt_index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2149,5 +1921,102 @@ mod tests {
         let index = image.index_symbols();
         assert!(index.contains_key(&b"foo"[..]));
         assert!(!index.contains_key(&b"puts"[..]));
+    }
+    #[test]
+    fn borrowed_view_matches_owned_parser() {
+        let raw = sample_elf();
+        let owned = ElfImage::parse(&raw).expect("owned parse");
+        let view = crate::elf::ElfFile::parse(&raw).expect("view parse");
+        assert_eq!(view.header(), owned.header());
+        assert_eq!(view.machine(), owned.machine());
+        assert_eq!(view.class(), owned.class());
+        assert_eq!(view.raw(), owned.raw());
+        assert_eq!(
+            view.has_android_packed_relocations(),
+            owned.has_android_packed_relocations()
+        );
+        assert_eq!(
+            view.program_headers().iter().collect::<Vec<_>>(),
+            owned.program_headers().to_vec()
+        );
+        assert_eq!(
+            view.section_headers().iter().collect::<Vec<_>>(),
+            owned.section_headers().to_vec()
+        );
+        assert_eq!(
+            view.load_bias_for_region(0x500000, 0),
+            owned.load_bias_for_region(0x500000, 0)
+        );
+        let view_dynamic = view.dynamic().expect("view dynamic");
+        let owned_dynamic = owned.dynamic().expect("owned dynamic");
+        assert_eq!(view_dynamic.flags, owned_dynamic.flags);
+        assert_eq!(view_dynamic.bind_now, owned_dynamic.bind_now);
+        assert_eq!(view_dynamic.pltrel, owned_dynamic.pltrel);
+        assert_eq!(view_dynamic.jmprel, owned_dynamic.jmprel);
+        assert_eq!(
+            view_dynamic.needed().collect::<Vec<_>>(),
+            owned_dynamic
+                .needed
+                .iter()
+                .map(|name| name.as_slice())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(view_dynamic.soname(), owned_dynamic.soname.as_deref());
+        assert_eq!(view.symbol_count(), owned.symbol_count());
+        for index in 0..view.symbol_count() {
+            let view_symbol = view.symbol_at(index).expect("view symbol");
+            let owned_symbol = owned.symbol_at(index).expect("owned symbol");
+            assert_eq!(view_symbol, owned_symbol);
+            assert_eq!(
+                view.symbol_name(&view_symbol),
+                owned.symbol_name(&owned_symbol)
+            );
+        }
+        let view_relocs = view
+            .relocations()
+            .expect("view relocs")
+            .collect::<core::result::Result<Vec<_>, _>>()
+            .expect("relocs ok");
+        assert_eq!(view_relocs, owned.relocations().expect("owned relocs"));
+        let view_got = view
+            .got_relocations()
+            .expect("view got")
+            .collect::<core::result::Result<Vec<_>, _>>()
+            .expect("got ok");
+        assert_eq!(view_got, owned.got_relocations().expect("owned got"));
+        assert_eq!(view.plt_ranges().collect::<Vec<_>>(), owned.plt_ranges());
+        let mut view_ranges = Vec::new();
+        assert!(
+            view.try_for_each_relocation_range(|range| {
+                view_ranges.push(range);
+                core::ops::ControlFlow::Continue(())
+            })
+            .is_some()
+        );
+        let mut merged: Vec<core::ops::Range<usize>> = Vec::new();
+        for range in view_ranges {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        assert_eq!(merged, owned.relocation_ranges().expect("owned ranges"));
+        let foo = view.symbol_at(1).expect("foo");
+        assert_eq!(
+            crate::elf::ElfFile::match_symbol_candidates(&[foo], 0x401234, 0),
+            ElfImage::match_symbol_candidates(&[foo], 0x401234, 0)
+        );
+        let jump_slot = view_relocs
+            .iter()
+            .find(|rel| rel.kind == RelocKind::JumpSlot)
+            .expect("jump slot");
+        assert_eq!(
+            view.lazy_plt_target_candidates(jump_slot)
+                .map(|c| c.as_slice().to_vec()),
+            owned.lazy_plt_target_candidates(jump_slot)
+        );
     }
 }

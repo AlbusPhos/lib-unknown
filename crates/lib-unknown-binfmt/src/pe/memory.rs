@@ -13,22 +13,38 @@ use crate::reader::ReadAt;
 pub trait RvaReader {
     /// 从 `rva` 读取至多 `out.len()` 字节，返回实际读取字节数。
     fn read_rva(&self, rva: u32, out: &mut [u8]) -> Option<usize>;
+
+    /// 若底层为连续只读镜像（`&[u8]`、只读文件映射或等效视图），
+    /// 从 `rva` 借用恰好 `len` 字节；默认返回 `None`，继续使用 [`Self::read_rva`]。
+    fn slice_rva(&self, rva: u32, len: usize) -> Option<&[u8]> {
+        let _ = (rva, len);
+        None
+    }
 }
 
 #[poly]
 fn read_u8<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u8> {
+    if let Some(bytes) = reader.slice_rva(rva, 1) {
+        return Some(bytes[0]);
+    }
     let mut buf = [0u8; 1];
     (reader.read_rva(rva, &mut buf)? == 1).then_some(buf[0])
 }
 
 #[poly]
 fn read_u16<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u16> {
+    if let Some(bytes) = reader.slice_rva(rva, 2) {
+        return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
+    }
     let mut buf = [0u8; 2];
     (reader.read_rva(rva, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
 #[poly]
 fn read_u32<R: RvaReader + ?Sized>(reader: &R, rva: u32) -> Option<u32> {
+    if let Some(bytes) = reader.slice_rva(rva, 4) {
+        return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    }
     let mut buf = [0u8; 4];
     (reader.read_rva(rva, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
@@ -40,12 +56,18 @@ fn checked_add(a: u32, b: u32) -> Option<u32> {
 
 #[poly]
 fn file_read_u16<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
+    if let Some(bytes) = reader.slice_at(offset, 2) {
+        return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
+    }
     let mut buf = [0u8; 2];
     (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
 #[poly]
 fn file_read_u32<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
+    if let Some(bytes) = reader.slice_at(offset, 4) {
+        return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    }
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
@@ -129,6 +151,16 @@ pub fn export_directory<R: RvaReader + ?Sized>(reader: &R) -> Option<ExportDirec
 fn cstr_rva_eq<R: RvaReader + ?Sized>(reader: &R, rva: u32, expected: &[u8]) -> bool {
     if expected.is_empty() || expected.len() > 512 {
         return false;
+    }
+    if let Some(len) = expected.len().checked_add(1)
+        && let Some(bytes) = reader.slice_rva(rva, len)
+    {
+        for (index, &want) in expected.iter().enumerate() {
+            if bytes[index] != want {
+                return false;
+            }
+        }
+        return bytes[expected.len()] == 0;
     }
     for (index, &want) in expected.iter().enumerate() {
         let Some(addr) = checked_add(rva, index as u32) else {
@@ -239,11 +271,34 @@ pub fn read_forwarder<R: RvaReader + ?Sized>(
     read_forwarder_into(reader, function_rva, out)
 }
 
+const MAX_FILE_SECTIONS: usize = 96;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FileSection {
+    virtual_address: u32,
+    raw_size: u32,
+    raw_offset: u32,
+}
+
 struct FilePeView<'a, R: ReadAt + ?Sized> {
     reader: &'a R,
     size_of_headers: u32,
     section_table: u64,
     section_count: usize,
+    sections: [FileSection; MAX_FILE_SECTIONS],
+    cache_valid: bool,
+}
+
+impl<R: ReadAt + ?Sized> FilePeView<'_, R> {
+    #[poly]
+    fn find_section(&self, rva: u32) -> Option<FileSection> {
+        for section in &self.sections[..self.section_count] {
+            if rva >= section.virtual_address && rva - section.virtual_address < section.raw_size {
+                return Some(*section);
+            }
+        }
+        None
+    }
 }
 
 impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
@@ -256,6 +311,12 @@ impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
             let available = (self.size_of_headers - rva) as usize;
             let count = available.min(out.len());
             return self.reader.read(u64::from(rva), &mut out[..count]);
+        }
+        if self.cache_valid {
+            let section = self.find_section(rva)?;
+            let offset = u64::from(section.raw_offset)
+                .checked_add(u64::from(rva - section.virtual_address))?;
+            return self.reader.read(offset, out);
         }
         for index in 0..self.section_count {
             let base = self
@@ -272,6 +333,29 @@ impl<R: ReadAt + ?Sized> RvaReader for FilePeView<'_, R> {
         }
         None
     }
+
+    #[poly]
+    fn slice_rva(&self, rva: u32, len: usize) -> Option<&[u8]> {
+        let slice = self.reader.as_slice()?;
+        if rva < self.size_of_headers {
+            let available = (self.size_of_headers - rva) as usize;
+            if len > available {
+                return None;
+            }
+            let start = rva as usize;
+            let end = start.checked_add(len)?;
+            return slice.get(start..end);
+        }
+        if !self.cache_valid {
+            return None;
+        }
+        let section = self.find_section(rva)?;
+        let offset =
+            u64::from(section.raw_offset).checked_add(u64::from(rva - section.virtual_address))?;
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(len)?;
+        slice.get(start..end)
+    }
 }
 
 #[poly]
@@ -284,7 +368,7 @@ fn parse_file_view<'a, R: ReadAt + ?Sized>(reader: &'a R) -> Option<FilePeView<'
         return None;
     }
     let num_sections = usize::from(file_read_u16(reader, e_lfanew.checked_add(6)?)?);
-    if num_sections == 0 || num_sections > 96 {
+    if num_sections == 0 || num_sections > MAX_FILE_SECTIONS {
         return None;
     }
     let opt_size = usize::from(file_read_u16(reader, e_lfanew.checked_add(20)?)?);
@@ -309,11 +393,45 @@ fn parse_file_view<'a, R: ReadAt + ?Sized>(reader: &'a R) -> Option<FilePeView<'
             return None;
         }
     }
+    let mut sections = [FileSection::default(); MAX_FILE_SECTIONS];
+    let mut cache_valid = true;
+    for (index, slot) in sections.iter_mut().enumerate().take(num_sections) {
+        let Some(base) = (index as u64)
+            .checked_mul(40)
+            .and_then(|delta| section_table.checked_add(delta))
+        else {
+            cache_valid = false;
+            break;
+        };
+        let (Some(va_offset), Some(size_offset), Some(raw_offset_field)) = (
+            base.checked_add(12),
+            base.checked_add(16),
+            base.checked_add(20),
+        ) else {
+            cache_valid = false;
+            break;
+        };
+        let (Some(va), Some(raw_size), Some(raw_offset)) = (
+            file_read_u32(reader, va_offset),
+            file_read_u32(reader, size_offset),
+            file_read_u32(reader, raw_offset_field),
+        ) else {
+            cache_valid = false;
+            break;
+        };
+        *slot = FileSection {
+            virtual_address: va,
+            raw_size,
+            raw_offset,
+        };
+    }
     Some(FilePeView {
         reader,
         size_of_headers,
         section_table,
         section_count: num_sections,
+        sections,
+        cache_valid,
     })
 }
 

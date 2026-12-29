@@ -55,6 +55,9 @@ fn word_size(is_64: bool) -> usize {
 
 #[poly]
 fn read_u32_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u32> {
+    if let Some(bytes) = mem.slice_at(addr, 4) {
+        return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    }
     let mut buf = [0u8; 4];
     if mem.read(addr, &mut buf)? == 4 {
         Some(u32::from_le_bytes(buf))
@@ -65,6 +68,9 @@ fn read_u32_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u32> {
 
 #[poly]
 fn read_u16_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u16> {
+    if let Some(bytes) = mem.slice_at(addr, 2) {
+        return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
+    }
     let mut buf = [0u8; 2];
     if mem.read(addr, &mut buf)? == 2 {
         Some(u16::from_le_bytes(buf))
@@ -75,6 +81,11 @@ fn read_u16_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u16> {
 
 #[poly]
 fn read_u64_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u64> {
+    if let Some(bytes) = mem.slice_at(addr, 8) {
+        return Some(u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]));
+    }
     let mut buf = [0u8; 8];
     if mem.read(addr, &mut buf)? == 8 {
         Some(u64::from_le_bytes(buf))
@@ -85,6 +96,9 @@ fn read_u64_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u64> {
 
 #[poly]
 fn read_u8_at<R: ReadAt + ?Sized>(mem: &R, addr: u64) -> Option<u8> {
+    if let Some(bytes) = mem.slice_at(addr, 1) {
+        return Some(bytes[0]);
+    }
     let mut buf = [0u8; 1];
     if mem.read(addr, &mut buf)? == 1 {
         Some(buf[0])
@@ -216,6 +230,16 @@ fn symbol_name_matches<R: ReadAt + ?Sized>(
     let Some(start) = image.strtab.checked_add(name_offset as u64) else {
         return false;
     };
+    if let Some(len) = want.len().checked_add(1)
+        && let Some(bytes) = mem.slice_at(start, len)
+    {
+        for (found, &expected) in bytes[..want.len()].iter().zip(want.iter()) {
+            if *found != expected {
+                return false;
+            }
+        }
+        return bytes[want.len()] == 0;
+    }
     for (index, &expected) in want.iter().enumerate() {
         let Some(addr) = start.checked_add(index as u64) else {
             return false;
@@ -537,18 +561,29 @@ pub fn read_debug_pointer<R: ReadAt + ?Sized>(mem: &R, dynamic: u64, is_64: bool
 
 #[poly]
 fn read_u16_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u16> {
+    if let Some(bytes) = reader.slice_at(offset, 2) {
+        return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
+    }
     let mut buf = [0u8; 2];
     (reader.read(offset, &mut buf)? == 2).then_some(u16::from_le_bytes(buf))
 }
 
 #[poly]
 fn read_u32_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
+    if let Some(bytes) = reader.slice_at(offset, 4) {
+        return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    }
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
 #[poly]
 fn read_u64_file<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u64> {
+    if let Some(bytes) = reader.slice_at(offset, 8) {
+        return Some(u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]));
+    }
     let mut buf = [0u8; 8];
     (reader.read(offset, &mut buf)? == 8).then_some(u64::from_le_bytes(buf))
 }
@@ -620,18 +655,34 @@ pub fn contains_symbol_in_file<R: ReadAt + ?Sized>(reader: &R, name: &[u8]) -> b
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         return false;
     }
-    let mut ident = [0u8; 16];
-    if reader.read(0, &mut ident) != Some(16) || ident[..4] != [0x7f, b'E', b'L', b'F'] {
-        return false;
-    }
-    let is_64 = match ident[4] {
-        1 => false,
-        2 => true,
-        _ => return false,
+    let is_64 = if let Some(ident) = reader.slice_at(0, 16) {
+        if ident[..4] != [0x7f, b'E', b'L', b'F'] {
+            return false;
+        }
+        let is_64 = match ident[4] {
+            1 => false,
+            2 => true,
+            _ => return false,
+        };
+        if ident[5] != 1 {
+            return false;
+        }
+        is_64
+    } else {
+        let mut ident = [0u8; 16];
+        if reader.read(0, &mut ident) != Some(16) || ident[..4] != [0x7f, b'E', b'L', b'F'] {
+            return false;
+        }
+        let is_64 = match ident[4] {
+            1 => false,
+            2 => true,
+            _ => return false,
+        };
+        if ident[5] != 1 {
+            return false;
+        }
+        is_64
     };
-    if ident[5] != 1 {
-        return false;
-    }
     let (phoff, phentsize, phnum) = if is_64 {
         (
             read_u64_file(reader, 32),

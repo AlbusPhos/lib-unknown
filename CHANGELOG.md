@@ -14,6 +14,9 @@
 ## [Unreleased]
 
 ### Added
+- `lib-unknown-binfmt` 新增无 `alloc` 也可用的零分配文件字节借用视图：ELF `ElfFile` + 程序头/节头/动态段惰性视图、重定位流式迭代器与内联 `PltCandidates`；PE `PeFile` / `PeHeaderView` / `SectionTable`、借用导出/导入引用与流式 `ImportScan`、重定位回调/位掩码；Mach-O `MachOFile` 与流式函数起始地址解码。旧拥有型 `*Image`/`alloc` 接口保留为可选兼容层。
+- `lib-unknown-protect` 的 `protect-hook` 探针迁移至 `lib-unknown-binfmt` 零分配借用视图，不再启用 `lib-unknown-binfmt/alloc`；Windows、Linux/Android 与 macOS hook 探针改由保护库自身持有原始字节并局部构造借用视图。
+- `lib-unknown-binfmt` 的 `ReadAt` / `RvaReader` 新增默认 `as_slice` / `slice_at` / `slice_rva` 借用快速路径，`SliceReader`、`lib-unknown-sys` 的 mmap / `MapViewOfFile` 文件映射读取器及 PE `FilePeView` 实现该快路径；ELF/PE/Mach-O 内存解析器在连续字节源上避免逐字节拷贝，`FilePeView` 缓存节表范围，`lib-unknown-protect` Windows 导出探针改为按模块缓存节表复用。
 - 新增 `lib-unknown-binfmt` 子 crate（`no_std`，零分配 Reader 核心 + 可选 `alloc`）：统一提供 ELF32/64、PE32/PE32+、Mach-O64 只读解析（头/段/节/符号/导入导出/重定位/Export Trie 等）；`lib-unknown-sys::resolve` 的 ELF/Mach-O/PE 动态符号解析迁移至共享解析器；门面新增 `binfmt` 特性族与 `alloc` 弱转发。
 - 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，需堆分配的探针经 `alloc`）：提供相互独立、返回不透明令牌 `Option<u64>` 的运行时保护探针，不提供跨探针聚合或评分。`protect-dbg`（反调试，默认）与 `protect-sandbox`（时钟漂移）、`protect-vm`（虚拟化/模拟执行及 Windows WMF 探针）、`protect-hook`（进程内只读 hook/完整性检测）为独立特性，后三者为默认关闭的 opt-in 特性；门面新增 `protect` 转发，并补充 `examples/report.rs` 与测试夹具。
 - `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc` / `diff`）及 `hash-fh2612241` 特性；算法为自研非密码学实现，不承诺跨版本稳定。迭代优化后采用 5 字节滑窗 + 56 桶四分位 2 位量化 + 8 位对数长度码与两个 4 位分位数比值头，差异度使用 TLSH 风格 `{0,1,2,6}` 桶差权重及长度/比值代价并映射到 `0..=255`；长度 < 32 字节或桶计数退化（纯重复/短周期数据）返回 `None`（对应 TLSH `TNULL`）。
@@ -24,6 +27,7 @@
 - 补全 `lib-unknown-protect` 的 macOS `detect::dbg` 探针：新增 `sysctl_ptrace`（裸 `SYS_sysctl` 读取 `kern.proc.pid` 的 `P_TRACED`，失败回退 `resolve_now("sysctl")`）与 `suspicious_dylibs`（枚举 dyld 镜像并匹配 `frida`/`cycript`/`cydia`/`substrate`/`substitute`/`tweakinject`/`mobilehooker`/`flex`/`sslkillswitch`/`chisel` 关键字）；macOS `env` 增查 `MallocStackLogging`、`MallocScribble`、`MallocPreScribble`、`MallocGuardEdges`、`OS_ACTIVITY_DT_MODE`、`NSZombiesEnabled`。`examples/report.rs` 与保护文档同步。
 
 ### Changed
+- **BREAKING** `lib-unknown-binfmt`：`pe::PeSection` 移除 `name: String` 字段（保留 `name_raw` 与 `name_bytes()` 原始字节视图），`ElfHeader`/`ProgramHeader`/`SectionHeader`/`DynamicTable`/`ElfSymbol`/`Relocation`/`RelocKind`/`RelocSource` 等标量类型与 `DataDirectory`/`PeSection`/`MachHeader`/`Segment`/`Section`/`LinkeditData` 不再受 `alloc` Feature 门控；`alloc` 仅用于拥有型快照接口。
 - **BREAKING** `lib-unknown-protect`：公开模块重组为 `detect::{dbg,sandbox,vm,hook}`，特性名统一为 `protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`；移除全部跨探针聚合入口与不受支持平台的 `None` 桩，探针改为按目标 OS/架构条件编译导出；`wmf` 由 `sandbox` 移至 `vm` 并改由 `protect-vm` 启用；`examples/hook_report.rs` 合并入 `examples/report.rs`。
 - **BREAKING** 移除所有 crate 的 `reproducible` Cargo 特性及转发；可复现构建统一通过 `POLY_SEED` 环境变量固定编译期决策，未设置时默认每次构建随机。
 - `lib-unknown-protect` 语义调整与文档同步：`unexpected_libs` 需显式 `init_baseline()`；`windows::exports::export_prologue` 的扫描预算/导出截断改为返回 `None`（不再视作风险，同时提高导出预算）；Windows `hardware_breakpoints` 改用 `NtGetContextThread` 读取当前线程调试寄存器并支持并发；Linux/Android GOT/PLT/完整性探针处理 IFUNC/`IRELATIVE`/隐藏版本符号及 btrfs dev 失配；统一说明 `None` 表示无法判定（不代表通过或风险），并补全探针语义与误报边界文档。

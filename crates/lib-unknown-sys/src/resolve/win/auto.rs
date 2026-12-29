@@ -301,6 +301,16 @@ impl lib_unknown_binfmt::ReadAt for MappedReader<'_> {
     fn len(&self) -> Option<u64> {
         u64::try_from(self.map.len).ok()
     }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        if self.map.len == 0 {
+            return Some(&[]);
+        }
+        let base = self.map.view.cast::<u8>();
+        // SAFETY: `view..view+len` 是成功 `MapViewOfFile` 的只读文件视图，由
+        // `MappedFile` 持有且在 `MappedReader` 的 `&self` 生命周期内保持映射且只读。
+        Some(unsafe { core::slice::from_raw_parts(base, self.map.len) })
+    }
 }
 
 fn map_pe_file(path: &WideBuf, apis: &MapApis) -> Option<MappedFile> {

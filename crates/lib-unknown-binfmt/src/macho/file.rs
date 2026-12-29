@@ -16,169 +16,8 @@ use alloc::vec::Vec;
 
 use lib_unknown_polymorphism::poly;
 
-/// 32 位小端 Mach-O 魔数（按小端读入后的主机序数值）。
-pub const MH_MAGIC: u32 = 0xfeed_face;
-/// 64 位小端 Mach-O 魔数（按小端读入后的主机序数值）。
-pub const MH_MAGIC_64: u32 = 0xfeed_facf;
-/// fat / universal 镜像魔数（主机序常规值）。
-pub const FAT_MAGIC: u32 = 0xcafe_babe;
-/// fat / universal 镜像魔数（按小端读入后的交换值）。
-pub const FAT_CIGAM: u32 = 0xbeba_feca;
-/// 64 位 fat 镜像魔数（主机序常规值）。
-pub const FAT_MAGIC_64: u32 = 0xcafe_babf;
-/// 64 位 fat 镜像魔数（按小端读入后的交换值）。
-pub const FAT_CIGAM_64: u32 = 0xbfba_feca;
-
-/// `LC_SEGMENT`。
-pub const LC_SEGMENT: u32 = 0x1;
-/// `LC_SEGMENT_64`。
-pub const LC_SEGMENT_64: u32 = 0x19;
-/// `LC_FUNCTION_STARTS`。
-pub const LC_FUNCTION_STARTS: u32 = 0x26;
-
-/// 段/节名称字段长度。
-pub const NAME_LEN: usize = 16;
-
-/// Mach 虚拟内存保护位：可读。
-pub const VM_PROT_READ: u32 = 0x1;
-/// Mach 虚拟内存保护位：可写。
-pub const VM_PROT_WRITE: u32 = 0x2;
-/// Mach 虚拟内存保护位：可执行。
-pub const VM_PROT_EXECUTE: u32 = 0x4;
-
-/// 节属性：纯指令节。
-pub const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
-/// 节属性：包含指令。
-pub const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
-
-/// 允许解析的最大 load command 数量。
-const MAX_LOAD_COMMANDS: usize = 4096;
-/// 允许解析的最大 `sizeofcmds`。
-pub const MAX_LOAD_COMMANDS_SIZE: usize = 4 * 1024 * 1024;
-/// 允许解码的最大函数起始地址数量。
-pub const MAX_FUNCTION_STARTS: usize = 1_000_000;
-/// `LC_FUNCTION_STARTS` 数据长度上限。
-const MAX_FUNCTION_STARTS_DATA: usize = 16 * 1024 * 1024;
-
-/// 解析后的 Mach-O 头字段。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MachHeader {
-    /// 是否为 64 位 Mach-O。
-    pub is_64: bool,
-    /// CPU 类型（如 `CPU_TYPE_ARM64`）。
-    pub cputype: u32,
-    /// CPU 子类型。
-    pub cpusubtype: u32,
-    /// 文件类型（如可执行文件 `2`、动态库 `6`）。
-    pub filetype: u32,
-    /// load command 数量。
-    pub ncmds: u32,
-    /// load command 字节总长度。
-    pub sizeofcmds: u32,
-    /// 头标志位。
-    pub flags: u32,
-    /// 64 位头保留字段；32 位头为 `0`。
-    pub reserved: u32,
-}
-
-/// 解析后的 segment 元数据。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Segment {
-    /// 原始 16 字节段名（NUL 填充）。
-    pub name: [u8; NAME_LEN],
-    /// 未滑动（unslid）虚拟基址。
-    pub vmaddr: u64,
-    /// 虚拟大小。
-    pub vmsize: u64,
-    /// 文件偏移。
-    pub fileoff: u64,
-    /// 文件大小。
-    pub filesize: u64,
-    /// 最大保护位。
-    pub maxprot: u32,
-    /// 初始（当前）保护位。
-    pub initprot: u32,
-    /// 段标志。
-    pub flags: u32,
-    /// 该段在 [`MachOImage::sections`] 中的起始下标。
-    pub first_section: usize,
-    /// 该段包含的节数量。
-    pub section_count: usize,
-}
-
-impl Segment {
-    /// 返回去除 NUL 填充后的段名字节。
-    #[must_use]
-    #[poly]
-    pub fn name_bytes(&self) -> &[u8] {
-        trimmed_name(&self.name)
-    }
-
-    /// 段保护位是否符合预期（`__TEXT` / `__TEXT_EXEC` 恰为 `R+X`，其它段不得 `W+X`）。
-    #[must_use]
-    #[poly]
-    pub fn permissions_ok(&self) -> bool {
-        segment_permissions_ok(self.name_bytes(), self.initprot)
-    }
-}
-
-/// 解析后的 section 元数据。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Section {
-    /// 原始 16 字节节名（NUL 填充）。
-    pub sectname: [u8; NAME_LEN],
-    /// 原始 16 字节所属段名（NUL 填充）。
-    pub segname: [u8; NAME_LEN],
-    /// 未滑动（unslid）虚拟地址。
-    pub addr: u64,
-    /// 节大小。
-    pub size: u64,
-    /// 节在文件中的偏移。
-    pub offset: u32,
-    /// 对齐指数。
-    pub align: u32,
-    /// 重定位项文件偏移。
-    pub reloff: u32,
-    /// 重定位项数量。
-    pub nreloc: u32,
-    /// 节标志 / 属性位。
-    pub flags: u32,
-    /// 所属段在 [`MachOImage::segments`] 中的下标。
-    pub segment_index: usize,
-}
-
-impl Section {
-    /// 返回去除 NUL 填充后的节名字节。
-    #[must_use]
-    #[poly]
-    pub fn sectname_bytes(&self) -> &[u8] {
-        trimmed_name(&self.sectname)
-    }
-
-    /// 返回去除 NUL 填充后的所属段名字节。
-    #[must_use]
-    #[poly]
-    pub fn segname_bytes(&self) -> &[u8] {
-        trimmed_name(&self.segname)
-    }
-
-    /// 该节是否属于可执行代码（指令属性位或位于 `__TEXT_EXEC` 段）。
-    #[must_use]
-    #[poly]
-    pub fn is_code(&self) -> bool {
-        self.segname_bytes() == b"__TEXT_EXEC"
-            || self.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
-    }
-}
-
-/// `LC_FUNCTION_STARTS`（linkedit data command）的原始位置信息。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LinkeditData {
-    /// 在 `__LINKEDIT` 中的文件偏移。
-    pub data_off: u32,
-    /// 数据字节长度。
-    pub data_size: u32,
-}
+use super::view::MAX_LOAD_COMMANDS;
+use super::view::*;
 
 /// 解析后的 Mach-O 镜像元数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,55 +30,6 @@ pub struct MachOImage {
     pub sections: Vec<Section>,
     /// `LC_FUNCTION_STARTS` 原始位置（若存在）。
     pub function_starts: Option<LinkeditData>,
-}
-
-/// 返回原始 16 字节名称字段去除 NUL 填充后的有效字节。
-#[must_use]
-#[poly]
-pub fn trimmed_name(raw: &[u8; NAME_LEN]) -> &[u8] {
-    let len = raw.iter().position(|&byte| byte == 0).unwrap_or(NAME_LEN);
-    &raw[..len]
-}
-
-/// 判断段权限是否符合预期。
-///
-/// `__TEXT` 与 `__TEXT_EXEC` 必须为 `R+X`（存在读、存在执行、不得可写）；
-/// 其它段允许任意组合，但不得同时具有写与执行（W^X）。
-#[must_use]
-#[poly]
-pub fn segment_permissions_ok(name: &[u8], initprot: u32) -> bool {
-    let read = initprot & VM_PROT_READ != 0;
-    let write = initprot & VM_PROT_WRITE != 0;
-    let execute = initprot & VM_PROT_EXECUTE != 0;
-    if name == b"__TEXT" || name == b"__TEXT_EXEC" {
-        read && execute && !write
-    } else {
-        !(write && execute)
-    }
-}
-
-/// 由 Mach-O 头前缀计算完整“头 + load commands”所需的字节长度。
-///
-/// 仅接受 32/64 位小端 Mach-O；fat/universal 与其它魔数返回 `None`。
-/// 前缀至少需包含完整头（28/32 字节）；`ncmds` 或 `sizeofcmds` 超限返回 `None`。
-#[must_use]
-#[poly]
-pub fn image_len(prefix: &[u8]) -> Option<usize> {
-    let magic = read_u32(prefix, 0)?;
-    if magic != MH_MAGIC_64 {
-        return None;
-    }
-    let is_64 = true;
-    let header_size = if is_64 { 32 } else { 28 };
-    if prefix.len() < header_size {
-        return None;
-    }
-    let ncmds = read_u32(prefix, 16)? as usize;
-    let sizeofcmds = read_u32(prefix, 20)? as usize;
-    if ncmds > MAX_LOAD_COMMANDS || sizeofcmds > MAX_LOAD_COMMANDS_SIZE {
-        return None;
-    }
-    header_size.checked_add(sizeofcmds)
 }
 
 /// 解析 Mach-O 头、load commands、段与节。
@@ -427,13 +217,6 @@ impl MachOImage {
         let runtime_start = section.addr.checked_add(slide)?;
         Some((runtime_start, section.size))
     }
-}
-
-/// 检查 `LC_FUNCTION_STARTS` 数据长度是否在保守上限内。
-#[must_use]
-#[poly]
-pub fn function_starts_size_ok(size: usize) -> bool {
-    size > 0 && size <= MAX_FUNCTION_STARTS_DATA
 }
 
 /// 解码 `LC_FUNCTION_STARTS` 的 ULEB128 增量序列。
@@ -914,5 +697,99 @@ mod tests {
         assert!(function_starts_size_ok(0x20));
         assert!(!function_starts_size_ok(0));
         assert!(!function_starts_size_ok(usize::MAX));
+    }
+    #[test]
+    fn borrowed_view_matches_owned_parser() {
+        let text = segment_64(
+            b"__TEXT",
+            0x1_0000_0000,
+            0x4000,
+            0,
+            0x4000,
+            VM_PROT_READ | VM_PROT_EXECUTE,
+            &[(
+                b"__TEXT",
+                b"__text",
+                0x1_0000_1000,
+                0x2000,
+                S_ATTR_PURE_INSTRUCTIONS,
+            )],
+        );
+        let data = segment_64(
+            b"__DATA",
+            0x1_0000_4000,
+            0x4000,
+            0x4000,
+            0x2000,
+            VM_PROT_READ | VM_PROT_WRITE,
+            &[(b"__DATA", b"__data", 0x1_0000_4000, 0x1000, 0)],
+        );
+        let linkedit = segment_64(
+            b"__LINKEDIT",
+            0x1_0000_8000,
+            0x4000,
+            0x6000,
+            0x1000,
+            VM_PROT_READ,
+            &[],
+        );
+        let starts = [0x80u8, 0x02, 0x40, 0xc0, 0x1f, 0x00];
+        let mut fs_command = Vec::new();
+        fs_command.extend_from_slice(&LC_FUNCTION_STARTS.to_le_bytes());
+        fs_command.extend_from_slice(&16u32.to_le_bytes());
+        fs_command.extend_from_slice(&0x1234u32.to_le_bytes());
+        fs_command.extend_from_slice(&(starts.len() as u32).to_le_bytes());
+        let bytes = image_64(&[text, data, linkedit, fs_command], 0x7000);
+
+        let owned = parse(&bytes).expect("owned parse");
+        let view = crate::macho::MachOFile::parse(&bytes).expect("view parse");
+        assert_eq!(view.header(), owned.header);
+        assert_eq!(view.segments().collect::<Vec<_>>(), owned.segments);
+        assert_eq!(view.sections().collect::<Vec<_>>(), owned.sections);
+        assert_eq!(view.function_starts(), owned.function_starts);
+        assert_eq!(
+            view.function_starts(),
+            Some(LinkeditData {
+                data_off: 0x1234,
+                data_size: 6
+            })
+        );
+        assert_eq!(
+            view.segment(b"__TEXT").map(|s| s.vmsize),
+            owned.segment(b"__TEXT").map(|s| s.vmsize)
+        );
+        let owned_code = owned.section(b"__TEXT", b"__text").expect("owned code");
+        let view_code = view.section(b"__TEXT", b"__text").expect("view code");
+        assert_eq!(view_code, *owned_code);
+        assert_eq!(
+            view.section_containing(0x1_0000_2000).map(|s| s.addr),
+            owned.section_containing(0x1_0000_2000).map(|s| s.addr)
+        );
+        assert_eq!(
+            view.section_containing(0x1_0000_3000).map(|s| s.addr),
+            owned.section_containing(0x1_0000_3000).map(|s| s.addr)
+        );
+        assert_eq!(view.file_to_vmaddr(0x1000), owned.file_to_vmaddr(0x1000));
+        assert_eq!(
+            view.vmaddr_to_file_offset(0x1_0000_8fff),
+            owned.vmaddr_to_file_offset(0x1_0000_8fff)
+        );
+        assert_eq!(
+            view.section_runtime_range(0x1000, &view_code),
+            owned.section_runtime_range(0x1000, owned_code)
+        );
+        assert!(view.permission_anomaly().is_none());
+        let mut starts_view = Vec::new();
+        assert!(
+            crate::macho::try_for_each_function_start(&starts, 0x1_0000_0000, 0x4000, |value| {
+                starts_view.push(value)
+            },)
+            .is_some()
+        );
+        assert_eq!(
+            starts_view,
+            vec![0x1_0000_0100, 0x1_0000_0140, 0x1_0000_1100]
+        );
+        assert!(crate::macho::MachOFile::parse(&[0u8; 8]).is_none());
     }
 }

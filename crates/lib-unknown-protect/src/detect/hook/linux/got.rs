@@ -358,7 +358,9 @@ mod platform {
 
     use super::super::super::unix::maps;
     use crate::detect::unix_procfs::errno_of;
-    use lib_unknown_binfmt::elf::{ElfImage, ElfSymbol, PF_X, PT_LOAD, RelocKind};
+    use lib_unknown_binfmt::elf::{
+        ElfFile, ElfHeader, ElfSymbol, PF_X, PT_LOAD, ProgramHeader, RelocKind,
+    };
 
     const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
     const MAX_GOT_MODULES: usize = 128;
@@ -383,9 +385,40 @@ mod platform {
         dev_major: u32,
         dev_minor: u32,
         base: usize,
-        image: ElfImage,
+        bytes: Vec<u8>,
+        header: ElfHeader,
+        phdrs: Vec<ProgramHeader>,
+        has_android_packed_relocations: bool,
         symbols: BTreeMap<Vec<u8>, Vec<ElfSymbol>>,
         plt_ranges: Vec<Range<usize>>,
+    }
+
+    impl ParsedModule {
+        #[poly]
+        fn elf(&self) -> Option<ElfFile<'_>> {
+            ElfFile::parse(&self.bytes)
+        }
+    }
+
+    #[poly]
+    fn build_symbol_index(image: &ElfFile<'_>) -> BTreeMap<Vec<u8>, Vec<ElfSymbol>> {
+        let mut map: BTreeMap<Vec<u8>, Vec<ElfSymbol>> = BTreeMap::new();
+        for index in 0..image.symbol_count() {
+            let Some(symbol) = image.symbol_at(index) else {
+                continue;
+            };
+            if !symbol.is_defined() {
+                continue;
+            }
+            let Some(name) = image.symbol_name(&symbol) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            map.entry(name.to_vec()).or_default().push(symbol);
+        }
+        map
     }
 
     #[derive(Clone, Copy, Debug, Default)]
@@ -626,7 +659,7 @@ mod platform {
                 break;
             }
             total_bytes = new_total;
-            let Some(image) = ElfImage::parse(&bytes) else {
+            let Some(image) = ElfFile::parse(&bytes) else {
                 inconclusive += 1;
                 continue;
             };
@@ -668,19 +701,24 @@ mod platform {
                 inconclusive += 1;
                 continue;
             };
-            let symbols = image.index_symbols();
+            let symbols = build_symbol_index(&image);
             let plt_ranges = image
                 .plt_ranges()
-                .into_iter()
                 .filter_map(|range| runtime_range(base, range))
                 .collect();
+            let header = image.header();
+            let phdrs: Vec<ProgramHeader> = image.program_headers().iter().collect();
+            let has_android_packed_relocations = image.has_android_packed_relocations();
             parsed.push(ParsedModule {
                 path: record.path.clone(),
                 inode: record.inode,
                 dev_major: record.dev_major,
                 dev_minor: record.dev_minor,
                 base,
-                image,
+                bytes,
+                header,
+                phdrs,
+                has_android_packed_relocations,
                 symbols,
                 plt_ranges,
             });
@@ -697,7 +735,7 @@ mod platform {
     ) -> Option<SymbolMatch> {
         index
             .get(name)
-            .map(|candidates| ElfImage::match_symbol_candidates(candidates, runtime_addr, base))
+            .map(|candidates| ElfFile::match_symbol_candidates(candidates, runtime_addr, base))
     }
 
     /// 判断运行时地址是否落在某个已解析模块任一 `PT_LOAD` 的内存范围
@@ -710,7 +748,7 @@ mod platform {
             let Ok(base) = u64::try_from(module.base).map_err(|_| ()) else {
                 continue;
             };
-            for phdr in module.image.program_headers() {
+            for phdr in &module.phdrs {
                 if phdr.p_type != 1 || phdr.p_memsz == 0 {
                     continue;
                 }
@@ -740,7 +778,7 @@ mod platform {
         let Ok(base) = u64::try_from(module.base) else {
             return false;
         };
-        module.image.program_headers().iter().any(|phdr| {
+        module.phdrs.iter().any(|phdr| {
             phdr.p_type == PT_LOAD
                 && phdr.p_memsz != 0
                 && phdr.p_flags & PF_X != 0
@@ -772,20 +810,25 @@ mod platform {
         slot_budget: usize,
     ) -> ModuleEval {
         let mut eval = ModuleEval::default();
-        if module.image.has_android_packed_relocations() {
+        if module.has_android_packed_relocations {
             eval.inconclusive += 1;
             return eval;
         }
-        let Some(relocations) = module.image.relocations() else {
+        let Some(image) = module.elf() else {
             eval.inconclusive += 1;
             return eval;
         };
-        let bind_now = module
-            .image
-            .dynamic()
-            .is_some_and(|dynamic| dynamic.bind_now);
-        let word_size = module.image.class().word_size();
-        for relocation in relocations {
+        let Some(relocations) = image.relocations() else {
+            eval.inconclusive += 1;
+            return eval;
+        };
+        let bind_now = image.dynamic().is_some_and(|dynamic| dynamic.bind_now);
+        let word_size = image.class().word_size();
+        for item in relocations {
+            let Ok(relocation) = item else {
+                eval.inconclusive += 1;
+                return eval;
+            };
             let is_irelative = relocation.kind == RelocKind::IRelative;
             if !is_irelative && !relocation.kind.is_got_slot() {
                 continue;
@@ -799,7 +842,7 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             };
-            let in_load = module.image.program_headers().iter().any(|phdr| {
+            let in_load = module.phdrs.iter().any(|phdr| {
                 phdr.p_type == PT_LOAD
                     && rel_offset >= phdr.p_vaddr as usize
                     && phdr
@@ -863,11 +906,11 @@ mod platform {
                 eval.inconclusive += 1;
                 continue;
             }
-            let Some(symbol) = module.image.symbol_at(sym_index) else {
+            let Some(symbol) = image.symbol_at(sym_index) else {
                 eval.inconclusive += 1;
                 continue;
             };
-            let Some(name) = module.image.symbol_name(&symbol) else {
+            let Some(name) = image.symbol_name(&symbol) else {
                 eval.inconclusive += 1;
                 continue;
             };
@@ -881,7 +924,7 @@ mod platform {
             let self_match = index_match(&module.symbols, name, value, module.base);
 
             let is_jump_slot = relocation.kind == RelocKind::JumpSlot;
-            let lazy_candidates = module.image.lazy_plt_target_candidates(&relocation);
+            let lazy_candidates = image.lazy_plt_target_candidates(&relocation);
             let lazy_stub_exact = !bind_now
                 && is_jump_slot
                 && lazy_candidates.as_ref().is_some_and(|candidates| {

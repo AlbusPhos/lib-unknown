@@ -12,8 +12,8 @@ use lib_unknown_polymorphism::poly;
 
 /// 自身主镜像的解析结果与 slide。
 #[cfg(target_os = "macos")]
-struct OwnImage {
-    image: macho::MachOImage,
+struct OwnImage<'a> {
+    image: macho::MachOFile<'a>,
     slide: u64,
 }
 
@@ -34,7 +34,7 @@ const VM_PROT_EXECUTE: u32 = 4;
 /// 通过 `mach_vm_region` 查询运行时段权限，要求 `R+X` 且不可写。
 #[cfg(target_os = "macos")]
 #[poly]
-fn runtime_text_permissions(slide: u64, image: &macho::MachOImage) -> Option<bool> {
+fn runtime_text_permissions(slide: u64, image: &macho::MachOFile<'_>) -> Option<bool> {
     // SAFETY: 两个符号均为 libSystem 已加载导出的有效数据/函数；类型为指针/
     // 函数指针且与对应 Mach ABI 宽度一致。
     let task_ptr =
@@ -93,7 +93,7 @@ fn runtime_text_permissions(slide: u64, image: &macho::MachOImage) -> Option<boo
 /// 判断 Mach-O 图像中 `__TEXT`（及可选 `__TEXT_EXEC`）段权限是否符合预期。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[poly]
-fn text_permissions_ok(image: &macho::MachOImage) -> Option<bool> {
+fn text_permissions_ok(image: &macho::MachOFile<'_>) -> Option<bool> {
     let text = image.segment(b"__TEXT")?;
     if !text.permissions_ok() {
         return Some(false);
@@ -109,7 +109,7 @@ fn text_permissions_ok(image: &macho::MachOImage) -> Option<bool> {
 /// 解析自身主镜像（`_dyld_get_image_header(0)`）。
 #[cfg(target_os = "macos")]
 #[poly]
-fn own_image() -> Option<OwnImage> {
+fn own_image() -> Option<OwnImage<'static>> {
     type DyldGetImageHeaderFn = unsafe extern "C" fn(u32) -> *const core::ffi::c_void;
     // SAFETY: `resolve_now` 仅在已加载镜像中查找导出符号；`_dyld_get_image_header`
     // 的 C ABI 与 `DyldGetImageHeaderFn` 一致。
@@ -125,14 +125,11 @@ fn own_image() -> Option<OwnImage> {
     // （64 位头 32 字节且后接 load command）。
     let prefix = unsafe { core::slice::from_raw_parts(header, 32) };
     let total = macho::image_len(prefix)?;
-    let mut buffer = alloc::vec![0u8; total];
     // SAFETY: `total` 由 `image_len` 基于已读取的 Mach-O 头校验为
     // header_size + sizeofcmds（<= 4 MiB + 32），主镜像头与 load commands 在
-    // __TEXT 映射中连续存放；`buffer` 为独立分配的可写内存，源/目标不重叠。
-    unsafe {
-        core::ptr::copy_nonoverlapping(header, buffer.as_mut_ptr(), total);
-    }
-    let image = macho::parse(&buffer)?;
+    // __TEXT 映射中连续存放；主可执行镜像映射在进程生命周期内保持不变。
+    let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(header, total) };
+    let image = macho::MachOFile::parse(bytes)?;
     let text = image.segment(b"__TEXT")?;
     let header_addr = u64::try_from(header as usize).ok()?;
     let slide = header_addr.checked_sub(text.vmaddr)?;
@@ -278,22 +275,28 @@ mod tests {
         }
     }
 
-    fn image_with_segments(segments: alloc::vec::Vec<macho::Segment>) -> macho::MachOImage {
-        macho::MachOImage {
-            header: macho::MachHeader {
-                is_64: true,
-                cputype: 0,
-                cpusubtype: 0,
-                filetype: 2,
-                ncmds: 0,
-                sizeofcmds: 0,
-                flags: 0,
-                reserved: 0,
-            },
-            segments,
-            sections: alloc::vec::Vec::new(),
-            function_starts: None,
+    fn image_with_segments(segments: &[macho::Segment]) -> alloc::vec::Vec<u8> {
+        let mut bytes = alloc::vec![0u8; 32 + segments.len() * 72];
+        bytes[0..4].copy_from_slice(&macho::MH_MAGIC_64.to_le_bytes());
+        bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&(segments.len() as u32).to_le_bytes());
+        bytes[20..24].copy_from_slice(&((segments.len() * 72) as u32).to_le_bytes());
+        for (index, segment) in segments.iter().enumerate() {
+            let cursor = 32 + index * 72;
+            bytes[cursor..cursor + 4].copy_from_slice(&macho::LC_SEGMENT_64.to_le_bytes());
+            bytes[cursor + 4..cursor + 8].copy_from_slice(&72u32.to_le_bytes());
+            bytes[cursor + 8..cursor + 8 + macho::NAME_LEN].copy_from_slice(&segment.name);
+            bytes[cursor + 24..cursor + 32].copy_from_slice(&segment.vmaddr.to_le_bytes());
+            bytes[cursor + 32..cursor + 40].copy_from_slice(&segment.vmsize.to_le_bytes());
+            bytes[cursor + 40..cursor + 48].copy_from_slice(&segment.fileoff.to_le_bytes());
+            bytes[cursor + 48..cursor + 56].copy_from_slice(&segment.filesize.to_le_bytes());
+            bytes[cursor + 56..cursor + 60].copy_from_slice(&segment.maxprot.to_le_bytes());
+            bytes[cursor + 60..cursor + 64].copy_from_slice(&segment.initprot.to_le_bytes());
+            bytes[cursor + 68..cursor + 72].copy_from_slice(&segment.flags.to_le_bytes());
         }
+        bytes
     }
 
     fn segment(name: &[u8], initprot: u32) -> macho::Segment {
@@ -316,29 +319,27 @@ mod tests {
     #[test]
     fn text_permissions_helper_checks_text_and_text_exec() {
         let text = segment(b"__TEXT", macho::VM_PROT_READ | macho::VM_PROT_EXECUTE);
-        assert_eq!(
-            text_permissions_ok(&image_with_segments(alloc::vec![text.clone()])),
-            Some(true)
-        );
-        let missing = image_with_segments(alloc::vec![]);
+        let bytes = image_with_segments(&[text]);
+        let image = macho::MachOFile::parse(&bytes).expect("synthetic Mach-O parses");
+        assert_eq!(text_permissions_ok(&image), Some(true));
+        let missing_bytes = image_with_segments(&[]);
+        let missing = macho::MachOFile::parse(&missing_bytes).expect("synthetic Mach-O parses");
         assert_eq!(text_permissions_ok(&missing), None);
 
         let writable = segment(
             b"__TEXT",
             macho::VM_PROT_READ | macho::VM_PROT_WRITE | macho::VM_PROT_EXECUTE,
         );
-        assert_eq!(
-            text_permissions_ok(&image_with_segments(alloc::vec![writable])),
-            Some(false)
-        );
+        let bytes = image_with_segments(&[writable]);
+        let image = macho::MachOFile::parse(&bytes).expect("synthetic Mach-O parses");
+        assert_eq!(text_permissions_ok(&image), Some(false));
 
         let exec_bad = segment(
             b"__TEXT_EXEC",
             macho::VM_PROT_READ | macho::VM_PROT_WRITE | macho::VM_PROT_EXECUTE,
         );
-        assert_eq!(
-            text_permissions_ok(&image_with_segments(alloc::vec![text, exec_bad])),
-            Some(false)
-        );
+        let bytes = image_with_segments(&[text, exec_bad]);
+        let image = macho::MachOFile::parse(&bytes).expect("synthetic Mach-O parses");
+        assert_eq!(text_permissions_ok(&image), Some(false));
     }
 }

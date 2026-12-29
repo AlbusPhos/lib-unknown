@@ -479,12 +479,12 @@ fn header_fixtures_have_expected_magic_and_lengths() {
 
 #[test]
 fn header_fixtures_parse_with_shared_binfmt_parsers() {
-    use lib_unknown_binfmt::elf::{ElfImage, PF_R, PF_X, PT_LOAD};
+    use lib_unknown_binfmt::elf::{ElfFile, PF_R, PF_X, PT_LOAD};
     use lib_unknown_binfmt::macho;
-    use lib_unknown_binfmt::pe::parse_pe_headers;
+    use lib_unknown_binfmt::pe::PeHeaderView;
 
     // ELF 夹具只有 64 字节头，声明 1 个程序头但缺少表体，必须被解析器拒绝。
-    assert!(ElfImage::parse(&headers::ELF64_HEADER_64B).is_none());
+    assert!(ElfFile::parse(&headers::ELF64_HEADER_64B).is_none());
     // 补上一个最小 PT_LOAD 程序头后即可通过解析器读取头部字段。
     let mut elf = headers::ELF64_HEADER_64B.to_vec();
     elf.resize(64 + 56, 0);
@@ -497,14 +497,14 @@ fn header_fixtures_parse_with_shared_binfmt_parsers() {
     ph[32..40].copy_from_slice(&64u64.to_le_bytes());
     ph[40..48].copy_from_slice(&64u64.to_le_bytes());
     ph[48..56].copy_from_slice(&0x1000u64.to_le_bytes());
-    let image = ElfImage::parse(&elf).expect("ELF header + PT_LOAD parses");
+    let image = ElfFile::parse(&elf).expect("ELF header + PT_LOAD parses");
     assert_eq!(image.header().entry, 0x40_1000);
     assert_eq!(image.header().phnum, 1);
     assert_eq!(image.program_headers().len(), 1);
-    assert_eq!(image.program_headers()[0].p_type, PT_LOAD);
-    assert_eq!(image.program_headers()[0].p_flags, PF_R | PF_X);
+    assert_eq!(image.program_headers().get(0).unwrap().p_type, PT_LOAD);
+    assert_eq!(image.program_headers().get(0).unwrap().p_flags, PF_R | PF_X);
 
-    let pe = parse_pe_headers(&headers::PE32_PLUS_HEADER_432B).expect("PE headers parse");
+    let pe = PeHeaderView::parse(&headers::PE32_PLUS_HEADER_432B).expect("PE headers parse");
     assert!(pe.is_pe32_plus);
     assert_eq!(pe.image_base, 0x1_4000_0000);
     assert_eq!(pe.size_of_image, 0x2000);
@@ -515,11 +515,12 @@ fn header_fixtures_parse_with_shared_binfmt_parsers() {
     assert_eq!(text.raw_size, 0x200);
     assert_eq!(text.raw_offset, 0x400);
 
-    let macho = macho::parse(&headers::MACHO64_ARM64_HEADER_32B).expect("Mach-O header parses");
-    assert_eq!(macho.header.cputype, 0x0100_000C);
-    assert_eq!(macho.header.filetype, 2);
-    assert_eq!(macho.header.ncmds, 0);
-    assert!(macho.segments.is_empty());
+    let macho =
+        macho::MachOFile::parse(&headers::MACHO64_ARM64_HEADER_32B).expect("Mach-O header parses");
+    assert_eq!(macho.header().cputype, 0x0100_000C);
+    assert_eq!(macho.header().filetype, 2);
+    assert_eq!(macho.header().ncmds, 0);
+    assert!(macho.segments().next().is_none());
 }
 
 #[cfg(all(

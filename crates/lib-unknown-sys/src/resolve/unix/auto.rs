@@ -184,6 +184,16 @@ impl lib_unknown_binfmt::ReadAt for MappedReader<'_> {
     fn len(&self) -> Option<u64> {
         u64::try_from(self.map.len).ok()
     }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        if self.map.len == 0 {
+            return Some(&[]);
+        }
+        // SAFETY: `map.addr..map.addr+map.len` 是只读 `mmap` 映射，由 `FileMap`
+        // 持有且在 `MappedReader` 的 `&self` 生命周期内不会解除映射或修改；
+        // 返回不可变切片不会产生别名写。
+        Some(unsafe { core::slice::from_raw_parts(self.map.addr as *const u8, self.map.len) })
+    }
 }
 
 #[cfg(unix)]

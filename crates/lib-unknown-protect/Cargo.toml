@@ -26,17 +26,14 @@ lib-unknown-binfmt = { workspace = true, optional = true }
 [features]
 default = ["protect"]
 
-# 堆分配能力；各探针特性会自行启用。
 alloc = [
     "lib-unknown-errors?/alloc",
     "lib-unknown-rand?/alloc",
     "lib-unknown-sys?/alloc",
 ]
 
-# 默认保护特性：仅启用反调试探针。
-protect = ["protect-dbg"]
+protect = ["protect-dbg","protect-sandbox","protect-vm", "protect-hook"]
 
-# 反调试探针：Linux / macOS / Windows 实现按目标自动选择。
 protect-dbg = [
     "alloc",
     "dep:lib-unknown-errors",
@@ -51,7 +48,6 @@ protect-dbg = [
     "lib-unknown-sys/veh",
 ]
 
-# 沙箱探针：时钟漂移（支持时钟的目标，其它目标返回 None）。
 protect-sandbox = [
     "alloc",
     "dep:lib-unknown-hide",
@@ -66,7 +62,6 @@ protect-sandbox = [
     "lib-unknown-sys/thread",
 ]
 
-# 虚拟化 / 模拟执行纯探针 + Windows Media Foundation 硬件编码器检测（仅 Windows 编译）；默认关闭。
 protect-vm = [
     "alloc",
     "dep:lib-unknown-errors",
@@ -77,7 +72,6 @@ protect-vm = [
     "lib-unknown-sys/fs",
 ]
 
-# 运行时 hook / 完整性探针；默认关闭的高危对抗特性。
 protect-hook = [
     "alloc",
     "dep:lib-unknown-errors",
@@ -88,7 +82,6 @@ protect-hook = [
     "lib-unknown-hide/hide-lazy",
     "lib-unknown-sys/fs",
     "dep:lib-unknown-binfmt",
-    "lib-unknown-binfmt/alloc",
     "lib-unknown-binfmt/binfmt-elf",
     "lib-unknown-binfmt/binfmt-pe",
     "lib-unknown-binfmt/binfmt-macho",

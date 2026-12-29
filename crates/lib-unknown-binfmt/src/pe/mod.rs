@@ -10,10 +10,12 @@
 #[cfg(feature = "alloc")]
 pub mod file;
 pub mod memory;
+pub mod view;
 
 #[cfg(feature = "alloc")]
 pub use file::*;
 pub use memory::*;
+pub use view::*;
 
 #[cfg(feature = "alloc")]
 impl memory::RvaReader for file::PeImage {
@@ -28,5 +30,11 @@ impl memory::RvaReader for file::PeImage {
         let count = (self.raw.len() - offset).min(out.len());
         out[..count].copy_from_slice(&self.raw[offset..offset + count]);
         Some(count)
+    }
+
+    fn slice_rva(&self, rva: u32, len: usize) -> Option<&[u8]> {
+        let offset = file::rva_to_offset(self, rva)?;
+        let end = offset.checked_add(len)?;
+        self.raw.get(offset..end)
     }
 }

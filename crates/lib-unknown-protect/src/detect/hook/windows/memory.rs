@@ -32,9 +32,7 @@ use super::tables::data_directory;
 use super::tables::{DiskImage, read_process_memory_exact};
 use super::tables::{ascii_lowercase, module_basename, read_u32_at, read_u64_at};
 #[cfg_attr(not(windows), allow(unused_imports))]
-use lib_unknown_binfmt::pe::{
-    DataDirectory, PeHeaders, PeSection, parse_pe_headers, version_gate_matches,
-};
+use lib_unknown_binfmt::pe::{DataDirectory, PeHeaderScalars, PeHeaderView, PeSection};
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_PRIVATE: u32 = 0x20000;
@@ -430,7 +428,7 @@ fn load_config_u64(blob: &[u8], is_64: bool, off64: usize, off32: usize) -> Opti
 /// DynamicValueReloc 但当前无法精确展开时返回 `None`（模块不可判定）。
 #[poly]
 fn collect_loader_ranges(
-    headers: &PeHeaders,
+    headers: &PeHeaderScalars,
     load_config: Option<&[u8]>,
     reloc_ranges: &[RvaRange],
 ) -> Option<Vec<RvaRange>> {
@@ -781,19 +779,20 @@ fn check_text_module(
     let Some(mut disk) = DiskImage::open(module) else {
         return TextModuleOutcome::Unavailable;
     };
-    let disk_headers = disk.headers.clone();
+    let disk_scalars = disk.scalars();
+    let disk_sections = disk.sections();
     let header_len = module.size.min(0x2000);
     let mut memory_header = vec![0u8; header_len];
     if !read_process_memory_exact(module.base, &mut memory_header) {
         return TextModuleOutcome::Unavailable;
     }
-    let Some(memory_headers) = parse_pe_headers(&memory_header) else {
+    let Some(memory_headers) = PeHeaderView::parse(&memory_header) else {
         return TextModuleOutcome::Unavailable;
     };
-    if !version_gate_matches(&memory_headers, &disk_headers) {
+    if !memory_headers.scalars().version_gate_matches(&disk_scalars) {
         return TextModuleOutcome::Unavailable;
     }
-    let load_config_dir = data_directory(&disk_headers, 10);
+    let load_config_dir = data_directory(&disk_scalars, 10);
     let load_config = if load_config_dir.rva != 0 && load_config_dir.size != 0 {
         let len = (load_config_dir.size as usize).min(LOAD_CONFIG_READ_LIMIT);
         let Some(blob) = disk.read_rva(load_config_dir.rva, len) else {
@@ -803,7 +802,7 @@ fn check_text_module(
     } else {
         None
     };
-    let reloc_dir = data_directory(&disk_headers, 5);
+    let reloc_dir = data_directory(&disk_scalars, 5);
     let reloc_ranges = if reloc_dir.rva != 0 && reloc_dir.size != 0 {
         let len = reloc_dir.size as usize;
         if len > MAX_RELOC_BYTES {
@@ -819,17 +818,17 @@ fn check_text_module(
     } else {
         Vec::new()
     };
-    if reloc_ranges.is_empty() && module.base as u64 != disk_headers.image_base {
+    if reloc_ranges.is_empty() && module.base as u64 != disk_scalars.image_base {
         return TextModuleOutcome::Unavailable;
     }
-    let Some(exempt) = collect_loader_ranges(&disk_headers, load_config.as_deref(), &reloc_ranges)
+    let Some(exempt) = collect_loader_ranges(&disk_scalars, load_config.as_deref(), &reloc_ranges)
     else {
         return TextModuleOutcome::Unavailable;
     };
     let mut findings = Vec::new();
     let mut compared_sections = 0usize;
     let mut read_failed = false;
-    for section in &disk_headers.sections {
+    for section in &disk_sections {
         if section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0 {
             continue;
         }
@@ -868,11 +867,11 @@ fn check_text_module(
             }
             if fothk::validate_fothk_section(
                 module.base,
-                disk_headers.size_of_image,
+                disk_scalars.size_of_image,
                 section,
                 &disk_section,
                 &memory_section,
-                &disk_headers.sections,
+                &disk_sections,
                 extension_pages,
             ) == fothk::FothkVerdict::Clean
             {
@@ -1011,12 +1010,12 @@ mod tests {
         }
     }
 
-    fn headers_with_dirs(dirs: &[(usize, DataDirectory)]) -> PeHeaders {
+    fn headers_with_dirs(dirs: &[(usize, DataDirectory)]) -> PeHeaderScalars {
         let mut all_dirs = [DataDirectory::default(); 16];
         for &(index, dir) in dirs {
             all_dirs[index] = dir;
         }
-        PeHeaders {
+        PeHeaderScalars {
             is_pe32_plus: true,
             time_date_stamp: 1,
             size_of_image: 0x10000,
@@ -1024,7 +1023,6 @@ mod tests {
             image_base: 0x1_4000_0000,
             entry_point: 0,
             directories: all_dirs,
-            sections: Vec::new(),
         }
     }
 

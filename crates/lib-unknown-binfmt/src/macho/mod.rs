@@ -12,7 +12,9 @@
 #[cfg(feature = "alloc")]
 pub mod file;
 pub mod memory;
+pub mod view;
 
 #[cfg(feature = "alloc")]
 pub use file::*;
 pub use memory::*;
+pub use view::*;

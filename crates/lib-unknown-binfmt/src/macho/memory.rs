@@ -65,24 +65,68 @@ pub enum MachExport {
 
 #[poly]
 fn read_u8_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u8> {
+    if let Some(bytes) = reader.slice_at(offset, 1) {
+        return Some(bytes[0]);
+    }
     let mut buf = [0u8; 1];
     (reader.read(offset, &mut buf)? == 1).then_some(buf[0])
 }
 
 #[poly]
 fn read_u32_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u32> {
+    if let Some(bytes) = reader.slice_at(offset, 4) {
+        return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    }
     let mut buf = [0u8; 4];
     (reader.read(offset, &mut buf)? == 4).then_some(u32::from_le_bytes(buf))
 }
 
 #[poly]
 fn read_u64_off<R: ReadAt + ?Sized>(reader: &R, offset: u64) -> Option<u64> {
+    if let Some(bytes) = reader.slice_at(offset, 8) {
+        return Some(u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]));
+    }
     let mut buf = [0u8; 8];
     (reader.read(offset, &mut buf)? == 8).then_some(u64::from_le_bytes(buf))
 }
 
 #[poly]
-fn read_uleb_off<R: ReadAt + ?Sized>(reader: &R, mut cursor: u64, end: u64) -> Option<(u64, u64)> {
+fn read_uleb_slice(slice: &[u8], cursor: u64, end: u64) -> Option<(u64, u64)> {
+    let cursor_usize = usize::try_from(cursor).ok()?;
+    let end_usize = usize::try_from(end).ok()?;
+    if cursor_usize >= end_usize || end_usize > slice.len() {
+        return None;
+    }
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    for index in 0..10usize {
+        let position = cursor_usize.checked_add(index)?;
+        if position >= end_usize {
+            return None;
+        }
+        let byte = *slice.get(position)?;
+        let low = u64::from(byte & 0x7f);
+        if shift >= 64 || low > (u64::MAX >> shift) {
+            return None;
+        }
+        result |= low << shift;
+        if byte & 0x80 == 0 {
+            let next = cursor.checked_add((index as u64).checked_add(1)?)?;
+            return Some((result, next));
+        }
+        shift = shift.checked_add(7)?;
+    }
+    None
+}
+
+#[poly]
+fn read_uleb_off<R: ReadAt + ?Sized>(reader: &R, cursor: u64, end: u64) -> Option<(u64, u64)> {
+    if let Some(slice) = reader.as_slice() {
+        return read_uleb_slice(slice, cursor, end);
+    }
+    let mut cursor = cursor;
     let mut result = 0u64;
     let mut shift = 0u32;
     for _ in 0..10 {
@@ -112,6 +156,24 @@ fn segname_eq<R: ReadAt + ?Sized>(reader: &R, cmd_offset: u64, name: &[u8]) -> b
     let Some(base) = cmd_offset.checked_add(8) else {
         return false;
     };
+    if let Some(slice) = reader.as_slice() {
+        let Ok(base_usize) = usize::try_from(base) else {
+            return false;
+        };
+        for index in 0..16usize {
+            let Some(position) = base_usize.checked_add(index) else {
+                return false;
+            };
+            let Some(&byte) = slice.get(position) else {
+                return false;
+            };
+            let expected = if index < name.len() { name[index] } else { 0 };
+            if byte != expected {
+                return false;
+            }
+        }
+        return true;
+    }
     for index in 0..16u64 {
         let Some(byte) = read_u8_off(reader, base.wrapping_add(index)) else {
             return false;
@@ -345,6 +407,17 @@ fn match_edge<R: ReadAt + ?Sized>(
     want: &[u8],
     leading_underscore: bool,
 ) -> Option<(usize, u64)> {
+    if let Some(slice) = reader.as_slice() {
+        return match_edge_slice(
+            slice,
+            trie_size,
+            children_start,
+            children_count,
+            trie_end,
+            want,
+            leading_underscore,
+        );
+    }
     let mut cursor = children_start;
     let max_label_len = if leading_underscore {
         want.len().saturating_add(1)
@@ -397,12 +470,95 @@ fn match_edge<R: ReadAt + ?Sized>(
 }
 
 #[poly]
+fn match_edge_slice(
+    slice: &[u8],
+    trie_size: u64,
+    children_start: u64,
+    children_count: usize,
+    trie_end: u64,
+    want: &[u8],
+    leading_underscore: bool,
+) -> Option<(usize, u64)> {
+    let mut cursor = children_start;
+    let max_label_len = if leading_underscore {
+        want.len().saturating_add(1)
+    } else {
+        want.len()
+    };
+    for _ in 0..children_count {
+        if cursor >= trie_end {
+            return None;
+        }
+        let label_start = cursor;
+        let mut label_len = 0usize;
+        loop {
+            if cursor >= trie_end || label_len > MAX_EDGE_LEN {
+                return None;
+            }
+            let position = usize::try_from(cursor).ok()?;
+            let byte = *slice.get(position)?;
+            cursor = cursor.checked_add(1)?;
+            if byte == 0 {
+                break;
+            }
+            label_len += 1;
+        }
+        let (child_offset, next) = read_uleb_slice(slice, cursor, trie_end)?;
+        cursor = next;
+        if label_len == 0 || label_len > max_label_len {
+            continue;
+        }
+        let want_offset = usize::from(leading_underscore);
+        if leading_underscore {
+            let position = usize::try_from(label_start).ok()?;
+            if *slice.get(position)? != b'_' {
+                continue;
+            }
+        }
+        let mut matches = true;
+        let start_index = usize::from(leading_underscore);
+        for index in start_index..label_len {
+            let position = usize::try_from(label_start.checked_add(index as u64)?).ok()?;
+            let byte = *slice.get(position)?;
+            if byte != want[index - want_offset] {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            if child_offset == 0 || child_offset >= trie_size {
+                return None;
+            }
+            return Some((label_len - want_offset, child_offset));
+        }
+    }
+    None
+}
+
+#[poly]
 fn cstr_bytes_into<R: ReadAt + ?Sized>(
     reader: &R,
     start: u64,
     end: u64,
     out: &mut [u8],
 ) -> Option<usize> {
+    if let Some(slice) = reader.as_slice() {
+        let start = usize::try_from(start).ok()?;
+        let end = usize::try_from(end).ok()?;
+        if start > end || end > slice.len() {
+            return None;
+        }
+        for (index, &byte) in slice[start..end].iter().enumerate() {
+            if byte == 0 {
+                return Some(index);
+            }
+            if index >= out.len() {
+                return None;
+            }
+            out[index] = byte;
+        }
+        return None;
+    }
     let mut cursor = start;
     let mut len = 0usize;
     while cursor < end {
@@ -593,6 +749,13 @@ impl<R: ReadAt + ?Sized> ReadAt for OffsetReader<'_, R> {
     #[poly]
     fn len(&self) -> Option<u64> {
         self.inner.len().map(|len| len.saturating_sub(self.base))
+    }
+
+    #[poly]
+    fn as_slice(&self) -> Option<&[u8]> {
+        let slice = self.inner.as_slice()?;
+        let start = usize::try_from(self.base).ok()?;
+        slice.get(start..)
     }
 }
 

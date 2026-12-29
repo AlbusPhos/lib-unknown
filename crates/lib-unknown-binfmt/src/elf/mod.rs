@@ -17,10 +17,12 @@ use lib_unknown_polymorphism::poly;
 #[cfg(feature = "alloc")]
 pub mod file;
 pub mod memory;
+pub mod view;
 
 #[cfg(feature = "alloc")]
 pub use file::*;
 pub use memory::*;
+pub use view::*;
 
 /// ELF 魔数。
 pub const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
