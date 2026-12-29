@@ -204,7 +204,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 | Feature | 默认 | 说明 |
 |:--------|:----:|:-----|
 | `default` | ✅ | 等于 `["protect"]` |
-| `protect` | ✅ | 等于 `["protect-dbg"]` |
+| `protect` | ✅ | 等于 `["protect-dbg","protect-sandbox","protect-vm","protect-hook"]`（全部探针特性） |
 | `protect-dbg` | ✅ | 反调试探针 |
 | `protect-sandbox` | ✅ | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
 | `protect-vm` | ✅ | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |

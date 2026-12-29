@@ -176,7 +176,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`binfmt`] | [`lib-unknown-binfmt`](https://docs.rs/lib-unknown-binfmt) | ❌ | **二进制格式解析**：安全的 `no_std` ELF32/64、PE32/PE32+、Mach-O64 解析（头/段/节/符号/导入导出/重定位/Export Trie），零分配 Reader 核心与可选 `alloc` 拥有型接口，供 `sys` 与 `protect` 共用 |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏与可选运行时锁 / 单向熔断状态机 |
-| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect-dbg`（Linux/Android 反调试探针；macOS `sysctl_ptrace` / dyld `suspicious_dylibs` / 环境变量探针；Windows 独立反调试探针；其它目标不编译探针）；可选 `protect-sandbox`（时钟漂移、环境变量用户名/主机名与系统 API 不一致检测 `env_identity_mismatch`）、`protect-vm`（按当前 OS/架构条件编译的 CPUID hypervisor/品牌/自洽性、`VBoxVBoxVBox`+`Hv#1`、环境变量用户名/主机名特征 `env_fingerprint`、x87/BT/SIMD/LSE 指令语义、DMI 云指纹/VirtualBox 扩展字段、PCI/SCSI/USB/存储设备描述符、ACPI FADT 与 OEM 原始表、Guest Additions 注册表/文件、Windows MAC OUI/共享卷/GA ISO 卷标、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器、Wine 特有导出检测）与 `protect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd、Linux 序言/全可执行段/smaps/GOT、Windows ntdll/导出/固定调试 API/EAT/IAT/私有页/全 `.text`、macOS `__TEXT` 权限/dyld/csops、Android 命名页/maps/PLT-GOT）为默认关闭的 opt-in 高危对抗特性；各探针独立返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`false` 表示风险或核心截断/缺失，`None` 表示无法判定），不提供跨探针聚合；始终 `no_std` |
+| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect` 聚合启用全部四个探针特性：`protect-dbg`（Linux/Android 反调试探针；macOS `sysctl_ptrace` / dyld `suspicious_dylibs` / 环境变量探针；Windows 独立反调试探针；其它目标不编译探针）、`protect-sandbox`（时钟漂移、环境变量用户名/主机名与系统 API 不一致检测 `env_identity_mismatch`）、`protect-vm`（按当前 OS/架构条件编译的 CPUID hypervisor/品牌/自洽性、`VBoxVBoxVBox`+`Hv#1`、环境变量用户名/主机名特征 `env_fingerprint`、x87/BT/SIMD/LSE 指令语义、DMI 云指纹/VirtualBox 扩展字段、PCI/SCSI/USB/存储设备描述符、ACPI FADT 与 OEM 原始表、Guest Additions 注册表/文件、Windows MAC OUI/共享卷/GA ISO 卷标、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器、Wine 特有导出检测）与 `protect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd、Linux 序言/全可执行段/smaps/GOT、Windows ntdll/导出/固定调试 API/EAT/IAT/私有页/全 `.text`、macOS `__TEXT` 权限/dyld/csops、Android 命名页/maps/PLT-GOT）；各探针独立返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险，`false` 表示风险或核心截断/缺失，`None` 表示无法判定），不提供跨探针聚合；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
@@ -195,7 +195,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
 [`binfmt`]: https://docs.rs/lib-unknown/latest/lib_unknown/binfmt/index.html
 
-> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（即 `protect-dbg`；`protect-sandbox`、`protect-vm`、`protect-hook` 为默认关闭的 opt-in 特性），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
+> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（包含 `protect-dbg`、`protect-sandbox`、`protect-vm`、`protect-hook` 全部四个探针特性），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
 ---
 
@@ -273,7 +273,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-e2612181` | ✅ | `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
 | `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
-| `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面仅映射子 crate 的 `protect` 聚合（默认 `protect-dbg`）；`protect-sandbox`、`protect-vm` 与 `protect-hook` 为默认关闭的 opt-in 特性，需直接依赖子 crate 启用 |
+| `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面映射子 crate 的 `protect` 聚合（包含 `protect-dbg`、`protect-sandbox`、`protect-vm` 与 `protect-hook`）；只需部分探针时可直接依赖子 crate 并使用 `default-features = false` 显式启用对应 `protect-*` |
 | `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双副本运行时锁与单向熔断状态机（`status()` / `LockState` 区分瞬态竞争与终态、`fast_check()` 严格 fail-closed、`is_primed()`、仅纯锁与熔断） |
 
 ### 高级与平台专属特性

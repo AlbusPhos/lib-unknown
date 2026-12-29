@@ -47,6 +47,6 @@ pub mod sandbox;
 #[cfg(feature = "protect-vm")]
 pub mod vm;
 
-/// 运行时 hook / 完整性探针（默认关闭，需显式启用 `protect-hook`）。
+/// 运行时 hook / 完整性探针（由 `protect-hook` 启用，`protect` 聚合默认包含）。
 #[cfg(feature = "protect-hook")]
 pub mod hook;
