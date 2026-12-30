@@ -5,7 +5,7 @@
 //! 目标构建片段。
 
 #![cfg(all(
-    feature = "veh",
+    feature = "sys-win",
     windows,
     any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
 ))]
@@ -16,7 +16,7 @@ use lib_unknown_compiletest::{BatchRunner, RunnerResult, Task};
 
 fn sys_deps() -> String {
     format!(
-        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["veh"] }}"#,
+        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["sys-win"] }}"#,
         env!("CARGO_MANIFEST_DIR")
     )
 }

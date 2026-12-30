@@ -30,6 +30,7 @@
 - `lib-unknown-sys` 的 `fs::PathBuf`（`alloc`，Unix/Windows）实现 `core::str::FromStr`（错误类型 `io::Error`），可用 `str::parse` 构造路径。
 
 ### Changed
+- **[BREAKING]** 移除 `lib-unknown-sys` 的 `signal` / `veh` / `mach-exception` Cargo 特性及 `lib-unknown` 门面的 `sys-signal` / `sys-veh` / `sys-mach-exception` 转发特性；对应原语改为随 OS 层在支持目标固有提供：`os::unix::signal` / `os::macos::mach_exc` 随 `sys-unix`，`os::win::veh` 随 `sys-win`（默认已由 `sys` 启用），仍受目标平台与架构约束；原先单独启用上述特性的调用方改用 `sys-unix` / `sys-win` / `sys`。
 - **[BREAKING]** 移除全 workspace 的 `reproducible` Cargo 特性及各 crate 的转发；可复现构建统一通过 `POLY_SEED` 环境变量固定全部编译期决策（其值变化会自动触发相关 crate 重编译）。
 - **[BREAKING]** `lib-unknown-opaque::runtime_lock` 改写为单个 `seq` seqlock 保护的双帧（`cur` / `rec`）+ 自旋写者互斥：移除 `lib-unknown-lock` 依赖及 `std` / `runtime-lock-std` 特性，子 crate 默认启用 `runtime-lock`（要求目标支持 `target_has_atomic = "64"`；门面仍经 `opaque-runtime-lock` 显式启用）；移除 `RuntimeLock::status()`、`fast_check()`、`new_random()` 与 `is_primed()`，改由 `peek()`（`LockState`，仅 `Contended` 可重试）与 `try_is_primed()` 查询；检测到结构篡改或锚点回滚后首次查询返回 `Tampered`、随后永久 `Poisoned`；`Fused` 终态推进无副作用。
 - `lib-unknown` 门面 `std` 特性不再转发已移除的 `lib-unknown-opaque/std`，`std` 仅将 `lock` 同步原语切换为 `std::sync` 阻塞实现。

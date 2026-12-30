@@ -45,7 +45,6 @@ protect-dbg = [
     "lib-unknown-sys/env",
     "lib-unknown-sys/fs",
     "lib-unknown-sys/time",
-    "lib-unknown-sys/veh",
 ]
 
 protect-sandbox = [

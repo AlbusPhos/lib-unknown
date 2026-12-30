@@ -3,7 +3,7 @@
 //! 在真实 macOS 进程内验证 Mach trap、端口分配/释放、`mach_msg` 基础消息往返
 //! 以及 `task_get_exception_ports` / `thread_get_exception_ports` 查询接口。
 
-#![cfg(all(feature = "mach-exception", target_os = "macos"))]
+#![cfg(all(feature = "sys-unix", target_os = "macos"))]
 
 use core::mem::size_of;
 

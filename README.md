@@ -169,7 +169,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 下默认每线程 CWG128 取数） |
-| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及可选的低层信号/VEH/Mach 异常原语（`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc`） |
+| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语（`os::unix::signal` / `os::win::veh` / `os::macos::mach_exc`，随 OS 层在支持目标固有提供） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241`（5 字节滑窗 + 四分位 2 位量化）与无 `std` 定容开放寻址 `SHashMap` |
@@ -247,9 +247,6 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
 | `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
 | `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var`，拥有型 `String`） |
-| `sys-signal` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/signal` | 低层 POSIX 信号原语（`os::unix::signal`：`sigaction` / `sigaltstack` 与原始 `SigInfo`/`UContext` ABI，Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS） |
-| `sys-veh` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/veh` | 低层 Windows VEH 原语（`os::win::veh`：`AddVectoredExceptionHandler` 封装与原始异常/上下文 ABI） |
-| `sys-mach-exception` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/mach-exception` | 低层 macOS Mach 异常端口与消息原语（`os::macos::mach_exc`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer` | UTF-8 安全字符串容器 |

@@ -23,7 +23,7 @@
 //! # Examples
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "veh", windows))]
+//! # #[cfg(all(feature = "sys-win", windows))]
 //! # fn main() {
 //! use lib_unknown_sys::os::win::veh::{
 //!     self, ExceptionPointers, VectoredExceptionHandlerFn, consts,
@@ -40,7 +40,7 @@
 //! // SAFETY: `guard` 来自上方成功注册，且对应回调已不再执行。
 //! unsafe { veh::remove_vectored_exception_handler(guard) }.unwrap();
 //! # }
-//! # #[cfg(not(all(feature = "veh", windows)))]
+//! # #[cfg(not(all(feature = "sys-win", windows)))]
 //! # fn main() {}
 //! ```
 

@@ -5,7 +5,7 @@
 //! x86_64/aarch64/riscv64/loongarch64 与 macOS 的 x86_64/aarch64。
 
 #![cfg(all(
-    feature = "signal",
+    feature = "sys-unix",
     any(
         all(
             any(target_os = "linux", target_os = "android"),
@@ -29,7 +29,7 @@ use lib_unknown_compiletest::{BatchRunner, RunnerResult, Task};
 
 fn sys_deps() -> String {
     format!(
-        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["signal"] }}"#,
+        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["sys-unix"] }}"#,
         env!("CARGO_MANIFEST_DIR")
     )
 }

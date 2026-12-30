@@ -36,7 +36,7 @@
 //! # Examples
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "signal", target_os = "linux", target_arch = "x86_64"))]
+//! # #[cfg(all(feature = "sys-unix", target_os = "linux", target_arch = "x86_64"))]
 //! # fn main() {
 //! use core::ffi::c_int;
 //! use lib_unknown_sys::os::unix::signal::{self, SigAction, SigInfo, UContext, consts};
@@ -53,7 +53,7 @@
 //! // SAFETY: 动作结构由内核按目标 ABI 读取，处理函数签名与契约已满足。
 //! unsafe { signal::sigaction(consts::SIGILL as c_int, Some(&action), None).unwrap() };
 //! # }
-//! # #[cfg(not(all(feature = "signal", target_os = "linux", target_arch = "x86_64")))]
+//! # #[cfg(not(all(feature = "sys-unix", target_os = "linux", target_arch = "x86_64")))]
 //! # fn main() {}
 //! ```
 
