@@ -28,10 +28,12 @@ hash-core = [
 ]
 hash-fh2612241 = ["hash-core"]
 hash-hashmap = ["hash-core"]
+hash-hmix2612301 = []
 hash = [
     "hash-core",
     "hash-fh2612241",
     "hash-hashmap",
+    "hash-hmix2612301",
     "hash-seed",
 ]
 hash-seed = ["hash-hashmap", "dep:lib-unknown-seed"]

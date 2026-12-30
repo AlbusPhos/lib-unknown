@@ -23,6 +23,9 @@ pub mod hashmap;
 /// 128 位轻量模糊哈希 `fh2612241`。
 #[cfg(feature = "hash-fh2612241")]
 pub mod fh2612241;
+/// 六种 128 位轻量雪崩混合函数 `hmix2612301`。
+#[cfg(feature = "hash-hmix2612301")]
+pub mod hmix2612301;
 
 hide_array_lazy!(static C : u64 = [0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9, 31, 13, 27, 41]);
 

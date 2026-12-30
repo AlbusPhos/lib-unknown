@@ -24,6 +24,7 @@
   - 分层聚合入口：根 `detect()`（等价于 `detect::run()`）与四个模块的 `detect()` 按固定 `L0→L4` 层序执行（低开销优先，层内运行期随机）；累计评分达到 `230` 立即返回风险令牌（`false`，分数 `255`），高确定性探针可单项触发，低/中置信度探针需累加触发；`None` 跳过不计分，全部为 `None` 时返回 `None`，未达阈值时返回携带累计分的通过令牌。聚合包含可能阻塞或具侵入性的 L4 探针（如 `ptrace_traceme`、`clock_drift`、`wmf::check` 与 Windows 全模块扫描），请按调用时机评估耗时。`examples/report.rs` 支持表格与稳定 TSV 输出（`report-schema=2`，含 `score` 列）。
   - 子 crate 默认启用 `protect` 聚合（`protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`）；门面新增默认关闭的 `protect` 特性转发。
 - `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`fh2612241::fh2612241_calc` / `fh2612241_diff`，特性 `hash-fh2612241`，门面 `hash` 聚合默认包含）：5 字节滑窗 + 56 桶四分位 2 位量化与长度/分位数比值头，差异度范围 `0..=255`；长度不足 32 字节或桶计数退化（纯重复、短周期等低多样性输入）返回 `None`。非密码学实现，不承诺跨版本稳定。
+- `lib-unknown-hash` 新增 `hmix2612301` 模块（特性 `hash-hmix2612301`，门面 `hash` 聚合默认包含）：提供 6 种 `const fn` + `#[poly]` 的 `u128` 轻量雪崩混合函数 `h1`–`h6`，由右移异或、奇数乘法、循环移位、左移加与二次置换等可逆原语组合为双射；附带单比特翻转雪崩、SAC 矩阵与汉明重量方差测试。非密码学实现，不承诺跨版本稳定。
 - `lib-unknown-hide` 新增字节串混淆宏：`hide_bytes!(b"...")`（编译期 XOR 掩码，运行时经 `black_box` 还原为 `[u8; N]`；超过 255 字节时索引掩码按 256 回绕），门面根路径重导出；惰性变体 `hide_bytes_lazy!(b"...")` 需 `hide-lazy`，在门面 `lock` 特性下重导出，首次解引用时解密并缓存。与 `hide_array!` 同为混淆而非加密。
 - `lib-unknown-opaque` 新增 `token_not(r)`：校验令牌后翻转布尔值并重新签发，保留原 16 位摘要 `(fold8, low8)`；输入被篡改返回 `ErrType::DataTampered`。
 - `lib-unknown-opaque::runtime_lock` 新增带外锚点 `Anchor` 与 `RuntimeLock::checkpoint()` / `check_anchor()`（在可信位置保存推进步数与帧 hash，检测整对历史帧回滚或同一步数分叉，触发后永久熔断并返回 `Tampered`），以及 `peek()` 状态查询与 `try_is_primed()` 精确查询接口。

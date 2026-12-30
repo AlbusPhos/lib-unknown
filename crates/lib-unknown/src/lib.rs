@@ -94,8 +94,9 @@ pub use lib_unknown_crypto as crypto;
     feature = "hash-core",
     feature = "hash-fh2612241",
     feature = "hash-hashmap",
+    feature = "hash-hmix2612301",
 ))]
-/// 轻量多泳道乘法链哈希、定容哈希表与 128 位模糊哈希。详见 [`hash`]。
+/// 轻量多泳道乘法链哈希、定容哈希表、128 位模糊哈希与 128 位轻量雪崩混合。详见 [`hash`]。
 pub use lib_unknown_hash as hash;
 
 #[cfg(any(
