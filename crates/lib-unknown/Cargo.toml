@@ -42,7 +42,6 @@ default = [
 std = [
     "alloc",
     "lib-unknown-lock?/std",
-    "lib-unknown-opaque?/std",
     "lib-unknown-rand?/std",
 ]
 alloc = [

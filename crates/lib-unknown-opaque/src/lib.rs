@@ -5,7 +5,7 @@
 
 /// 分层不透明谓词实现（`fast` / `medium` / `heavy`）。
 pub mod calc;
-/// 双副本运行时锁与单向熔断状态机（需 `runtime-lock` feature，且目标须支持 64 位原子操作；通过 `runtime_lock::LockState` / `RuntimeLock::status` 区分瞬态竞争与终态）。
+/// 双帧运行时锁与单向熔断状态机（默认启用 `runtime-lock` feature，且目标须支持 64 位原子操作；通过 [`runtime_lock::LockState`] / [`runtime_lock::RuntimeLock::peek`] 区分瞬态竞争与终态）。
 #[cfg(all(feature = "runtime-lock", target_has_atomic = "64"))]
 pub mod runtime_lock;
 #[cfg(all(feature = "runtime-lock", not(target_has_atomic = "64")))]

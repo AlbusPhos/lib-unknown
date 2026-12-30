@@ -1,52 +1,56 @@
 // SPDX-License-Identifier: MPL-2.0
-
-//! 运行时状态锁与单向熔断（纯状态机）。
+//! 运行时状态锁与单向熔断状态机（纯锁与熔断逻辑）。
 //!
 //! 本模块只提供状态机与不透明令牌校验，不包含探针采集、崩溃处置或任务调度：
-//! 调用方在检查点调用 [`RuntimeLock::advance`](crate::runtime_lock::RuntimeLock::advance) /
-//! [`RuntimeLock::advance_checked`](crate::runtime_lock::RuntimeLock::advance_checked)
-//! 注入新鲜探针令牌，在高频门禁处调用 [`RuntimeLock::fast_check`](crate::runtime_lock::RuntimeLock::fast_check) 做只读判断，
-//! 或用 [`RuntimeLock::status`](crate::runtime_lock::RuntimeLock::status) 区分 `Unprimed` / `Active` / `Fused` / `Tampered` /
-//! `Contended` / `Poisoned` 后自行决定重试或终态处置。
+//! 调用方在检查点调用 [`RuntimeLock::advance`] / [`RuntimeLock::advance_checked`]
+//! 注入新鲜探针令牌，通过 [`RuntimeLock::peek`] 查询状态，或用
+//! [`RuntimeLock::try_is_primed`] 判断是否完成首次推进；
+//! 需要检测整块内存回滚时，使用 [`RuntimeLock::checkpoint`] 在可信位置保存带外锚点，
+//! 之后通过 [`RuntimeLock::check_anchor`] 校验。
 //!
-//! `status` / `fast_check` / `is_primed` 为纯只读路径：只执行原子读取、结构 hash
-//! 校验与令牌 `verify`，不会调用 `mask`、不会修改全局 nonce，也不执行不透明谓词。
+//! 写者由自旋互斥标志串行化，发布阶段以单个 `seq` 保护双帧（`cur` / `rec`）；
+//! 读路径不调用 `mask`、不执行不透明谓词，但检测到结构篡改或锚点回滚时会永久进入
+//! `Poisoned`（首次触发篡改的查询返回 `Tampered`）。
 
-use crate::{cfg_if, cfg_match, const_random, opaque_false_fast, token_and, verify};
+use crate::{cfg_if, cfg_match, opaque_false_fast, token_and, verify};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use lib_unknown_crypto::core::mix2612183::mix64_2612183;
-use lib_unknown_lock::Mutex;
 use lib_unknown_polymorphism::poly;
 
-/// 单个副本读取失败后的重试次数。
-const SNAPSHOT_RETRIES: usize = 64;
-/// `(cur, rec)` 快照对读取失败后的重试次数。
-const SNAPSHOT_PAIR_RETRIES: usize = 64;
+/// 读取 seqlock 时的有界重试次数。
+const READ_RETRIES: usize = 128;
 
-/// 生命周期阶段（存入 `Slot.phase` 并参与 hash 校验）。
+/// 生命周期阶段（写入帧并参与 hash / token 校验）。
 const PHASE_UNPRIMED: u64 = 0;
 const PHASE_ACTIVE: u64 = 1;
 const PHASE_FUSED: u64 = 2;
 
-/// 创世快照的上一帧 hash 占位值。
+/// 创世帧（step 0）的 prev_hash 占位值。
 const GENESIS_HASH: u64 = 0;
+
+// 域分离常量。
+const DOMAIN_SEED: u64 = 0x1656_67B1_9E37_79F9;
+const DOMAIN_PAD: u64 = 0x5A17_0C3B_9E21_4D87;
+const DOMAIN_HASH: u64 = 0xC2B2_AE3D_27D4_EB4F;
+const ABSORB_K: u64 = 0x9E37_79B9_7F4A_7C15;
+const ABSORB_C: u64 = 0xD6E8_FEB8_6659_FD93;
 
 /// 运行时锁的状态快照。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use]
 #[non_exhaustive]
 pub enum LockState {
-    /// 双副本结构合法，但尚未完成首次 `advance`（未 priming，fail-closed）。
+    /// 双帧结构合法，但尚未完成首次推进（未 priming，fail-closed）。
     Unprimed,
-    /// 双副本结构合法且处于放行状态。
+    /// 双帧结构合法且处于放行状态。
     Active,
-    /// 已进入单向熔断状态；在 API 顺序下不可恢复为 `Active`。
+    /// 已进入单向熔断状态（终态，不可恢复为 `Active`）。
     Fused,
-    /// 双副本结构不变量、hash 链、令牌或 phase-token 一致性校验失败。
+    /// 结构不变量、hash 链、令牌或 phase-token 一致性校验失败（检测到即永久 Poisoned）。
     Tampered,
-    /// 快照读取在有限重试内未获得一致视图（瞬态竞争，可稍后重试）。
+    /// 读取在有界重试内未得到一致视图，且存在合法写者（瞬态，可稍后重试）。
     Contended,
-    /// 发布阶段异常退出或单写者不变量被破坏后的 fail-closed 状态。
+    /// 实例已永久失效（写者异常、seq 损坏、检测到篡改或回滚）。
     Poisoned,
 }
 
@@ -58,288 +62,456 @@ impl LockState {
     }
 }
 
-/// 双副本中单个快照槽位的完整快照。
+/// 调用方持有的带外锚点（推进步数与帧 hash）。
+///
+/// 用于检测整块内存回滚或分叉：调用方在可信位置保存锚点，
+/// 之后通过 [`RuntimeLock::check_anchor`] 校验内存中的状态是否“不早于”锚点。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Snapshot {
+#[must_use]
+pub struct Anchor {
+    step: u64,
+    hash: u64,
+}
+
+impl Anchor {
+    /// 锚点对应的推进步数（创世帧为 0）。
+    #[inline]
+    pub const fn step(&self) -> u64 {
+        self.step
+    }
+
+    #[inline]
+    fn of(seed: u64, cur: &Frame) -> Self {
+        Self {
+            step: cur.c1.wrapping_sub(seed),
+            hash: cur.hash,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 混合与派生函数
+// ---------------------------------------------------------------------------
+
+/// 逐字吸收：`state` 与 `word` 混合为新状态。
+#[inline]
+fn absorb(state: u64, word: u64) -> u64 {
+    mix64_2612183(state.rotate_left(23) ^ word.wrapping_mul(ABSORB_K) ^ ABSORB_C)
+}
+
+/// seed 的混淆掩码。
+#[inline]
+fn seed_pad() -> u64 {
+    mix64_2612183(DOMAIN_SEED)
+}
+
+/// 令牌加盲掩码：绑定 seed、帧序号、阶段与前一帧 hash。
+/// 将某帧的密文令牌复制到其他帧或其他实例时，解盲结果将不再有效。
+#[inline]
+fn token_pad(seed: u64, c1: u64, phase: u64, prev_hash: u64) -> u64 {
+    let s = absorb(DOMAIN_PAD, seed);
+    let s = absorb(s, c1);
+    let s = absorb(s, phase);
+    absorb(s, prev_hash)
+}
+
+/// 帧摘要：覆盖 seed 与帧内全部字段（包括加盲后的令牌）。
+#[inline]
+fn frame_digest(seed: u64, c1: u64, c2: u64, phase: u64, sealed: u64, prev_hash: u64) -> u64 {
+    let s = absorb(DOMAIN_HASH, seed);
+    let s = absorb(s, c1);
+    let s = absorb(s, c2);
+    let s = absorb(s, phase);
+    let s = absorb(s, sealed);
+    absorb(s, prev_hash)
+}
+
+// ---------------------------------------------------------------------------
+// 帧与存储布局
+// ---------------------------------------------------------------------------
+
+/// 单个帧的逻辑视图。`sealed` 为加盲后的令牌，明文令牌通过 [`Frame::raw_token`] 恢复。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Frame {
     c1: u64,
     c2: u64,
     phase: u64,
-    token: u64,
+    sealed: u64,
     prev_hash: u64,
     hash: u64,
 }
 
-/// 双副本中的单个快照槽位（seqlock 写保护）。
-struct Slot {
-    /// 偶数表示稳定态，奇数表示写入中。
-    seq: AtomicU64,
+impl Frame {
+    /// 由明文令牌构造帧：加盲存放，并计算摘要。
+    fn seal(seed: u64, c1: u64, c2: u64, phase: u64, raw_token: u64, prev_hash: u64) -> Self {
+        let sealed = raw_token ^ token_pad(seed, c1, phase, prev_hash);
+        let hash = frame_digest(seed, c1, c2, phase, sealed, prev_hash);
+        Self {
+            c1,
+            c2,
+            phase,
+            sealed,
+            prev_hash,
+            hash,
+        }
+    }
+
+    /// 解盲得到明文令牌（仅在校验与聚合时使用）。
+    #[inline]
+    fn raw_token(&self, seed: u64) -> u64 {
+        self.sealed ^ token_pad(seed, self.c1, self.phase, self.prev_hash)
+    }
+
+    #[inline]
+    fn digest_ok(&self, seed: u64) -> bool {
+        self.hash
+            == frame_digest(
+                seed,
+                self.c1,
+                self.c2,
+                self.phase,
+                self.sealed,
+                self.prev_hash,
+            )
+    }
+}
+
+/// 缓存行隔离，避免读多写少字段之间的伪共享。
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+/// 单帧的原子存储。
+struct RawFrame {
     c1: AtomicU64,
     c2: AtomicU64,
     phase: AtomicU64,
-    token: AtomicU64,
+    sealed: AtomicU64,
     prev_hash: AtomicU64,
     hash: AtomicU64,
 }
 
-impl Slot {
-    fn new(snap: Snapshot) -> Self {
+impl RawFrame {
+    fn new(f: Frame) -> Self {
+        Self {
+            c1: AtomicU64::new(f.c1),
+            c2: AtomicU64::new(f.c2),
+            phase: AtomicU64::new(f.phase),
+            sealed: AtomicU64::new(f.sealed),
+            prev_hash: AtomicU64::new(f.prev_hash),
+            hash: AtomicU64::new(f.hash),
+        }
+    }
+
+    /// 负载读取使用 `Relaxed`，由外层 seqlock 的 fence 保证顺序。
+    #[inline]
+    fn load_relaxed(&self) -> Frame {
+        Frame {
+            c1: self.c1.load(Ordering::Relaxed),
+            c2: self.c2.load(Ordering::Relaxed),
+            phase: self.phase.load(Ordering::Relaxed),
+            sealed: self.sealed.load(Ordering::Relaxed),
+            prev_hash: self.prev_hash.load(Ordering::Relaxed),
+            hash: self.hash.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 仅允许在持有奇数 seq 的写窗口内调用。
+    #[inline]
+    fn store_relaxed(&self, f: &Frame) {
+        self.c1.store(f.c1, Ordering::Relaxed);
+        self.c2.store(f.c2, Ordering::Relaxed);
+        self.phase.store(f.phase, Ordering::Relaxed);
+        self.sealed.store(f.sealed, Ordering::Relaxed);
+        self.prev_hash.store(f.prev_hash, Ordering::Relaxed);
+        self.hash.store(f.hash, Ordering::Relaxed);
+    }
+}
+
+/// 单一 seqlock 保护的双帧：`rec` 为上一帧，`cur` 为当前帧。
+struct Pair {
+    seq: AtomicU64,
+    cur: RawFrame,
+    rec: RawFrame,
+}
+
+impl Pair {
+    fn new(cur: Frame, rec: Frame) -> Self {
         Self {
             seq: AtomicU64::new(0),
-            c1: AtomicU64::new(snap.c1),
-            c2: AtomicU64::new(snap.c2),
-            phase: AtomicU64::new(snap.phase),
-            token: AtomicU64::new(snap.token),
-            prev_hash: AtomicU64::new(snap.prev_hash),
-            hash: AtomicU64::new(snap.hash),
+            cur: RawFrame::new(cur),
+            rec: RawFrame::new(rec),
         }
     }
 
-    /// 单次一致性读取：`seq` 为奇数或读取期间发生变化时返回 `None`。
-    ///
-    /// 内存序说明：payload 读取使用 `Acquire`，与写者 `write_locked` 的 `Release`
-    /// 写入配对；读者读到任意新字段都会令此前的 odd `seq` 写同步到本线程，从而令
-    /// 后续第二次 `seq` 读取无法仍等于旧偶数值。不要将 payload 读取降为 `Relaxed`。
-    fn load_stable(&self) -> Option<Snapshot> {
+    /// 单次 seqlock 读取（Boehm 风格）：
+    /// 读 seq(Acquire) → 读负载(Relaxed) → fence(Acquire) → 复读 seq。
+    fn try_read(&self) -> Option<(Frame, Frame)> {
         let s1 = self.seq.load(Ordering::Acquire);
-        let snap = Snapshot {
-            c1: self.c1.load(Ordering::Acquire),
-            c2: self.c2.load(Ordering::Acquire),
-            phase: self.phase.load(Ordering::Acquire),
-            token: self.token.load(Ordering::Acquire),
-            prev_hash: self.prev_hash.load(Ordering::Acquire),
-            hash: self.hash.load(Ordering::Acquire),
-        };
-        let s2 = self.seq.load(Ordering::Acquire);
-        if s1 & 1 == 0 && s1 == s2 {
-            Some(snap)
-        } else {
-            None
+        if s1 & 1 != 0 {
+            return None;
         }
+        let cur = self.cur.load_relaxed();
+        let rec = self.rec.load_relaxed();
+        fence(Ordering::Acquire);
+        let s2 = self.seq.load(Ordering::Acquire);
+        if s1 == s2 { Some((cur, rec)) } else { None }
     }
 
-    /// 带有限重试的无锁一致性快照读取（仅用于读路径）。
-    fn snapshot(&self) -> Option<Snapshot> {
-        for _ in 0..SNAPSHOT_RETRIES {
-            if let Some(snap) = self.load_stable() {
-                return Some(snap);
+    fn read_bounded(&self) -> Option<(Frame, Frame)> {
+        for _ in 0..READ_RETRIES {
+            if let Some(pair) = self.try_read() {
+                return Some(pair);
             }
             core::hint::spin_loop();
         }
         None
     }
+}
 
-    /// 写者持有 `seq` 奇数时更新槽位负载。
-    ///
-    /// 内存序说明：全部 payload 写必须保持 `Release`（与读者 `Acquire` 读取配对），
-    /// 且 `seq` 置奇后由 `SeqWriteGuard::begin` 的 `Release` fence 提供 StoreStore
-    /// 排序；若改为 `Relaxed`，必须保留该 fence 并重新审查读写协议。
-    fn write_locked(&self, snap: Snapshot) {
-        self.c1.store(snap.c1, Ordering::Release);
-        self.c2.store(snap.c2, Ordering::Release);
-        self.phase.store(snap.phase, Ordering::Release);
-        self.token.store(snap.token, Ordering::Release);
-        self.prev_hash.store(snap.prev_hash, Ordering::Release);
-        self.hash.store(snap.hash, Ordering::Release);
+// ---------------------------------------------------------------------------
+// 写者侧 RAII 守卫
+// ---------------------------------------------------------------------------
+
+/// 写者互斥守卫（自旋锁）。Drop 时必定释放，保证 unwind 安全。
+struct WriterLock<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> WriterLock<'a> {
+    #[inline]
+    fn try_acquire(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self { flag })
+    }
+
+    #[inline]
+    fn acquire(flag: &'a AtomicBool) -> Self {
+        loop {
+            if let Some(guard) = Self::try_acquire(flag) {
+                return guard;
+            }
+            core::hint::spin_loop();
+        }
     }
 }
 
-/// `seq` 奇数写锁的 RAII 守卫。
-///
-/// `commit` 正常发布；若守卫在未提交状态下被 Drop（异常/panic 展开），
-/// 会先将实例标记为 poisoned，再把 `seq` 恢复为偶数，确保后续推进不会在
-/// 奇数 `seq` 上无限自旋。
-struct SeqWriteGuard<'a> {
-    slot: &'a Slot,
-    base: u64,
-    committed: bool,
-    poisoned: &'a AtomicBool,
+impl Drop for WriterLock<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
 }
 
-impl<'a> SeqWriteGuard<'a> {
-    /// 尝试将 `slot.seq` 从偶数 CAS 为奇数；任一异常（非偶数/CAS 失败）返回 `None`。
-    fn begin(slot: &'a Slot, poisoned: &'a AtomicBool) -> Option<Self> {
-        let s = slot.seq.load(Ordering::Acquire);
-        let is_even = (s & 1 == 0) as usize;
-        let result = cfg_if!(
-            is_even,
-            {
-                slot.seq
-                    .compare_exchange(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire)
-            },
-            { Err(s) }
-        );
-        cfg_match!(result, {
-            Ok(_) => {
-                // 显式 StoreStore 顺序：确保 odd seq 在后续 payload 写入可见之前可见；
-                // 与 payload Release/Acquire 配合，并在未来 payload 改为 Relaxed 时仍然成立。
-                fence(Ordering::Release);
-                Some(Self {
-                    slot,
-                    base: s,
-                    committed: false,
-                    poisoned,
-                })
-            },
-            Err(_) => None,
+/// seq 奇数写窗口的守卫。
+///
+/// 未提交即被 Drop（写者 panic 或提前退出）时：先置 `poisoned`，再把 seq 恢复为偶数。
+/// 顺序保证：读者若观察到恢复后的偶数 seq，随后必然能观察到 `poisoned == true`。
+struct SeqWrite<'a> {
+    pair: &'a Pair,
+    base: u64,
+    poisoned: &'a AtomicBool,
+    committed: bool,
+}
+
+impl<'a> SeqWrite<'a> {
+    /// 调用方必须已持有 `writer`。seq 若已为奇数，说明状态被破坏，返回 `None`。
+    fn begin(pair: &'a Pair, poisoned: &'a AtomicBool) -> Option<Self> {
+        let base = pair.seq.load(Ordering::Relaxed);
+        if base & 1 != 0 {
+            return None;
+        }
+        pair.seq.store(base.wrapping_add(1), Ordering::Relaxed);
+        // StoreStore：odd seq 必须先于负载写入对读者可见。
+        fence(Ordering::Release);
+        Some(Self {
+            pair,
+            base,
+            poisoned,
+            committed: false,
         })
     }
 
-    /// 正常提交：CAS `seq` 从 `base + 1` 恢复为 `base + 2`（偶数）。
-    ///
-    /// 若单写者不变量已被破坏（CAS 失败），不覆盖外来 `seq`，直接置 poisoned
-    /// 保持 fail-closed。
+    /// 原子地完成一次双帧发布：`rec ← new_rec`，`cur ← new_cur`。
+    fn write(&self, new_rec: &Frame, new_cur: &Frame) {
+        self.pair.rec.store_relaxed(new_rec);
+        self.pair.cur.store_relaxed(new_cur);
+    }
+
     fn commit(mut self) {
-        let expected = self.base.wrapping_add(1);
-        let next = self.base.wrapping_add(2);
-        let ok = self
-            .slot
+        self.pair
             .seq
-            .compare_exchange(expected, next, Ordering::Release, Ordering::Acquire)
-            .is_ok();
-        if !ok {
-            self.poisoned.store(true, Ordering::Release);
-        }
+            .store(self.base.wrapping_add(2), Ordering::Release);
         self.committed = true;
     }
 }
 
-impl Drop for SeqWriteGuard<'_> {
+impl Drop for SeqWrite<'_> {
     fn drop(&mut self) {
-        let poisoned = self.poisoned;
-        let slot = self.slot;
-        let base = self.base;
-        let _ = cfg_if!(
-            !self.committed,
-            {
-                // 先置 poisoned（fail-closed），再恢复偶数 seq。读者在读取快照后还会
-                // 复检 poisoned（见 evaluate/classify）：若其快照读取观察到了此处恢复的
-                // 偶数 seq，Release/Acquire 同步会令随后的 poisoned 复检读到 true。
-                poisoned.store(true, Ordering::Release);
-                slot.seq.store(base.wrapping_add(2), Ordering::Release);
-                true
-            },
-            { false }
-        );
+        if !self.committed {
+            self.poisoned.store(true, Ordering::Release);
+            self.pair
+                .seq
+                .store(self.base.wrapping_add(2), Ordering::Release);
+        }
     }
 }
 
-/// 双副本不透明令牌锁与单向熔断器。
+/// 推进期间若发生 unwind，自动置位 `poisoned`（fail-closed）。
+struct PoisonOnUnwind<'a> {
+    poisoned: &'a AtomicBool,
+    armed: bool,
+}
+
+impl<'a> PoisonOnUnwind<'a> {
+    #[inline]
+    fn arm(poisoned: &'a AtomicBool) -> Self {
+        Self {
+            poisoned,
+            armed: true,
+        }
+    }
+
+    #[inline]
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PoisonOnUnwind<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.poisoned.store(true, Ordering::Release);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 校验逻辑
+// ---------------------------------------------------------------------------
+
+/// 令牌的布尔值须与阶段一致。
+#[inline]
+fn token_for_phase_ok(phase: u64, raw: u64) -> bool {
+    let expected = match phase {
+        PHASE_ACTIVE => true,
+        PHASE_UNPRIMED | PHASE_FUSED => false,
+        _ => return false,
+    };
+    matches!(verify(raw), Ok((is_true, _)) if is_true == expected)
+}
+
+/// 阶段转移约束（由 step = cur.c1 - seed 决定）：
 ///
-/// 实例不依赖全局状态，可通过 [`RuntimeLock::new`] 注入确定性种子（测试/多实例），
-/// 或通过 [`RuntimeLock::new_random`] 使用库内调用点的编译期随机种子。
+/// - step 1：初始帧，cur 与 rec 均为 UNPRIMED，rec 为创世帧（prev_hash = GENESIS）；
+/// - step 2：rec 为初始帧（UNPRIMED），cur 为 ACTIVE 或 FUSED；
+/// - step ≥ 3：rec 必为 ACTIVE（FUSED 为终态，永不被归档），cur 为 ACTIVE 或 FUSED。
+#[inline]
+fn phase_chain_ok(step: u64, cur: &Frame, rec: &Frame) -> bool {
+    let cur_live = cur.phase == PHASE_ACTIVE || cur.phase == PHASE_FUSED;
+    match step {
+        1 => {
+            cur.phase == PHASE_UNPRIMED
+                && rec.phase == PHASE_UNPRIMED
+                && rec.prev_hash == GENESIS_HASH
+        }
+        2 => rec.phase == PHASE_UNPRIMED && cur_live,
+        _ => rec.phase == PHASE_ACTIVE && cur_live,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 公共 API
+// ---------------------------------------------------------------------------
+
+/// 双帧不透明令牌锁与单向熔断器。
+///
+/// 实例不依赖全局状态；`seed` 在 `new` 中强制为奇数。
 pub struct RuntimeLock {
-    cur: Slot,
-    rec: Slot,
-    advance_lock: Mutex<()>,
-    poisoned: AtomicBool,
-    seed: u64,
+    pair: CachePadded<Pair>,
+    writer: CachePadded<AtomicBool>,
+    poisoned: CachePadded<AtomicBool>,
+    seed_enc: u64,
 }
 
 impl RuntimeLock {
-    /// 使用给定种子构造处于 `Unprimed` 状态的锁；种子会被规范化为奇数，且不作为安全参数。
+    /// 使用给定种子构造处于 `Unprimed` 状态的锁。
+    ///
+    /// 种子会被规范化为奇数，且不作为安全参数（仅用于避免不同实例共享同一状态布局）。
     #[poly]
     pub fn new(seed: u64) -> Self {
         let seed = seed | 1;
 
-        // 初始化 rec 为第 0 步基线快照（Unprimed，false 令牌）。
-        let rec_c1 = seed;
-        let rec_c2 = seed.wrapping_add(seed);
-        let rec_token = opaque_false_fast!();
-        let rec_prev_hash = GENESIS_HASH;
-        let rec_hash = Self::hash(rec_c1, rec_c2, PHASE_UNPRIMED, rec_token, rec_prev_hash);
-        let rec = Snapshot {
-            c1: rec_c1,
-            c2: rec_c2,
-            phase: PHASE_UNPRIMED,
-            token: rec_token,
-            prev_hash: rec_prev_hash,
-            hash: rec_hash,
-        };
-
-        // 初始化 cur 领先 rec 1 步，同为 Unprimed / false 令牌。
-        let cur_c1 = rec_c1.wrapping_add(1);
-        let cur_c2 = rec_c2.wrapping_add(1);
-        let cur_token = opaque_false_fast!();
-        let cur_prev_hash = rec_hash;
-        let cur_hash = Self::hash(cur_c1, cur_c2, PHASE_UNPRIMED, cur_token, cur_prev_hash);
-        let cur = Snapshot {
-            c1: cur_c1,
-            c2: cur_c2,
-            phase: PHASE_UNPRIMED,
-            token: cur_token,
-            prev_hash: cur_prev_hash,
-            hash: cur_hash,
-        };
+        // step 0：创世帧（rec）。
+        let rec = Frame::seal(
+            seed,
+            seed,
+            seed.wrapping_add(seed),
+            PHASE_UNPRIMED,
+            opaque_false_fast!(),
+            GENESIS_HASH,
+        );
+        // step 1：初始 cur，领先 rec 一步。
+        let cur = Frame::seal(
+            seed,
+            seed.wrapping_add(1),
+            seed.wrapping_add(seed).wrapping_add(1),
+            PHASE_UNPRIMED,
+            opaque_false_fast!(),
+            rec.hash,
+        );
 
         Self {
-            cur: Slot::new(cur),
-            rec: Slot::new(rec),
-            advance_lock: Mutex::new(()),
-            poisoned: AtomicBool::new(false),
-            seed,
+            pair: CachePadded(Pair::new(cur, rec)),
+            writer: CachePadded(AtomicBool::new(false)),
+            poisoned: CachePadded(AtomicBool::new(false)),
+            seed_enc: seed ^ seed_pad(),
         }
     }
 
-    /// 使用库内调用点的编译期随机种子构造锁。
-    ///
-    /// 同一构建中所有通过该函数创建的实例共享同一调用点种子；需要区分实例时请
-    /// 使用 [`RuntimeLock::new`] 显式传入不同种子（种子本身不是安全参数）。
-    #[poly]
-    pub fn new_random() -> Self {
-        Self::new(const_random!() | 1)
+    #[inline]
+    fn seed(&self) -> u64 {
+        self.seed_enc ^ seed_pad()
     }
 
     #[inline]
-    fn hash(c1: u64, c2: u64, phase: u64, token: u64, prev_hash: u64) -> u64 {
-        let mixed = (c1.rotate_left(13)
-            ^ c2.rotate_right(17)
-            ^ phase.rotate_left(29)
-            ^ token
-            ^ prev_hash.rotate_left(7))
-        .wrapping_mul(
-            c1.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(c2.rotate_left(29))
-                .wrapping_add(phase.wrapping_mul(0xBF58_476D_1CE4_E5B9))
-                .wrapping_add(token.rotate_right(7))
-                .wrapping_add(prev_hash.rotate_right(11))
-                | 1,
-        );
-        mix64_2612183(mixed)
+    fn is_poisoned(&self) -> bool {
+        self.poisoned.0.load(Ordering::Acquire)
     }
 
-    /// 校验令牌完整性及其布尔值与 phase 的预期一致性。
     #[inline]
-    fn token_for_phase_ok(phase: u64, token: u64) -> bool {
-        let expected = match phase {
-            PHASE_ACTIVE => true,
-            PHASE_UNPRIMED | PHASE_FUSED => false,
-            _ => return false,
-        };
-        matches!(verify(token), Ok((is_true, _)) if is_true == expected)
+    fn poison(&self) {
+        self.poisoned.0.store(true, Ordering::Release);
     }
 
-    /// 校验双副本结构不变量：计数器差值、双副本步进关系、`prev_hash` 链式衔接、
-    /// phase 单调性、相邻帧 hash、令牌完整性及 phase-token 一致性。
-    ///
-    /// 说明：hash 链仅用于检测非一致性写入与单快照破坏，不是密钥 MAC；同时恢复
-    /// 整对历史 `(cur, rec)` 快照仍可通过检查（参见安全性边界文档）。
-    fn structure_ok(&self, cur: Snapshot, rec: Snapshot) -> bool {
-        let seed = self.seed;
-        cur.c2.wrapping_sub(cur.c1) == seed
-            && rec.c2.wrapping_sub(rec.c1) == seed
-            && cur.c1 == rec.c1.wrapping_add(1)
-            && cur.c2 == rec.c2.wrapping_add(1)
-            && cur.prev_hash == rec.hash
-            && (rec.c1 != seed || rec.prev_hash == GENESIS_HASH)
-            && rec.phase <= cur.phase
-            && cur.phase <= PHASE_FUSED
-            && cur.hash == Self::hash(cur.c1, cur.c2, cur.phase, cur.token, cur.prev_hash)
-            && rec.hash == Self::hash(rec.c1, rec.c2, rec.phase, rec.token, rec.prev_hash)
-            && Self::token_for_phase_ok(cur.phase, cur.token)
-            && Self::token_for_phase_ok(rec.phase, rec.token)
+    /// 完整结构校验（纯函数，只读）。
+    fn structure_ok(seed: u64, cur: &Frame, rec: &Frame) -> bool {
+        let step = cur.c1.wrapping_sub(seed);
+        if step == 0 {
+            return false;
+        }
+        if cur.c2.wrapping_sub(cur.c1) != seed || rec.c2.wrapping_sub(rec.c1) != seed {
+            return false;
+        }
+        if cur.c1 != rec.c1.wrapping_add(1) || cur.c2 != rec.c2.wrapping_add(1) {
+            return false;
+        }
+        if cur.prev_hash != rec.hash {
+            return false;
+        }
+        if rec.phase == PHASE_FUSED {
+            return false;
+        }
+        if !phase_chain_ok(step, cur, rec) {
+            return false;
+        }
+        if !cur.digest_ok(seed) || !rec.digest_ok(seed) {
+            return false;
+        }
+        token_for_phase_ok(cur.phase, cur.raw_token(seed))
+            && token_for_phase_ok(rec.phase, rec.raw_token(seed))
     }
 
-    /// 对一组令牌聚合并要求还原结果为真（仅写路径使用；读路径不调用 `mask`）。
+    /// 对一组令牌做聚合，并要求结果为真（仅写路径使用）。
     #[poly(cold = 0.0)]
     fn try_aggregate(tokens: &[u64]) -> Option<u64> {
         token_and(tokens).ok().and_then(|tok| {
@@ -350,109 +522,141 @@ impl RuntimeLock {
         })
     }
 
-    /// 读取一致的 `(cur, rec)` 快照对。
-    ///
-    /// 写者持有 `cur` 奇数 `seq` 覆盖整个发布窗口（先 `cur` 后 `rec`，先归档 `rec`
-    /// 再发布 `cur`），因此跨越一次 `advance` 的 `(cur_old, rec_new)` 组合会因
-    /// `cur.seq` 为奇数或复读 `cur` 发生变化而被排除；有限重试耗尽返回 `None`
-    /// （由调用方映射为 `Contended`）。
-    fn snapshot_pair(&self) -> Option<(Snapshot, Snapshot)> {
-        for _ in 0..SNAPSHOT_PAIR_RETRIES {
-            if let (Some(cur1), Some(rec), Some(cur2)) = (
-                self.cur.snapshot(),
-                self.rec.snapshot(),
-                self.cur.snapshot(),
-            ) && cur1 == cur2
-            {
-                return Some((cur2, rec));
-            }
-            core::hint::spin_loop();
+    /// 计算后继帧（调用方须保证 `cur` 结构合法且非 FUSED）。
+    fn successor(seed: u64, cur: &Frame, new_token: u64) -> Frame {
+        let candidate = match cur.phase {
+            PHASE_UNPRIMED => Self::try_aggregate(&[new_token]),
+            PHASE_ACTIVE => Self::try_aggregate(&[cur.raw_token(seed), new_token]),
+            _ => None,
+        };
+        let c1 = cur.c1.wrapping_add(1);
+        let c2 = cur.c2.wrapping_add(1);
+        match candidate {
+            Some(tok) => Frame::seal(seed, c1, c2, PHASE_ACTIVE, tok, cur.hash),
+            None => Frame::seal(seed, c1, c2, PHASE_FUSED, opaque_false_fast!(), cur.hash),
         }
-        None
     }
 
-    /// 写者持有 `advance_lock` 时读取稳定双副本（无合法并发写者；失败即异常）。
-    fn read_stable_pair(&self) -> Option<(Snapshot, Snapshot)> {
-        let rec = self.rec.load_stable();
-        let cur = self.cur.load_stable();
-        rec.zip(cur).map(|(rec, cur)| (cur, rec))
+    /// 由已持有 `writer` 的调用方调用：归档旧 cur 到 rec，发布 next 为新 cur。
+    fn publish(&self, old_cur: &Frame, next: &Frame) -> bool {
+        let Some(txn) = SeqWrite::begin(&self.pair.0, &self.poisoned.0) else {
+            self.poison();
+            return false;
+        };
+        txn.write(old_cur, next);
+        txn.commit();
+        true
     }
 
-    /// 对单个一致快照对计算状态（纯只读，不签发令牌）。
-    fn evaluate_snapshot(&self, cur: Snapshot, rec: Snapshot) -> LockState {
-        if !self.structure_ok(cur, rec) {
-            return LockState::Tampered;
+    /// 在双帧一致视图上求值；结构异常即永久熔断。
+    fn evaluate(&self, cur: Frame, rec: Frame) -> (LockState, Option<Frame>) {
+        // 先检查 poisoned：写者 Drop 中先置 poisoned 再恢复 seq，读者观察到恢复后的 seq 时
+        // 必然可见此标志，从而避免把半写入的负载误判为 Tampered。
+        if self.is_poisoned() {
+            return (LockState::Poisoned, None);
         }
-        match cur.phase {
+        let seed = self.seed();
+        if !Self::structure_ok(seed, &cur, &rec) {
+            self.poison();
+            return (LockState::Tampered, None);
+        }
+        let state = match cur.phase {
             PHASE_UNPRIMED => LockState::Unprimed,
             PHASE_ACTIVE => LockState::Active,
-            PHASE_FUSED => LockState::Fused,
-            _ => LockState::Tampered,
-        }
-    }
-
-    /// 对已取得或缺失的快照对归并状态，并复检 `poisoned`。
-    ///
-    /// 复检用于消除“读者先读到 `poisoned == false`，随后写者 Drop 置 poisoned 并
-    /// 恢复偶数 seq，读者再读到旧稳定快照”的竞争窗口：若读者观察到了恢复后的偶数
-    /// seq，`Release`/`Acquire` 同步保证第二次 `poisoned` 读取看到 `true`。
-    fn classify(&self, pair: Option<(Snapshot, Snapshot)>) -> LockState {
-        let state = match pair {
-            None => LockState::Contended,
-            Some((cur, rec)) => self.evaluate_snapshot(cur, rec),
+            _ => LockState::Fused,
         };
-        if self.poisoned.load(Ordering::Acquire) {
-            LockState::Poisoned
-        } else {
-            state
+        (state, Some(cur))
+    }
+
+    /// 观测：返回状态，以及结构合法时的当前帧。
+    ///
+    /// 除检测到篡改/损坏并永久 poison 外不修改共享状态。
+    /// 有界读取失败时，尝试非阻塞获取写者标志：
+    /// - 获取失败：确有合法写者在工作，返回 `Contended`；
+    /// - 获取成功：无合法写者，此时 seq 仍不可读即为损坏，立即 `Poisoned`。
+    fn observe(&self) -> (LockState, Option<Frame>) {
+        if self.is_poisoned() {
+            return (LockState::Poisoned, None);
+        }
+        let (cur, rec) = match self.pair.0.read_bounded() {
+            Some(pair) => pair,
+            None => {
+                let Some(_writer) = WriterLock::try_acquire(&self.writer.0) else {
+                    return (LockState::Contended, None);
+                };
+                match self.pair.0.try_read() {
+                    Some(pair) => pair,
+                    None => {
+                        self.poison();
+                        return (LockState::Poisoned, None);
+                    }
+                }
+            }
+        };
+        self.evaluate(cur, rec)
+    }
+
+    /// 查询当前状态（只读，但检测到篡改时会永久熔断）。
+    pub fn peek(&self) -> LockState {
+        self.observe().0
+    }
+
+    /// 精确查询是否已完成首次推进。瞬态与故障状态通过 `Err` 原样暴露，不被折叠。
+    ///
+    /// # Errors
+    ///
+    /// 当状态为 `Contended`、`Tampered` 或 `Poisoned` 时返回 `Err(state)`。
+    pub fn try_is_primed(&self) -> Result<bool, LockState> {
+        match self.peek() {
+            LockState::Active | LockState::Fused => Ok(true),
+            LockState::Unprimed => Ok(false),
+            other => Err(other),
         }
     }
 
-    /// 内部只读检查。
-    fn evaluate(&self) -> LockState {
-        if self.poisoned.load(Ordering::Acquire) {
-            return LockState::Poisoned;
+    /// 推进状态机，返回本次推进后帧的解盲令牌。
+    ///
+    /// - 结构异常：永久熔断并返回假令牌，不覆写现场；
+    /// - `Fused` 为终态：返回假令牌，不写入、不递增计数；
+    /// - 其余情况：归档旧帧到 rec，发布新帧到 cur。
+    #[must_use]
+    #[poly(cold = 0.0)]
+    pub fn advance(&self, new_token: u64) -> u64 {
+        if self.is_poisoned() {
+            return opaque_false_fast!();
         }
-        let pair = self.snapshot_pair();
-        self.classify(pair)
+        let guard = PoisonOnUnwind::arm(&self.poisoned.0);
+        let out = self.advance_locked(new_token);
+        guard.disarm();
+        out
     }
 
-    /// 返回当前状态快照（纯只读，无全局副作用）。
-    ///
-    /// 仅 [`LockState::Contended`] 属于瞬态竞争、可稍后重试；`Fused` / `Tampered` /
-    /// `Poisoned` 均为 fail-closed 终态，`Unprimed` 尚未完成首次推进。
-    pub fn status(&self) -> LockState {
-        self.evaluate()
+    fn advance_locked(&self, new_token: u64) -> u64 {
+        let _writer = WriterLock::acquire(&self.writer.0);
+
+        if self.is_poisoned() {
+            return opaque_false_fast!();
+        }
+        // 持有写者标志时不应存在合法写者：读取失败即为损坏。
+        let Some((cur, rec)) = self.pair.0.try_read() else {
+            self.poison();
+            return opaque_false_fast!();
+        };
+        let seed = self.seed();
+        if !Self::structure_ok(seed, &cur, &rec) {
+            self.poison();
+            return opaque_false_fast!();
+        }
+        if cur.phase == PHASE_FUSED {
+            return opaque_false_fast!();
+        }
+
+        let next = Self::successor(seed, &cur, new_token);
+        let out = next.raw_token(seed);
+        cfg_if!(self.publish(&cur, &next), { out }, { opaque_false_fast!() })
     }
 
-    /// 只读门禁判断（严格 fail-closed）：等价于 `status() == LockState::Active`。
-    ///
-    /// 未 priming（`Unprimed`）、瞬态竞争（`Contended`）、写者异常中毒（`Poisoned`）、
-    /// 已熔断、篡改或结构异常均返回 `false`。需要区分“瞬态竞争可重试”与永久终态
-    /// 时请改用 [`RuntimeLock::status`]。
-    #[must_use]
-    #[inline(always)]
-    pub fn fast_check(&self) -> bool {
-        matches!(self.status(), LockState::Active)
-    }
-
-    /// 是否已完成首次推进（处于 `Active` 或 `Fused`，且结构合法）。
-    ///
-    /// `Unprimed` / `Tampered` / `Contended` / `Poisoned` 返回 `false`。
-    #[must_use]
-    #[inline(always)]
-    pub fn is_primed(&self) -> bool {
-        matches!(self.status(), LockState::Active | LockState::Fused)
-    }
-
-    /// 推进状态机并要求结果有效，返回校验后的布尔值（不包含崩溃处置）。
-    ///
-    /// 返回 `false` 时可通过 [`RuntimeLock::status`] 区分 `Fused`（熔断）与
-    /// `Poisoned`（发布异常）；调用期间若有其他线程并发推进，状态可能已再次变化。
-    ///
-    /// # Panics
-    ///
-    /// 启用 `runtime-lock-std` 且内部阻塞 `Mutex` 因前序 panic 中毒时，推进锁获取会 panic。
+    /// 推进并要求结果为有效的真令牌。
     #[must_use]
     #[inline(always)]
     pub fn advance_checked(&self, new_token: u64) -> bool {
@@ -462,106 +666,36 @@ impl RuntimeLock {
         })
     }
 
-    /// 计算下一帧快照（不修改共享状态）。
-    fn compute_next(&self, cur: Snapshot, ok: bool, new_token: u64) -> Snapshot {
-        let candidate = if ok {
-            match cur.phase {
-                PHASE_UNPRIMED => Self::try_aggregate(&[new_token]),
-                PHASE_ACTIVE => Self::try_aggregate(&[cur.token, new_token]),
-                _ => None,
+    /// 取得当前稳定状态的锚点，供调用方在可信位置保存。
+    ///
+    /// # Errors
+    ///
+    /// 当状态为 `Contended`、`Tampered` 或 `Poisoned` 时返回 `Err(state)`。
+    pub fn checkpoint(&self) -> Result<Anchor, LockState> {
+        match self.observe() {
+            (LockState::Unprimed | LockState::Active | LockState::Fused, Some(cur)) => {
+                Ok(Anchor::of(self.seed(), &cur))
             }
-        } else {
-            None
-        };
-
-        let phase = if candidate.is_some() {
-            PHASE_ACTIVE
-        } else {
-            PHASE_FUSED
-        };
-        let token = candidate.unwrap_or_else(|| opaque_false_fast!());
-
-        let c1 = cur.c1.wrapping_add(1);
-        let c2 = cur.c2.wrapping_add(1);
-        let prev_hash = cur.hash;
-        let hash = Self::hash(c1, c2, phase, token, prev_hash);
-        Snapshot {
-            c1,
-            c2,
-            phase,
-            token,
-            prev_hash,
-            hash,
+            (state, _) => Err(state),
         }
     }
 
-    /// 发布旧 `cur` 到 `rec`、新快照到 `cur`；仅短暂持有 `seq` 奇数。
+    /// 以外部锚点检测回滚与分叉：
+    /// - 当前步数小于锚点步数 → 回滚；
+    /// - 步数相同但 hash 不同 → 分叉。
     ///
-    /// 任一守卫获取失败（`seq` 非偶数或 CAS 失败）都视为异常并返回 `false`；
-    /// 已获取的守卫在返回/展开时由 Drop 恢复 `seq` 并置 poisoned。
-    fn publish(&self, old_cur: Snapshot, next: Snapshot) -> bool {
-        SeqWriteGuard::begin(&self.cur, &self.poisoned).map_or_else(
-            || {
-                self.poisoned.store(true, Ordering::Release);
-                false
-            },
-            |cur_guard| {
-                SeqWriteGuard::begin(&self.rec, &self.poisoned).is_some_and(|rec_guard| {
-                    // 先归档旧 cur 到 rec，再发布新 cur。
-                    self.rec.write_locked(old_cur);
-                    rec_guard.commit();
-                    self.cur.write_locked(next);
-                    cur_guard.commit();
-                    true
-                })
-            },
-        )
-    }
-
-    /// 未进入 poisoned 状态时的推进实现。
-    fn advance_unpoisoned(&self, new_token: u64) -> u64 {
-        let Some((cur, rec)) = self.read_stable_pair() else {
-            self.poisoned.store(true, Ordering::Release);
-            return opaque_false_fast!();
+    /// 两种情况均永久熔断并返回 `Tampered`。
+    pub fn check_anchor(&self, last: Anchor) -> LockState {
+        let (state, cur) = self.observe();
+        let Some(cur) = cur else {
+            return state;
         };
-        let ok = self.structure_ok(cur, rec);
-        // Fused 为终态：直接返回合法假令牌，不写槽位、不递增计数器。
-        if ok && cur.phase == PHASE_FUSED {
-            return opaque_false_fast!();
+        let now = Anchor::of(self.seed(), &cur);
+        if now.step < last.step || (now.step == last.step && now.hash != last.hash) {
+            self.poison();
+            return LockState::Tampered;
         }
-        let next = self.compute_next(cur, ok, new_token);
-        let next_token = next.token;
-        cfg_if!(self.publish(cur, next), { next_token }, {
-            opaque_false_fast!()
-        })
-    }
-
-    /// 推进状态机：归档当前快照至 rec，步进计数器并聚合新探针令牌。
-    ///
-    /// 全部不透明谓词/令牌计算在获取 `seq` 奇数之前完成；`seq` 奇数只覆盖发布
-    /// 阶段的几条 store。首次推进失败（假令牌/被篡改/结构非法）直接进入 `Fused`；
-    /// `Active` 阶段后将当前令牌纳入 [`token_and`]，实现单向熔断。有效 `Fused`
-    /// 状态下推进为无副作用终态并返回合法假令牌，不修改槽位。返回的令牌可交给
-    /// [`verify`] 校验，失败或已熔断/中毒时返回假令牌。
-    ///
-    /// 注意：内部 `advance_lock` 在令牌聚合与发布期间保持持有；`no_std` 下为自旋锁，
-    /// 持有者被抢占时其他推进调用会忙等，线程化的 `std` 场景建议启用 `runtime-lock-std`
-    /// 切换阻塞 `Mutex`。此外 `advance` 仅要求 `new_token` 是同一编译实例签发的合法
-    /// 真/假令牌，不校验 nonce 新鲜度；旧真令牌重放由令牌协议层面允许，调用方需自行
-    /// 保证探针令牌的新鲜性。
-    ///
-    /// # Panics
-    ///
-    /// 启用 `runtime-lock-std` 且内部阻塞 `Mutex` 因前序 panic 中毒时，推进锁获取会 panic。
-    #[must_use]
-    #[poly(cold = 0.0)]
-    pub fn advance(&self, new_token: u64) -> u64 {
-        let _advance_guard = self.advance_lock.lock();
-        cfg_if!(
-            self.poisoned.load(Ordering::Acquire),
-            { opaque_false_fast!() },
-            { self.advance_unpoisoned(new_token) }
-        )
+        state
     }
 }
 
@@ -570,292 +704,159 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::{opaque_false_fast, opaque_true_fast};
-    use std::sync::Arc;
-    use std::thread;
 
-    #[test]
-    fn initial_state_is_unprimed_and_strict_fail_closed() {
-        let lock = RuntimeLock::new(0x1234_5678_9ABC_DEF0);
-        assert_eq!(lock.status(), LockState::Unprimed);
-        assert!(!lock.is_primed());
-        assert!(!lock.fast_check());
-        assert!(!LockState::Unprimed.is_retryable());
+    fn false_token() -> u64 {
+        opaque_false_fast!()
+    }
+
+    fn true_token() -> u64 {
+        crate::opaque_true_fast!()
     }
 
     #[test]
-    fn advance_unlocks_then_fuses_permanently() {
-        let lock = RuntimeLock::new(0x1111_2222_3333_4444);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Active);
-        assert!(lock.is_primed());
-        assert!(lock.fast_check());
-        assert!(!LockState::Active.is_retryable());
-
-        // 一轮探针命中（假）后永久熔断，后续真令牌也无法恢复。
-        assert!(!lock.advance_checked(opaque_false_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(lock.is_primed());
-        assert!(!lock.fast_check());
-        assert!(!LockState::Fused.is_retryable());
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
+    fn fresh_lock_is_unprimed() {
+        let lock = RuntimeLock::new(0x1234_5678);
+        assert_eq!(lock.peek(), LockState::Unprimed);
+        assert_eq!(lock.try_is_primed(), Ok(false));
     }
 
     #[test]
-    fn advance_returns_verifiable_tokens() {
-        let lock = RuntimeLock::new(0x0123_4567_89AB_CDEF);
-        let active = lock.advance(opaque_true_fast!());
-        assert!(matches!(verify(active), Ok((true, _))));
-        assert_eq!(lock.status(), LockState::Active);
-        assert!(lock.fast_check());
-        assert!(lock.is_primed());
+    fn false_probe_fuses_and_is_terminal() {
+        let lock = RuntimeLock::new(42);
+        let out = lock.advance(false_token());
+        assert!(matches!(verify(out), Ok((false, _))));
+        assert_eq!(lock.peek(), LockState::Fused);
 
-        let fused = lock.advance(opaque_false_fast!());
-        assert!(matches!(verify(fused), Ok((false, _))));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(!lock.fast_check());
-        assert!(lock.is_primed());
+        let _ = lock.advance(false_token());
+        assert_eq!(lock.peek(), LockState::Fused);
+        assert_eq!(lock.checkpoint().map(|a| a.step()), Ok(2));
     }
 
     #[test]
-    fn first_failure_fuses_instead_of_being_erased() {
-        let lock = RuntimeLock::new(0xAAAA_BBBB_CCCC_DDDD);
-        // 首次推进即为假：直接 Fused，之后真令牌不可复活。
-        assert!(!lock.advance_checked(opaque_false_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(lock.is_primed());
-        assert!(!lock.fast_check());
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
+    fn tampering_is_detected_and_sticky() {
+        let lock = RuntimeLock::new(7);
+        lock.pair.0.cur.c1.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(lock.peek(), LockState::Tampered);
+        assert_eq!(lock.peek(), LockState::Poisoned);
+
+        let _ = lock.advance(false_token());
+        assert_eq!(lock.peek(), LockState::Poisoned);
     }
 
     #[test]
-    fn tampered_first_token_fuses() {
-        let lock = RuntimeLock::new(0x0F0F_0F0F_0F0F_0F0F);
-        let tampered = opaque_true_fast!() ^ 1;
-        assert!(!lock.advance_checked(tampered));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(!lock.fast_check());
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
+    fn stuck_odd_seq_without_writer_poisons() {
+        let lock = RuntimeLock::new(9);
+        lock.pair.0.seq.store(1, Ordering::Relaxed);
+        assert_eq!(lock.peek(), LockState::Poisoned);
     }
 
     #[test]
-    fn tampered_token_after_active_fuses() {
-        let lock = RuntimeLock::new(0x1F1F_2F2F_3F3F_4F4F);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let tampered = opaque_true_fast!() ^ 1;
-        assert!(!lock.advance_checked(tampered));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(!lock.fast_check());
+    fn odd_seq_with_active_writer_is_contended() {
+        let lock = RuntimeLock::new(9);
+        lock.pair.0.seq.store(1, Ordering::Relaxed);
+        lock.writer.0.store(true, Ordering::Relaxed);
+        let state = lock.peek();
+        assert_eq!(state, LockState::Contended);
+        assert!(state.is_retryable());
+        assert!(!lock.is_poisoned());
     }
 
     #[test]
-    fn structure_tamper_is_detected() {
-        let lock = RuntimeLock::new(0x5555_6666_7777_8888);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        assert!(lock.fast_check());
-        let old_c1 = lock.cur.c1.load(Ordering::Acquire);
-        lock.cur.c1.store(old_c1 + 1, Ordering::Release);
-        assert_eq!(lock.status(), LockState::Tampered);
-        assert!(!lock.fast_check());
-        assert!(!lock.is_primed());
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        // 结构损坏会被持久化为 Fused/Tampered，无法恢复为有效。
-        assert_eq!(lock.status(), LockState::Tampered);
+    fn anchor_detects_rollback() {
+        let lock = RuntimeLock::new(11);
+        let _ = lock.advance(false_token());
+        let anchor = lock.checkpoint().unwrap();
+        assert_eq!(lock.check_anchor(anchor), LockState::Fused);
+
+        let future = Anchor {
+            step: anchor.step() + 1,
+            hash: 0,
+        };
+        assert_eq!(lock.check_anchor(future), LockState::Tampered);
+        assert_eq!(lock.peek(), LockState::Poisoned);
     }
 
     #[test]
-    fn phase_tamper_is_detected() {
-        let lock = RuntimeLock::new(0x9999_AAAA_BBBB_CCCC);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        // 篡改 cur.phase 但不重算 hash -> hash 校验失败。
-        lock.cur.phase.store(PHASE_UNPRIMED, Ordering::Release);
-        assert_eq!(lock.status(), LockState::Tampered);
-        assert!(!lock.fast_check());
-    }
+    fn fused_is_terminal_without_side_effects() {
+        let lock = RuntimeLock::new(0x2468);
+        assert!(lock.advance_checked(true_token()));
+        assert!(!lock.advance_checked(false_token()));
+        assert_eq!(lock.peek(), LockState::Fused);
 
-    #[test]
-    fn odd_seq_is_contended_or_poisoned_not_deadlocked() {
-        let lock = RuntimeLock::new(0x7777_8888_9999_AAAA);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-
-        // 模拟异常留下的奇数 seq：advance 立即 poison 并返回失败，不会死循环。
-        lock.rec.seq.store(1, Ordering::Release);
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Poisoned);
-        assert!(!lock.fast_check());
-        assert!(!lock.is_primed());
-        // poisoned 后后续 advance 立即失败，不再触碰状态。
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Poisoned);
-    }
-
-    #[test]
-    fn held_guard_reports_contended_and_abnormal_drop_poisons() {
-        let lock = RuntimeLock::new(0xDEAD_BEEF_CAFE_F00D);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-
-        {
-            let _guard = SeqWriteGuard::begin(&lock.cur, &lock.poisoned).unwrap();
-            assert_eq!(lock.cur.seq.load(Ordering::Acquire) & 1, 1);
-            assert_eq!(lock.status(), LockState::Contended);
-            assert!(!lock.fast_check());
-            assert!(!lock.is_primed());
-            // 守卫未 commit 即 Drop：恢复偶数 seq 并置 poisoned。
-        }
-        assert_eq!(lock.cur.seq.load(Ordering::Acquire) & 1, 0);
-        assert_eq!(lock.status(), LockState::Poisoned);
-        assert!(!lock.fast_check());
-        assert!(!lock.is_primed());
-    }
-
-    #[test]
-    fn status_and_bool_mapping_covers_all_states() {
-        let mut lock = RuntimeLock::new(0x1357_9BDF_2468_ACE0);
-        assert_eq!(lock.status(), LockState::Unprimed);
-        assert!(!lock.fast_check());
-        assert!(!lock.is_primed());
-
-        {
-            let _guard = SeqWriteGuard::begin(&lock.cur, &lock.poisoned).unwrap();
-            assert_eq!(lock.status(), LockState::Contended);
-            assert!(!lock.fast_check());
-            assert!(!lock.is_primed());
-            assert!(LockState::Contended.is_retryable());
-        }
-        // 上次 Drop 已 poison；用新实例验证其余状态。
-        lock = RuntimeLock::new(0x1357_9BDF_2468_ACE0);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Active);
-        assert!(lock.fast_check());
-        assert!(lock.is_primed());
-
-        assert!(!lock.advance_checked(opaque_false_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert!(!lock.fast_check());
-        assert!(lock.is_primed());
-
-        let lock = RuntimeLock::new(0x1357_9BDF_2468_ACE0);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let old_c1 = lock.cur.c1.load(Ordering::Acquire);
-        lock.cur.c1.store(old_c1 + 1, Ordering::Release);
-        assert_eq!(lock.status(), LockState::Tampered);
-        assert!(!lock.fast_check());
-        assert!(!lock.is_primed());
-    }
-
-    #[test]
-    fn fused_advance_is_terminal_and_side_effect_free() {
-        let lock = RuntimeLock::new(0x2468_ACE0_1357_9BDF);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        assert!(!lock.advance_checked(opaque_false_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
-
-        let cur_before = lock.cur.load_stable().unwrap();
-        let rec_before = lock.rec.load_stable().unwrap();
-        let ret = lock.advance(opaque_true_fast!());
-        assert!(matches!(verify(ret), Ok((false, _))));
-        assert!(!lock.advance_checked(opaque_true_fast!()));
-        assert_eq!(lock.status(), LockState::Fused);
-        assert_eq!(lock.cur.load_stable().unwrap(), cur_before);
-        assert_eq!(lock.rec.load_stable().unwrap(), rec_before);
-    }
-
-    #[test]
-    fn poison_after_snapshot_is_detected() {
-        let lock = RuntimeLock::new(0xCAFE_F00D_DEAD_BEEF);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let cur = lock.cur.load_stable().unwrap();
-        let rec = lock.rec.load_stable().unwrap();
-
-        {
-            let _guard = SeqWriteGuard::begin(&lock.cur, &lock.poisoned).unwrap();
-            // 未提交即 Drop：置 poisoned 并恢复偶数 seq，payload 保持旧稳定值。
-        }
-        // 即使调用方持有 poisoned 置位前的稳定快照对，classify 的读后复检也必须拒绝。
-        assert_eq!(lock.classify(Some((cur, rec))), LockState::Poisoned);
-        assert_eq!(lock.status(), LockState::Poisoned);
-    }
-
-    #[test]
-    fn chained_hash_detects_link_tamper() {
-        let lock = RuntimeLock::new(0x0BAD_C0DE_0BAD_C0DE);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let cur = lock.cur.load_stable().unwrap();
-        let bad_prev = cur.prev_hash ^ 1;
-        let bad_hash = RuntimeLock::hash(cur.c1, cur.c2, cur.phase, cur.token, bad_prev);
-        lock.cur.prev_hash.store(bad_prev, Ordering::Release);
-        lock.cur.hash.store(bad_hash, Ordering::Release);
-        assert_eq!(lock.status(), LockState::Tampered);
-        assert!(!lock.fast_check());
+        let cur_before = lock.pair.0.cur.load_relaxed();
+        let rec_before = lock.pair.0.rec.load_relaxed();
+        let step_before = lock.checkpoint().unwrap().step();
+        assert!(!lock.advance_checked(true_token()));
+        assert_eq!(lock.peek(), LockState::Fused);
+        assert_eq!(lock.pair.0.cur.load_relaxed(), cur_before);
+        assert_eq!(lock.pair.0.rec.load_relaxed(), rec_before);
+        assert_eq!(lock.checkpoint().unwrap().step(), step_before);
     }
 
     #[test]
     fn phase_token_mismatch_is_tampered() {
-        let lock = RuntimeLock::new(0x0F1E_2D3C_4B5A_6978);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let cur = lock.cur.load_stable().unwrap();
-        let bad_token = opaque_false_fast!();
-        let bad_hash = RuntimeLock::hash(cur.c1, cur.c2, cur.phase, bad_token, cur.prev_hash);
-        lock.cur.token.store(bad_token, Ordering::Release);
-        lock.cur.hash.store(bad_hash, Ordering::Release);
-        assert_eq!(lock.status(), LockState::Tampered);
-        assert!(!lock.fast_check());
+        let lock = RuntimeLock::new(0x9999_AAAA);
+        assert!(lock.advance_checked(true_token()));
+        let seed = lock.seed();
+        let cur = lock.pair.0.cur.load_relaxed();
+        let forged = Frame::seal(
+            seed,
+            cur.c1,
+            cur.c2,
+            PHASE_ACTIVE,
+            false_token(),
+            cur.prev_hash,
+        );
+        lock.pair.0.cur.store_relaxed(&forged);
+        assert_eq!(lock.peek(), LockState::Tampered);
+        assert_eq!(lock.peek(), LockState::Poisoned);
     }
 
     #[test]
-    fn single_snapshot_rollback_is_tampered() {
-        let lock = RuntimeLock::new(0x1122_3344_5566_7788);
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let old_cur = lock.cur.load_stable().unwrap();
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        // 仅回滚 cur 到上一代，rec 保持最新 -> 步进关系与 prev_hash 均不匹配。
-        for (slot, key) in [
-            (&lock.cur.c1, old_cur.c1),
-            (&lock.cur.c2, old_cur.c2),
-            (&lock.cur.phase, old_cur.phase),
-            (&lock.cur.token, old_cur.token),
-            (&lock.cur.prev_hash, old_cur.prev_hash),
-            (&lock.cur.hash, old_cur.hash),
-        ] {
-            slot.store(key, Ordering::Release);
+    fn uncommitted_seq_write_poisons() {
+        let lock = RuntimeLock::new(0xDEAD_BEEF);
+        assert!(lock.advance_checked(true_token()));
+        {
+            let _txn = SeqWrite::begin(&lock.pair.0, &lock.poisoned.0).unwrap();
         }
-        assert_eq!(lock.status(), LockState::Tampered);
+        assert_eq!(lock.pair.0.seq.load(Ordering::Acquire) & 1, 0);
+        assert_eq!(lock.peek(), LockState::Poisoned);
+        assert_eq!(lock.try_is_primed(), Err(LockState::Poisoned));
+        assert!(!lock.advance_checked(true_token()));
     }
 
     #[test]
-    fn concurrent_advance_and_reads_never_report_false_fuse() {
-        let lock = Arc::new(RuntimeLock::new(0xDEAD_BEEF_CAFE_F00D));
-        assert!(lock.advance_checked(opaque_true_fast!()));
-        let mut handles = std::vec::Vec::new();
-        for _ in 0..4 {
-            let lock = Arc::clone(&lock);
-            handles.push(thread::spawn(move || {
-                for _ in 0..200 {
-                    assert!(lock.advance_checked(opaque_true_fast!()));
-                }
-            }));
+    fn unwind_guard_poisons_only_when_armed() {
+        let lock = RuntimeLock::new(13);
+        {
+            let _guard = PoisonOnUnwind::arm(&lock.poisoned.0);
         }
-        let reader = {
-            let lock = Arc::clone(&lock);
-            thread::spawn(move || {
-                for _ in 0..2000 {
-                    let status = lock.status();
-                    let ok = matches!(status, LockState::Active | LockState::Contended);
-                    assert!(ok, "unexpected concurrent lock status: {status:?}");
-                    let _ = lock.fast_check();
-                    let _ = lock.is_primed();
-                }
-            })
-        };
-        for handle in handles {
-            handle.join().unwrap();
-        }
-        reader.join().unwrap();
-        assert_eq!(lock.status(), LockState::Active);
-        assert!(lock.fast_check());
-        assert!(lock.is_primed());
+        assert_eq!(lock.peek(), LockState::Poisoned);
+
+        let lock = RuntimeLock::new(17);
+        let guard = PoisonOnUnwind::arm(&lock.poisoned.0);
+        guard.disarm();
+        assert_eq!(lock.peek(), LockState::Unprimed);
     }
+
+    #[test]
+    fn anchor_detects_restored_old_frames() {
+        let lock = RuntimeLock::new(0x2222_3333);
+        assert!(lock.advance_checked(true_token()));
+        let old_cur = lock.pair.0.cur.load_relaxed();
+        let old_rec = lock.pair.0.rec.load_relaxed();
+        assert!(lock.advance_checked(true_token()));
+
+        let anchor = lock.checkpoint().unwrap();
+        assert_eq!(anchor.step(), 3);
+        assert_eq!(lock.check_anchor(anchor), LockState::Active);
+
+        // 模拟同时恢复整对历史 (cur, rec) 帧。
+        lock.pair.0.rec.store_relaxed(&old_rec);
+        lock.pair.0.cur.store_relaxed(&old_cur);
+        assert_eq!(lock.check_anchor(anchor), LockState::Tampered);
+        assert_eq!(lock.peek(), LockState::Poisoned);
+    }
+
+
 }

@@ -14,26 +14,25 @@
 ## [Unreleased]
 
 ### Added
-- 新增 `lib-unknown-binfmt` 子 crate（`no_std`，零分配 Reader 核心 + 可选 `alloc`）：统一解析 ELF32/64、PE32/PE32+ 与 Mach-O64（头/段/节/符号/导入导出/重定位/Export Trie 及流式视图），为 `ReadAt`/`RvaReader` 增加连续字节借用快路径（`SliceReader`、mmap/`MapViewOfFile`、PE `FilePeView` 实现）；`lib-unknown-sys::resolve` 与 `lib-unknown-protect` hook 探针迁移至共享解析器，门面新增 `binfmt` 特性族与 `alloc` 弱转发。
-- 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，堆分配探针经 `alloc`）：提供按 OS/架构条件编译的 `detect::{dbg,sandbox,vm,hook}` 运行时探针，含环境身份/指纹、macOS 反调试、Windows Wine/WMF、跨平台 hook/完整性检测等；所有 `false` 令牌在低 8 位携带 `1..=255` 确定性评分，`fail-closed` 为 1 分、扫描截断为 2 分、内部篡改/表溢出为 255 分；子 crate 默认 `protect` 聚合全部四个探针特性，门面新增 `protect` 转发及 `examples/report.rs`（表格/TSV `report-schema=2` 增加 `score` 列）。
-- `lib-unknown-protect` 新增分层聚合入口：根 `detect()`（`detect::run()`）与四个模块 `detect()`，固定 `L0→L4` 层序、层内运行期随机；阈值 `230`，高确定性探针评分不低于阈值可单项触发，低/中置信度探针累加触发；达到阈值返回 `false`（分数 255）风险令牌，tamper 与探针表溢出 fail-closed，`None` 跳过不计分，全部未达阈值返回携带累计分的通过令牌，全部 `None` 返回 `None`；`maps_suspicious`、`plt_got_with_policy` 不重复注册，`anonymous_rwx` 已纳入聚合表。
-- `lib-unknown-opaque` 新增 `token_not(r)`：校验令牌后翻转布尔值并重新签发，保留原始 16 位摘要 `(fold8, low8)`；输入被篡改返回 `ErrType::DataTampered`。
-- `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`calc`/`diff`，`hash-fh2612241`；自研非密码学实现，不承诺跨版本稳定）；`lib-unknown-hide` 新增 `hide_bytes!` / `hide_bytes_lazy!`（`hide-lazy`，门面 `lock` 导出），并用于保护探针的路径/导出名/指纹/关键词表。
-- `lib-unknown-protect` 新增探针：跨平台 `vm::env_fingerprint`、`sandbox::env_identity_mismatch`、Windows `vm::wine_signature`，以及 macOS `dbg::sysctl_ptrace` / `dbg::suspicious_dylibs` 与 `env` 扩展检查；均接入 `examples/report.rs`。
+- 新增 `lib-unknown-binfmt` 子 crate（默认 `no_std`、零分配，`alloc` 仅用于拥有型快照）：提供 ELF32/64 小端、PE32/PE32+ 与 Mach-O 64 位小端的安全只读解析（头/段/节、符号、导入导出、重定位、Export Trie、Load Config），支持连续字节源的零拷贝借用（`SliceReader` 与 `ElfFile` / `PeFile` / `MachOFile` 文件视图）；截断、越界与畸形输入返回错误或 `None` 而不 panic。子 crate 默认启用 `binfmt` 聚合；门面新增默认关闭的 `binfmt` 与 `binfmt-elf` / `binfmt-pe` / `binfmt-macho` 特性并弱转发 `alloc`；`lib-unknown-sys::resolve` 与 `lib-unknown-protect` hook 探针已改用该共享解析器。
+- 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，各探针特性自动启用 `alloc`）：按 OS/架构条件编译的运行时保护探针，仅在受支持目标导出（不提供恒返回 `None` 的桩）：
+  - `detect::dbg`（`protect-dbg`）：反调试与环境注入检测——Linux/Android 的 `tracer_pid` / `wchan` / `ptrace_traceme` / `env` / `suspicious_dylibs`，macOS 的 `sysctl_ptrace` / `suspicious_dylibs` / `env`，Windows 的 `is_debugger_present` / `remote_debugger_present` / `debug_port` / `debug_object` / `debug_flags` / `peb_being_debugged` / `peb_nt_global_flag` / `hardware_breakpoints`。
+  - `detect::sandbox`（`protect-sandbox`）：`clock_drift` 与 `env_identity_mismatch`（环境变量用户名/主机名与系统 API 不一致）。
+  - `detect::vm`（`protect-vm`）：CPUID hypervisor 签名/品牌/一致性、x86/x86_64 与 AArch64 指令语义探针、DMI/SMBIOS/ACPI/PCI/SCSI/USB/存储设备与 Guest Additions、ARM64 设备树/sysfs/环境变量指纹、Wine、Windows WMF 硬件编码器与 macOS hypervisor 检测等。
+  - `detect::hook`（`protect-hook`）：平台无关补丁分类（`hook::pattern`）、Unix maps/fd（`anonymous_rwx` / `unexpected_libs` 等，其中 `unexpected_libs` 需先 `init_baseline()` 建立基线）、Linux GOT/完整性与 smaps、Android PLT-GOT、macOS `__TEXT`/dyld/csops，以及 Windows 导出/`eat`/`iat`/私有可执行页/`text_integrity` 校验。
+  - 统一令牌语义：所有探针返回 `Option<u64>`，经 `verify` 得到 `(bool, (fold8, score))`；`true` 表示通过，`false` 的 `score`（`1..=255`）为判定为真实风险的确定性评分（核心输入不可读等 fail-closed 为 `1`，扫描截断为 `2`，内部篡改或探针表溢出为 `255`）；`None` 表示无法判定，不代表通过。
+  - 分层聚合入口：根 `detect()`（等价于 `detect::run()`）与四个模块的 `detect()` 按固定 `L0→L4` 层序执行（低开销优先，层内运行期随机）；累计评分达到 `230` 立即返回风险令牌（`false`，分数 `255`），高确定性探针可单项触发，低/中置信度探针需累加触发；`None` 跳过不计分，全部为 `None` 时返回 `None`，未达阈值时返回携带累计分的通过令牌。聚合包含可能阻塞或具侵入性的 L4 探针（如 `ptrace_traceme`、`clock_drift`、`wmf::check` 与 Windows 全模块扫描），请按调用时机评估耗时。`examples/report.rs` 支持表格与稳定 TSV 输出（`report-schema=2`，含 `score` 列）。
+  - 子 crate 默认启用 `protect` 聚合（`protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`）；门面新增默认关闭的 `protect` 特性转发。
+- `lib-unknown-hash` 新增 128 位轻量模糊哈希 `fh2612241`（`fh2612241::fh2612241_calc` / `fh2612241_diff`，特性 `hash-fh2612241`，门面 `hash` 聚合默认包含）：5 字节滑窗 + 56 桶四分位 2 位量化与长度/分位数比值头，差异度范围 `0..=255`；长度不足 32 字节或桶计数退化（纯重复、短周期等低多样性输入）返回 `None`。非密码学实现，不承诺跨版本稳定。
+- `lib-unknown-hide` 新增字节串混淆宏：`hide_bytes!(b"...")`（编译期 XOR 掩码，运行时经 `black_box` 还原为 `[u8; N]`；超过 255 字节时索引掩码按 256 回绕），门面根路径重导出；惰性变体 `hide_bytes_lazy!(b"...")` 需 `hide-lazy`，在门面 `lock` 特性下重导出，首次解引用时解密并缓存。与 `hide_array!` 同为混淆而非加密。
+- `lib-unknown-opaque` 新增 `token_not(r)`：校验令牌后翻转布尔值并重新签发，保留原 16 位摘要 `(fold8, low8)`；输入被篡改返回 `ErrType::DataTampered`。
+- `lib-unknown-opaque::runtime_lock` 新增带外锚点 `Anchor` 与 `RuntimeLock::checkpoint()` / `check_anchor()`（在可信位置保存推进步数与帧 hash，检测整对历史帧回滚或同一步数分叉，触发后永久熔断并返回 `Tampered`），以及 `peek()` 状态查询与 `try_is_primed()` 精确查询接口。
+- `lib-unknown-sys` 的 `fs::PathBuf`（`alloc`，Unix/Windows）实现 `core::str::FromStr`（错误类型 `io::Error`），可用 `str::parse` 构造路径。
 
 ### Changed
-- **[BREAKING]** `lib-unknown-protect`：公开模块重组为 `detect::{dbg,sandbox,vm,hook}`，特性统一为 `protect-dbg` / `protect-sandbox` / `protect-vm` / `protect-hook`；移除跨探针聚合入口与不支持平台的 `None` 桩；`wmf` 由 `sandbox` 移至 `vm`；`examples/hook_report.rs` 合并入 `examples/report.rs`；`protect` 聚合启用全部四个探针特性。
-- **[BREAKING]** `lib-unknown-binfmt`：`pe::PeSection` 移除 `name: String`（保留 `name_raw` 与 `name_bytes()`）；ELF/PE/Mach-O 标量类型与 `DataDirectory`/`PeSection`/`MachHeader`/`Segment`/`Section`/`LinkeditData` 不再受 `alloc` 门控，`alloc` 仅用于拥有型快照接口。
-- **[BREAKING]** 移除全 workspace 的 `reproducible` Cargo 特性及转发；可复现构建统一通过 `POLY_SEED` 环境变量固定编译期决策，`POLY_SEED` 变化自动触发重编译。
-- `lib-unknown-protect` 探针语义与文档统一：`hypervisor_signature` 对 `Microsoft Hv` 判通过（消除 VBS/HVCI 误报）；`unexpected_libs` 需显式 `init_baseline()`；Windows `export_prologue` 截断返回 `None`；Windows `hardware_breakpoints` 改用 `NtGetContextThread`；Linux/Android GOT/PLT/完整性探针适配 IFUNC/`IRELATIVE`/隐藏版本符号与 btrfs；Windows `iat` 对非权威 API-set 推断返回 `None`；统一 `None` 表示无法判定（不代表通过/风险）。
-- `lib-unknown-protect` 内部收敛重复实现（Windows DLL 加载、固件表/ACPI、`/proc` 读取与 maps/smaps 解析、宽字符匹配、WMF COM、测试夹具）；`examples/report.rs` 移除 `synthetic.pattern.*` 合成探针并正确处理不可判定结果与并发基线对比。
-
-### Fixed
-- 修复 `unexpected_libs` / `init_baseline` / `reset_baseline` 锁竞争导致返回 `None` 或残留旧基线；修复 Windows `export_prologue` 导出预算过小误报与 `hardware_breakpoints` `ContextFlags` 缺少调试寄存器位恒 `None`。
-- 修复 Linux/Android `got` / `plt_got*` / `integrity` 在 glibc IFUNC/`IRELATIVE`/隐藏版本符号与 btrfs 子卷 dev 失配环境中恒 `None` 的假阴性，并复用 `/proc/self/mem`、增加页缓存提升吞吐。
-- 加固 `detect::{hook,dbg,vm}` 与 `protect-sandbox`：Unix 有界读取/文件身份校验/核心视图风险编码与 Dalvik/JIT 豁免；Windows 导出/导入/内存扫描边界与 ApiSet/WOW64/重定位/GuardCF/HotPatch；Linux 全线程跟踪与 `ptrace_traceme` 超时回收；CPUID/DMI/SMBIOS/ACPI/PCI/x87/AVX/BT/LSE 门控与状态恢复；WMF 系统熵/私有临时文件独占句柄与 COM RAII；`clock_drift` 无效样本/重试/墙钟容差。
-- 修复 WMF 探针写句柄未关闭导致 `ERROR_SHARING_VIOLATION` 与 `IMFSinkWriterVtbl` 缺槽位；修复 Windows 11 24H2+ `fothk` 合法跳板被 `text_integrity` / `export_prologue` 误报以及 Windows 11 25H2 API-set 宿主差异被 `iat` 误报。
-- 修复 `lib-unknown-protect` 的 `alloc` 弱转发、MSRV 1.92 / 严格 Clippy（SAFETY 注释、公开文档、`# Safety` 契约）与 README 示例，并修正 Windows 32 位 `SYSTEM_INFO` 尺寸断言、`PathBuf` `FromStr`、32 位地址范围 maps/smaps 夹具、AArch64 `insn_aarch64` 导入及扩充回归测试。
+- **[BREAKING]** 移除全 workspace 的 `reproducible` Cargo 特性及各 crate 的转发；可复现构建统一通过 `POLY_SEED` 环境变量固定全部编译期决策（其值变化会自动触发相关 crate 重编译）。
+- **[BREAKING]** `lib-unknown-opaque::runtime_lock` 改写为单个 `seq` seqlock 保护的双帧（`cur` / `rec`）+ 自旋写者互斥：移除 `lib-unknown-lock` 依赖及 `std` / `runtime-lock-std` 特性，子 crate 默认启用 `runtime-lock`（要求目标支持 `target_has_atomic = "64"`；门面仍经 `opaque-runtime-lock` 显式启用）；移除 `RuntimeLock::status()`、`fast_check()`、`new_random()` 与 `is_primed()`，改由 `peek()`（`LockState`，仅 `Contended` 可重试）与 `try_is_primed()` 查询；检测到结构篡改或锚点回滚后首次查询返回 `Tampered`、随后永久 `Poisoned`；`Fused` 终态推进无副作用。
+- `lib-unknown` 门面 `std` 特性不再转发已移除的 `lib-unknown-opaque/std`，`std` 仅将 `lock` 同步原语切换为 `std::sync` 阻塞实现。
 
 ## [0.9.1] - 2026-12-22
 

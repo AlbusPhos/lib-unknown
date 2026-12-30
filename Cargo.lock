@@ -101,7 +101,6 @@ dependencies = [
  "lib-unknown-crypto",
  "lib-unknown-errors",
  "lib-unknown-hide",
- "lib-unknown-lock",
  "lib-unknown-polymorphism",
  "lib-unknown-rand",
 ]

@@ -195,7 +195,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
 [`binfmt`]: https://docs.rs/lib-unknown/latest/lib_unknown/binfmt/index.html
 
-> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`protect` 默认启用 `protect` 聚合（包含 `protect-dbg`、`protect-sandbox`、`protect-vm`、`protect-hook` 全部四个探针特性），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
+> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认启用 `runtime-lock`，`protect` 默认启用 `protect` 聚合（包含 `protect-dbg`、`protect-sandbox`、`protect-vm`、`protect-hook` 全部四个探针特性），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
 ---
 
@@ -221,7 +221,7 @@ assert_eq!(&decoded[..m], b"hi");
 | Feature | 默认启用 | 依赖 | 说明 |
 |:---|:---:|:---|:---|
 | `default` | ✅ | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding` | 默认启用的标准特性集合 |
-| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-opaque?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，同步原语及已启用的运行时锁切换为 `std::sync` 阻塞实现 |
+| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，`lock` 同步原语切换为 `std::sync` 阻塞实现 |
 | `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-protect?/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
 | `compiletest` | ❌ | `dep:lib-unknown-compiletest`, `std` | 动态编译运行代码片段（仅开发期） |
 
@@ -274,7 +274,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
 | `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面映射子 crate 的 `protect` 聚合（包含 `protect-dbg`、`protect-sandbox`、`protect-vm` 与 `protect-hook`）；只需部分探针时可直接依赖子 crate 并使用 `default-features = false` 显式启用对应 `protect-*` |
-| `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双副本运行时锁与单向熔断状态机（`status()` / `LockState` 区分瞬态竞争与终态、`fast_check()` 严格 fail-closed、`is_primed()`、仅纯锁与熔断） |
+| `opaque-runtime-lock` | ❌ | `opaque`, `lib-unknown-opaque/runtime-lock` | 双帧运行时锁与单向熔断状态机（`peek()` / `LockState` 区分瞬态竞争与终态、`try_is_primed()`、`checkpoint()` / `check_anchor()` 锚点校验、仅纯锁与熔断） |
 
 ### 高级与平台专属特性
 
