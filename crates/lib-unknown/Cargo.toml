@@ -56,8 +56,8 @@ alloc = [
 
 lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
-opaque-runtime-lock = ["opaque", "lib-unknown-opaque/runtime-lock"]
 protect = ["dep:lib-unknown-protect", "lib-unknown-protect/protect"]
+protect-runtime-lock = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-runtime-lock"]
 
 binfmt-elf = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-elf"]
 binfmt-pe = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-pe"]

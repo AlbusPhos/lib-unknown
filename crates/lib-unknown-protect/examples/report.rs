@@ -13,10 +13,10 @@
 //! `REPORT_THREADS=1` 可跳过并发校验，`nopause=1` 跳过退出等待。
 
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 mod runner {
     use lib_unknown_opaque::verify;
@@ -212,17 +212,17 @@ mod runner {
 
     fn enabled_features() -> String {
         let mut features = Vec::new();
-        if cfg!(feature = "protect-dbg") {
-            features.push("protect-dbg");
+        if cfg!(feature = "protect-detect-dbg") {
+            features.push("protect-detect-dbg");
         }
-        if cfg!(feature = "protect-sandbox") {
-            features.push("protect-sandbox");
+        if cfg!(feature = "protect-detect-sandbox") {
+            features.push("protect-detect-sandbox");
         }
-        if cfg!(feature = "protect-vm") {
-            features.push("protect-vm");
+        if cfg!(feature = "protect-detect-vm") {
+            features.push("protect-detect-vm");
         }
-        if cfg!(feature = "protect-hook") {
-            features.push("protect-hook");
+        if cfg!(feature = "protect-detect-hook") {
+            features.push("protect-detect-hook");
         }
         features.join(",")
     }
@@ -622,7 +622,7 @@ mod runner {
     }
 }
 
-#[cfg(feature = "protect-dbg")]
+#[cfg(feature = "protect-detect-dbg")]
 fn report_dbg(global: &mut runner::SuiteSummary) {
     use lib_unknown_protect::detect::dbg;
     use runner::{Probe, eval_token};
@@ -723,7 +723,7 @@ fn report_dbg(global: &mut runner::SuiteSummary) {
 }
 
 #[cfg(all(
-    feature = "protect-sandbox",
+    feature = "protect-detect-sandbox",
     any(
         all(
             any(target_os = "linux", target_os = "android"),
@@ -760,7 +760,7 @@ fn report_sandbox(global: &mut runner::SuiteSummary) {
     runner::run_and_print("detect::sandbox", &probes, global);
 }
 
-#[cfg(feature = "protect-vm")]
+#[cfg(feature = "protect-detect-vm")]
 fn report_vm(global: &mut runner::SuiteSummary) {
     use lib_unknown_protect::detect::vm;
     use runner::{Probe, eval_token};
@@ -937,7 +937,7 @@ fn report_vm(global: &mut runner::SuiteSummary) {
     runner::run_and_print("detect::vm", &probes, global);
 }
 
-#[cfg(feature = "protect-hook")]
+#[cfg(feature = "protect-detect-hook")]
 fn report_hook(global: &mut runner::SuiteSummary) {
     use lib_unknown_protect::detect::hook;
     use runner::{Probe, eval_token};
@@ -1063,10 +1063,10 @@ fn report_hook(global: &mut runner::SuiteSummary) {
 
 fn main() {
     #[cfg(any(
-        feature = "protect-dbg",
-        feature = "protect-sandbox",
-        feature = "protect-vm",
-        feature = "protect-hook"
+        feature = "protect-detect-dbg",
+        feature = "protect-detect-sandbox",
+        feature = "protect-detect-vm",
+        feature = "protect-detect-hook"
     ))]
     {
         runner::print_header();
@@ -1076,10 +1076,10 @@ fn main() {
             println!("[info] report 以 debug 配置运行；性能计时请使用 --release");
         }
 
-        #[cfg(feature = "protect-dbg")]
+        #[cfg(feature = "protect-detect-dbg")]
         report_dbg(&mut global);
         #[cfg(all(
-            feature = "protect-sandbox",
+            feature = "protect-detect-sandbox",
             any(
                 all(
                     any(target_os = "linux", target_os = "android"),
@@ -1102,9 +1102,9 @@ fn main() {
             )
         ))]
         report_sandbox(&mut global);
-        #[cfg(feature = "protect-vm")]
+        #[cfg(feature = "protect-detect-vm")]
         report_vm(&mut global);
-        #[cfg(feature = "protect-hook")]
+        #[cfg(feature = "protect-detect-hook")]
         report_hook(&mut global);
 
         match runner::output_format() {

@@ -49,7 +49,7 @@
    - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-e2612181`）。
    - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
    - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
-   - **例外（`lib-unknown-protect`）**：`default = ["protect"]`，聚合 `protect = ["protect-dbg", "protect-sandbox", "protect-vm", "protect-hook"]`，默认启用全部四类探针（含 `protect-sandbox` / `protect-vm` / `protect-hook` 高危对抗探针）。门面 `lib-unknown` 的 `protect` 特性映射到 `lib-unknown-protect/protect`，同样包含全部四类探针；直接依赖子 crate 时若只需部分探针，应使用 `default-features = false` 并显式启用所需 `protect-*`。
+   - **例外（`lib-unknown-protect`）**：`default = ["protect"]`，聚合 `protect = ["protect-detect-dbg", "protect-detect-sandbox", "protect-detect-vm", "protect-detect-hook", "protect-runtime-lock"]`，默认启用全部四类探针与运行时锁（含 `protect-detect-sandbox` / `protect-detect-vm` / `protect-detect-hook` 高危对抗探针）。门面 `lib-unknown` 的 `protect` 特性映射到 `lib-unknown-protect/protect`，同样包含全部四类探针；直接依赖子 crate 时若只需部分探针，应使用 `default-features = false` 并显式启用所需 `protect-*`。
    ```toml
    # 示例：crates/lib-unknown-encoding/Cargo.toml
    [features]

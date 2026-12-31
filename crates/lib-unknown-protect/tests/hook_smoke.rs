@@ -5,7 +5,7 @@
 //! 这些测试只验证公开 API 的可调用性、`Option<u64>` 令牌契约、纯分类函数不
 //! panic 以及夹具可用性；具体黄金向量断言由对应模块的单元测试覆盖。
 
-#![cfg(feature = "protect-hook")]
+#![cfg(feature = "protect-detect-hook")]
 #![allow(missing_docs)]
 
 #[path = "fixtures/golden_patches.rs"]

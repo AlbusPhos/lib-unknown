@@ -18,7 +18,7 @@
 //! `env_identity_mismatch` 依赖 `env` / `fs` / 条件性 `resolve`；两个探针均仅在受支持
 //! 的 Linux / Android / macOS / Windows 架构上编译并导出，其它目标不提供该探针。
 
-// 显式引用可选依赖，避免在不受支持的目标上启用 protect-sandbox 时被判定为
+// 显式引用可选依赖，避免在不受支持的目标上启用 protect-detect-sandbox 时被判定为
 // 未使用依赖。
 use lib_unknown_rand as _;
 use lib_unknown_sys as _;

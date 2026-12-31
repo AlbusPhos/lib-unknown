@@ -7,13 +7,14 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "no_std runtime protection probes: anti-debugging, anti-sandbox, and anti-vm for lib-unknown."
+description = "no_std runtime protection probes and runtime lock for lib-unknown: anti-debugging, anti-sandbox, anti-vm, and fail-closed gating."
 documentation = "https://docs.rs/lib-unknown-protect"
 readme = "README.md"
 keywords = ["no-std", "anti-debug", "anti-sandbox", "obfuscation", "security"]
 categories = ["no-std", "os"]
 
 [dependencies]
+lib-unknown-crypto = { workspace = true, optional = true }
 lib-unknown-errors = { workspace = true, optional = true }
 lib-unknown-hide = { workspace = true, optional = true }
 lib-unknown-lock = { workspace = true, optional = true }
@@ -26,15 +27,22 @@ lib-unknown-binfmt = { workspace = true, optional = true }
 [features]
 default = ["protect"]
 
+protect-runtime-lock = [
+    "dep:lib-unknown-crypto",
+    "dep:lib-unknown-lock",
+    "dep:lib-unknown-opaque",
+    "lib-unknown-crypto/crypto-core",
+]
+
 alloc = [
     "lib-unknown-errors?/alloc",
     "lib-unknown-rand?/alloc",
     "lib-unknown-sys?/alloc",
 ]
 
-protect = ["protect-dbg","protect-sandbox","protect-vm", "protect-hook"]
+protect = ["protect-detect-dbg","protect-detect-sandbox","protect-detect-vm", "protect-detect-hook", "protect-runtime-lock"]
 
-protect-dbg = [
+protect-detect-dbg = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -47,7 +55,7 @@ protect-dbg = [
     "lib-unknown-sys/time",
 ]
 
-protect-sandbox = [
+protect-detect-sandbox = [
     "alloc",
     "dep:lib-unknown-hide",
     "dep:lib-unknown-opaque",
@@ -61,7 +69,7 @@ protect-sandbox = [
     "lib-unknown-sys/thread",
 ]
 
-protect-vm = [
+protect-detect-vm = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",
@@ -71,7 +79,7 @@ protect-vm = [
     "lib-unknown-sys/fs",
 ]
 
-protect-hook = [
+protect-detect-hook = [
     "alloc",
     "dep:lib-unknown-errors",
     "dep:lib-unknown-hide",

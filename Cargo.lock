@@ -98,7 +98,6 @@ dependencies = [
 name = "lib-unknown-opaque"
 version = "0.9.1"
 dependencies = [
- "lib-unknown-crypto",
  "lib-unknown-errors",
  "lib-unknown-hide",
  "lib-unknown-polymorphism",
@@ -119,6 +118,7 @@ name = "lib-unknown-protect"
 version = "0.9.1"
 dependencies = [
  "lib-unknown-binfmt",
+ "lib-unknown-crypto",
  "lib-unknown-errors",
  "lib-unknown-hide",
  "lib-unknown-lock",

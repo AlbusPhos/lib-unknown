@@ -7,7 +7,7 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)]()
 [![License](https://img.shields.io/crates/l/lib-unknown-protect)](#开源协议-license)
 
-`lib-unknown-protect` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供运行时检测探针：反调试、沙箱时钟漂移、虚拟化 / 模拟执行，以及进程内只读 hook / 完整性检测。
+`lib-unknown-protect` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供运行时检测探针（反调试、沙箱时钟漂移、虚拟化 / 模拟执行、进程内只读 hook / 完整性检测）以及可选的运行时锁与单向熔断状态机（`protect-runtime-lock`）。
 
 所有探针独立返回 `Option<u64>`：
 
@@ -37,7 +37,7 @@ lib-unknown-protect = "0.9"
 
 ```rust
 # #[cfg(all(
-#     feature = "protect-dbg",
+#     feature = "protect-detect-dbg",
 #     unix,
 #     any(
 #         all(
@@ -67,7 +67,7 @@ if let Some(token) = dbg::env() {
 }
 # }
 # #[cfg(not(all(
-#     feature = "protect-dbg",
+#     feature = "protect-detect-dbg",
 #     unix,
 #     any(
 #         all(
@@ -93,7 +93,7 @@ if let Some(token) = dbg::env() {
 
 ```rust
 # #[cfg(all(
-#     feature = "protect-sandbox",
+#     feature = "protect-detect-sandbox",
 #     any(
 #         all(
 #             any(target_os = "linux", target_os = "android"),
@@ -120,7 +120,7 @@ use lib_unknown_protect::detect::sandbox;
 let _ = sandbox::clock_drift();
 # }
 # #[cfg(not(all(
-#     feature = "protect-sandbox",
+#     feature = "protect-detect-sandbox",
 #     any(
 #         all(
 #             any(target_os = "linux", target_os = "android"),
@@ -146,18 +146,18 @@ let _ = sandbox::clock_drift();
 ```
 
 ```rust
-# #[cfg(all(feature = "protect-vm", any(target_arch = "x86", target_arch = "x86_64")))]
+# #[cfg(all(feature = "protect-detect-vm", any(target_arch = "x86", target_arch = "x86_64")))]
 # fn main() {
 use lib_unknown_protect::detect::vm;
 let _ = vm::hypervisor_signature();
 # }
-# #[cfg(not(all(feature = "protect-vm", any(target_arch = "x86", target_arch = "x86_64"))))]
+# #[cfg(not(all(feature = "protect-detect-vm", any(target_arch = "x86", target_arch = "x86_64"))))]
 # fn main() {}
 ```
 
 ```rust
 # #[cfg(all(
-#     feature = "protect-hook",
+#     feature = "protect-detect-hook",
 #     any(target_os = "linux", target_os = "android"),
 #     any(
 #         target_arch = "x86_64",
@@ -173,7 +173,7 @@ let _ = hook::unix::maps::maps();
 let _ = hook::unix::fd::fd();
 # }
 # #[cfg(not(all(
-#     feature = "protect-hook",
+#     feature = "protect-detect-hook",
 #     any(target_os = "linux", target_os = "android"),
 #     any(
 #         target_arch = "x86_64",
@@ -199,27 +199,82 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 
 | 模块 | 特性 | 探针 |
 |:-----|:-----|:-----|
-| `detect::dbg` | `protect-dbg` | Linux/Android 受支持架构：`tracer_pid`、`wchan`、`suspicious_dylibs`、`ptrace_traceme`、`env`；macOS x86_64/aarch64：`sysctl_ptrace`、`suspicious_dylibs`、`env`；Windows 受支持架构：`is_debugger_present`、`remote_debugger_present`、`debug_port`、`debug_object`、`debug_flags`、`peb_being_debugged`（`peb_nt_global_flag` 仅 x86_64/x86，`hardware_breakpoints` 仅 x86_64） |
-| `detect::sandbox` | `protect-sandbox` | `clock_drift`、`env_identity_mismatch`（Linux/Android/macOS/Windows 受支持架构） |
-| `detect::vm` | `protect-vm` | 按当前 OS/架构条件编译：x86/x86_64：`hypervisor_signature`、`hypervisor_leaf_consistent`、`cpuid_vbox_hypervisor`、`cpuid_virtual_brand`、`cpuid_identity_consistent`；x86_64：`bt_flags`、`fsin_inf`、`fprem_pc`、`stack_overflow`、`x87_control_word_anomaly`、`vex_three_operand`、`vminss_daz`；AArch64 小端 Linux/Android：`lse_signed_minmax`、`arm64_dt_hypervisor`；Linux/Android 受支持架构：`sysfs_hypervisor_type`；Linux/Android 或 Windows：`dmi_fingerprint`、`pci_virtual_device`；Linux/Android/macOS/Windows 受支持架构：`env_fingerprint`；Windows x86_64/x86/aarch64：`windows_scsi_vbox_device`、`windows_vbox_usb_device`、`windows_storage_vbox_ident`、`windows_acpi_hypervisor_vendor`、`windows_acpi_oem_fingerprint`、`windows_guest_additions_registry`、`windows_guest_additions_files`、`windows_mac_oui_virtualbox`、`windows_vbox_shared_folder`、`windows_vbox_ga_iso_label`、`wine_signature`、`wmf::check`；macOS：`hypervisor_present` |
-| `detect::hook::pattern` | `protect-hook` | `classify_patch` 等平台无关纯逻辑函数（不返回令牌；跳转链/trampoline 校验为内部实现） |
-| `detect::hook::unix` | `protect-hook` | 仅 Linux/Android 受支持架构：`maps::maps`、`maps::maps_suspicious`、`maps::anonymous_rwx`、`maps::unexpected_libs`、`maps::init_baseline`、`maps::reset_baseline`、`fd::fd` |
-| `detect::hook::linux` | `protect-hook` | 仅 Linux/Android 受支持架构：`integrity::{prologue_self, prologue_libs, text_integrity}`、`smaps::page_private`、`got::got` |
-| `detect::hook::android` | `protect-hook` | 仅 Linux/Android 受支持架构：`named_pages`、`maps_features`、`plt_got`、`plt_got_with_policy` |
-| `detect::hook::macos` | `protect-hook` | 仅 macOS x86_64/aarch64：`text_permissions`、`dyld_images`、`csops_status` |
-| `detect::hook::windows` | `protect-hook` | 仅 Windows x86_64/x86/aarch64：`exports::{ntdll_stubs, export_prologue, dbg_api_integrity}`、`tables::{eat, iat}`、`memory::{private_exec_pages, text_integrity}` |
+| `detect::dbg` | `protect-detect-dbg` | Linux/Android 受支持架构：`tracer_pid`、`wchan`、`suspicious_dylibs`、`ptrace_traceme`、`env`；macOS x86_64/aarch64：`sysctl_ptrace`、`suspicious_dylibs`、`env`；Windows 受支持架构：`is_debugger_present`、`remote_debugger_present`、`debug_port`、`debug_object`、`debug_flags`、`peb_being_debugged`（`peb_nt_global_flag` 仅 x86_64/x86，`hardware_breakpoints` 仅 x86_64） |
+| `detect::sandbox` | `protect-detect-sandbox` | `clock_drift`、`env_identity_mismatch`（Linux/Android/macOS/Windows 受支持架构） |
+| `detect::vm` | `protect-detect-vm` | 按当前 OS/架构条件编译：x86/x86_64：`hypervisor_signature`、`hypervisor_leaf_consistent`、`cpuid_vbox_hypervisor`、`cpuid_virtual_brand`、`cpuid_identity_consistent`；x86_64：`bt_flags`、`fsin_inf`、`fprem_pc`、`stack_overflow`、`x87_control_word_anomaly`、`vex_three_operand`、`vminss_daz`；AArch64 小端 Linux/Android：`lse_signed_minmax`、`arm64_dt_hypervisor`；Linux/Android 受支持架构：`sysfs_hypervisor_type`；Linux/Android 或 Windows：`dmi_fingerprint`、`pci_virtual_device`；Linux/Android/macOS/Windows 受支持架构：`env_fingerprint`；Windows x86_64/x86/aarch64：`windows_scsi_vbox_device`、`windows_vbox_usb_device`、`windows_storage_vbox_ident`、`windows_acpi_hypervisor_vendor`、`windows_acpi_oem_fingerprint`、`windows_guest_additions_registry`、`windows_guest_additions_files`、`windows_mac_oui_virtualbox`、`windows_vbox_shared_folder`、`windows_vbox_ga_iso_label`、`wine_signature`、`wmf::check`；macOS：`hypervisor_present` |
+| `detect::hook::pattern` | `protect-detect-hook` | `classify_patch` 等平台无关纯逻辑函数（不返回令牌；跳转链/trampoline 校验为内部实现） |
+| `detect::hook::unix` | `protect-detect-hook` | 仅 Linux/Android 受支持架构：`maps::maps`、`maps::maps_suspicious`、`maps::anonymous_rwx`、`maps::unexpected_libs`、`maps::init_baseline`、`maps::reset_baseline`、`fd::fd` |
+| `detect::hook::linux` | `protect-detect-hook` | 仅 Linux/Android 受支持架构：`integrity::{prologue_self, prologue_libs, text_integrity}`、`smaps::page_private`、`got::got` |
+| `detect::hook::android` | `protect-detect-hook` | 仅 Linux/Android 受支持架构：`named_pages`、`maps_features`、`plt_got`、`plt_got_with_policy` |
+| `detect::hook::macos` | `protect-detect-hook` | 仅 macOS x86_64/aarch64：`text_permissions`、`dyld_images`、`csops_status` |
+| `detect::hook::windows` | `protect-detect-hook` | 仅 Windows x86_64/x86/aarch64：`exports::{ntdll_stubs, export_prologue, dbg_api_integrity}`、`tables::{eat, iat}`、`memory::{private_exec_pages, text_integrity}` |
 
+
+## 运行时锁与单向熔断（`"protect-runtime-lock"`，由 `protect` 聚合启用）
+
+`runtime_lock` 模块在 `protect-runtime-lock` 特性下提供两层接口（依赖 `lib-unknown-crypto/crypto-core`、`lib-unknown-lock` 与 `lib-unknown-opaque`；目标须支持 `target_has_atomic = "64"`，否则编译期报错）：
+
+1. **纯锁状态机 `RuntimeLock`**：只包含双帧不透明令牌锁与单向熔断逻辑，不包含探针采集、崩溃处置或任务调度：
+
+| 接口 | 说明 |
+|:-----|:-----|
+| `RuntimeLock::new(seed)` | 构造 `Unprimed` 状态的实例（种子会被规范化为奇数，且不是安全参数） |
+| `advance(new_token)` / `advance_verify(new_token)` | 归档当前帧到 `rec`、步进计数器并聚合探针令牌；`advance` 返回可交给 `verify` 校验的不透明结果令牌，`advance_verify` 直接返回校验后的布尔结果；`Fused` 为无副作用终态，直接返回合法假令牌且不改写帧 |
+| `peek()` | 状态查询：`Unprimed` / `Active` / `Fused` / `Tampered` / `Contended` / `Poisoned`；仅 `Contended` 可经 `LockState::is_retryable()` 判定为可稍后重试的瞬态竞争，其余非 `Active` 状态均 fail-closed。检测到结构篡改或锚点回滚时永久进入 `Poisoned`（首次查询返回 `Tampered`）；放行门禁请显式判断 `peek() == LockState::Active` |
+| `try_is_primed()` | 精确查询是否已完成首次推进：`Ok(true)` 表示 `Active` / `Fused`，`Ok(false)` 表示 `Unprimed`，`Err(state)` 原样暴露 `Contended` / `Tampered` / `Poisoned` |
+| `checkpoint()` / `check_anchor(anchor)` / `Anchor` | 在可信位置保存当前步数与帧 hash 的带外锚点；`check_anchor` 发现当前状态早于锚点（回滚）或同一步数 hash 不同（分叉）时永久熔断并返回 `Tampered` |
+
+2. **全局检测门禁**（同时启用 `protect-runtime-lock` 与任一 `protect-*` 探针特性时可用）：
+
+| 接口 | 说明 |
+|:-----|:-----|
+| `RUNTIME_LOCK` | 全局 `LazyLock<RuntimeLock>`：首次访问时创建锁并运行一次 `detect()` 完成首次推进；命中风险或 `detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` |
+| `advance_detect() -> bool` | 运行聚合检测 `detect()` 并推进锁，返回是否仍处于放行状态；`detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` 并返回 `false` |
+| `fast_check() -> bool` | 廉价门禁查询（不重新运行探针）：仅 `Active` 返回 `true`，`Unprimed` / `Contended` / `Fused` / `Tampered` / `Poisoned` 均返回 `false`（fail-closed） |
+| `periodic_detect(cycle) -> bool` | 周期调度：以均值为 `cycle` 次调用的随机间隔执行一次 `advance_detect()`，其余调用执行 `fast_check()`；`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用。聚合检测可能包含阻塞或侵入性的 L4 探针，请按调用时机评估耗时 |
+| `periodic_detect_with(cycle, input, tf, ff) -> Result<RT, RF>` | 按同一周期调度分发显式回调：通过时调用 `tf(input)` 返回 `Ok`，未通过时调用 `ff(input)` 返回 `Err` |
+| `periodic_detect_with_crash(cycle, input, tf) -> R` | 按同一周期调度；通过时调用 `tf(input)` 并返回，未通过时进入内部崩溃路径（不返回），用于以进程终止作为拒绝策略的场景 |
+
+> 旧全局接口 `refresh()` / `is_active()` 已废弃，不再提供；请使用上述 `periodic_detect*` 系列接口（或 `advance_detect()` / `fast_check()`）驱动 `RUNTIME_LOCK`。
+
+- 生命周期 `Unprimed → Active → Fused` 写入 `cur` / `rec` 双帧，`prev_hash` 链接相邻帧并参与结构校验（同时校验 phase 与令牌布尔值一致性）：初始 `Unprimed` 默认 fail-closed；**首次 `advance` 无论真假都会离开 `Unprimed`**，为真进入 `Active`，为假或被篡改直接 `Fused`；`Active` 后当前令牌纳入每次聚合，任一探针为假或被篡改即熔断。
+- 写者由自旋互斥标志串行化，发布阶段以单个 `seq` 保护双帧（`cur` / `rec`）；`SeqWrite` 异常 Drop 或写者 unwind 时先置 `Poisoned` 再恢复偶数 `seq`，避免奇数 `seq` 卡死。`no_std` 下写者锁为自旋锁；持有者被抢占时其他推进/读取调用会忙等。
+- 读路径不调用 `mask`、不触碰全局 nonce、不执行不透明谓词；读取失败且存在合法写者时返回 `Contended`（可重试），无写者却无法取得稳定视图或结构校验失败视为损坏并永久 `Poisoned`。
+- `new_token` 与内部令牌必须来自同一编译实例的 `lib-unknown-opaque`（同 `SEED`）；混用不同版本 crate 或不同 `SEED` 的旧版重导出会导致令牌校验失败，`advance_verify` 返回 `false` 且锁进入 `Fused`（不会恢复为 `Active`）。令牌协议不校验 nonce 新鲜度，旧真令牌重放可被接受，调用方须自行保证探针令牌新鲜且不暴露给不可信输入。
+
+```rust
+# #[cfg(feature = "protect-runtime-lock")]
+# fn main() {
+use lib_unknown_opaque::{opaque_false_fast, opaque_true_fast};
+use lib_unknown_protect::runtime_lock::{LockState, RuntimeLock};
+
+let lock = RuntimeLock::new(0x1234_5678_9ABC_DEF0);
+assert_eq!(lock.peek(), LockState::Unprimed);
+assert_eq!(lock.try_is_primed(), Ok(false));
+assert!(lock.advance_verify(opaque_true_fast!()));
+assert_eq!(lock.peek(), LockState::Active);
+assert_eq!(lock.try_is_primed(), Ok(true));
+let anchor = lock.checkpoint().unwrap();
+assert_eq!(lock.check_anchor(anchor), LockState::Active);
+assert!(!lock.advance_verify(opaque_false_fast!()));
+assert_eq!(lock.peek(), LockState::Fused);
+assert_eq!(lock.try_is_primed(), Ok(true));
+# }
+# #[cfg(not(feature = "protect-runtime-lock"))]
+# fn main() {}
+```
 
 ## 特性标志
 
 | Feature | 默认 | 说明 |
 |:--------|:----:|:-----|
 | `default` | ✅ | 等于 `["protect"]` |
-| `protect` | ✅ | 等于 `["protect-dbg","protect-sandbox","protect-vm","protect-hook"]`（全部探针特性） |
-| `protect-dbg` | ✅ | 反调试探针 |
-| `protect-sandbox` | ✅ | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
-| `protect-vm` | ✅ | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |
-| `protect-hook` | ✅ | 运行时 hook / 完整性探针 |
+| `protect` | ✅ | 等于 `["protect-detect-dbg","protect-detect-sandbox","protect-detect-vm","protect-detect-hook","protect-runtime-lock"]`（全部探针特性 + 运行时锁） |
+| `protect-detect-dbg` | ✅ | 反调试探针 |
+| `protect-detect-sandbox` | ✅ | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
+| `protect-detect-vm` | ✅ | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |
+| `protect-detect-hook` | ✅ | 运行时 hook / 完整性探针 |
+| `protect-runtime-lock` | ✅ | 运行时锁与单向熔断状态机（依赖 `lib-unknown-crypto/crypto-core`、`lib-unknown-lock` 与 `lib-unknown-opaque`；要求目标支持 `target_has_atomic = "64"`）；同时启用任一探针特性时额外提供全局门禁 `RUNTIME_LOCK` 与 `advance_detect` / `fast_check` / `periodic_detect*` 调度接口 |
 | `alloc` | ✅ | 堆分配支持，各探针特性会自动启用 |
 
 
@@ -255,6 +310,8 @@ REPORT_THREADS=1 REPORT_ROUNDS=1 REPORT_FORMAT=tsv REPORT_LABEL=linux-bare nopau
 ## 安全性
 
 本 crate 用于授权安全研究、对抗性评估与受控载荷开发。所有 `unsafe` 块均附带 `// SAFETY:` 注释；探针结果是由 `lib-unknown-opaque` 生成的不透明谓词令牌（非密码学 MAC，不抵抗可主动读写进程内存的攻击者），校验失败时应按 fail-closed 处理。
+
+- `RuntimeLock` 的结构 hash（含 `prev_hash` 相邻帧衔接）与令牌校验**不是密码学 MAC**：`seed` 可由 `c2 - c1` 推导，`mask` / `verify` 公开且令牌可重放（旧真令牌可再次通过 `advance`）；`phase` 虽受 hash 约束，但**同时恢复整对历史 `(cur, rec)` 快照仍可绕过结构校验**，只有调用方使用 `checkpoint()` 在不可信内存之外保存锚点并调用 `check_anchor()` 才能检测此类回滚/分叉；`RuntimeLock` 不能抵抗能主动读写进程内存的攻击者，仅用于提升逆向/静态分析成本、检测意外损坏与非一致性写入，以及在诚实内存且正常 API 顺序前提下实现单向熔断。
 
 ## 开源协议 (License)
 

@@ -79,62 +79,22 @@ fn main() {
 ```
 
 
-### 运行时锁与单向熔断（`"runtime-lock"`，默认启用）
-
-`runtime_lock::RuntimeLock` 提供双帧不透明令牌锁与单向熔断状态机，**只包含纯锁和熔断逻辑**，不包含探针采集、崩溃处置或任务调度（由调用方组合）：
-
-| 接口 | 说明 |
-|:-----|:-----|
-| `RuntimeLock::new(seed)` | 构造 `Unprimed` 状态的实例（种子会被规范化为奇数，且不是安全参数） |
-| `advance(new_token)` / `advance_checked(new_token)` | 归档当前帧到 `rec`、步进计数器并聚合探针令牌；`advance` 返回可交给 `verify` 校验的不透明结果令牌，`advance_checked` 直接返回校验后的布尔结果；`Fused` 为无副作用终态，直接返回合法假令牌且不改写帧 |
-| `peek()`| 状态查询：`Unprimed` / `Active` / `Fused` / `Tampered` / `Contended` / `Poisoned`；仅 `Contended` 可经 `LockState::is_retryable()` 判定为可稍后重试的瞬态竞争，其余非 `Active` 状态均 fail-closed。检测到结构篡改或锚点回滚时永久进入 `Poisoned`（首次查询返回 `Tampered`）；放行门禁请显式判断 `peek() == LockState::Active` |
-| `try_is_primed()` | 精确查询是否已完成首次推进：`Ok(true)` 表示 `Active` / `Fused`，`Ok(false)` 表示 `Unprimed`，`Err(state)` 原样暴露 `Contended` / `Tampered` / `Poisoned` |
-| `checkpoint()` / `check_anchor(anchor)` / `Anchor` | 在可信位置保存当前步数与帧 hash 的带外锚点；`check_anchor` 发现当前状态早于锚点（回滚）或同一步数 hash 不同（分叉）时永久熔断并返回 `Tampered` |
-
-- 生命周期 `Unprimed → Active → Fused` 写入 `cur` / `rec` 双帧，`prev_hash` 链接相邻帧并参与结构校验（同时校验 phase 与令牌布尔值一致性）：初始 `Unprimed` 默认 fail-closed；**首次 `advance` 无论真假都会离开 `Unprimed`**，为真进入 `Active`，为假或被篡改直接 `Fused`；`Active` 后当前令牌纳入每次聚合，任一探针为假或被篡改即熔断。
-- 写者由自旋互斥标志串行化，发布阶段以单个 `seq` 保护双帧（`cur` / `rec`）；`SeqWrite` 异常 Drop 或写者 unwind 时先置 `Poisoned` 再恢复偶数 `seq`，避免奇数 `seq` 卡死。`no_std` 下写者锁为自旋锁；持有者被抢占时其他推进/读取调用会忙等。
-- 读路径不调用 `mask`、不触碰全局 nonce、不执行不透明谓词；读取失败且存在合法写者时返回 `Contended`（可重试），无写者却无法取得稳定视图或结构校验失败视为损坏并永久 `Poisoned`。
-- `new_token` 与内部令牌必须来自同一编译实例的 `lib-unknown-opaque`（同 `SEED`）；混用不同版本 crate 或不同 `SEED` 的旧版重导出会导致令牌校验失败，`advance_checked` 返回 `false` 且锁进入 `Fused`（不会恢复为 `Active`）。令牌协议不校验 nonce 新鲜度，旧真令牌重放可被接受，调用方须自行保证探针令牌新鲜且不暴露给不可信输入。
-
-```rust
-# #[cfg(feature = "runtime-lock")]
-# fn main() {
-use lib_unknown_opaque::runtime_lock::{LockState, RuntimeLock};
-use lib_unknown_opaque::{opaque_false_fast, opaque_true_fast};
-
-let lock = RuntimeLock::new(0x1234_5678_9ABC_DEF0);
-assert_eq!(lock.peek(), LockState::Unprimed);
-assert_eq!(lock.try_is_primed(), Ok(false));
-assert!(lock.advance_checked(opaque_true_fast!()));
-assert_eq!(lock.peek(), LockState::Active);
-assert_eq!(lock.try_is_primed(), Ok(true));
-let anchor = lock.checkpoint().unwrap();
-assert_eq!(lock.check_anchor(anchor), LockState::Active);
-assert!(!lock.advance_checked(opaque_false_fast!()));
-assert_eq!(lock.peek(), LockState::Fused);
-assert_eq!(lock.try_is_primed(), Ok(true));
-# }
-# #[cfg(not(feature = "runtime-lock"))]
-# fn main() {}
-```
-
 ## 特性标志 (Feature Flags)
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
-| `runtime-lock` | ✅ | 启用 `runtime_lock` 模块（依赖 `lib-unknown-crypto/crypto-core`；目标须支持 `target_has_atomic = "64"`） |
+| `default` | ✅ | 空集合（`default = []`）；crate 不提供额外可选特性 |
 
 ## 平台与环境支持
 
 - **MSRV**：`1.92`（Edition 2024）。
-- **`no_std`**：支持 `#![no_std]` 且不依赖 `alloc` 与 `libc`；但默认启用的 `runtime-lock` 要求目标支持 `target_has_atomic = "64"`，否则请使用 `default-features = false` 并关闭该特性。
+- **`no_std`**：支持 `#![no_std]` 且不依赖 `alloc` 与 `libc`，也不要求 64 位原子操作。
 - **架构兼容**：`cfg_if!` / `cfg_match!` 在 `x86` / `x86_64` 使用内联汇编查表，在其余目标架构自动回退到 `read_volatile` 查表。
 
 ## 安全性边界
 
 - 不透明谓词仅用于提升逆向与静态符号执行分析成本，**不构成密码学级密钥保护**；
 - `verify_with*` 在检测到令牌被篡改（`ErrType::DataTampered`）时会进入 `spin_loop()` 死循环，直接面向不可信输入的容错路径请使用 `verify()` 并显式处理 `Result`；
-- `RuntimeLock` 的结构 hash（含 `prev_hash` 相邻帧衔接）与令牌校验**不是密码学 MAC**：`seed` 可由 `c2 - c1` 推导，`mask` / `verify` 公开且令牌可重放（旧真令牌可再次通过 `advance`）；`phase` 虽受 hash 约束，但**同时恢复整对历史 `(cur, rec)` 快照仍可绕过结构校验**，只有调用方使用 `checkpoint()` 在不可信内存之外保存锚点并调用 `check_anchor()` 才能检测此类回滚/分叉；`RuntimeLock` 不能抵抗能主动读写进程内存的攻击者，仅用于提升逆向/静态分析成本、检测意外损坏与非一致性写入，以及在诚实内存且正常 API 顺序前提下实现单向熔断。
 
 ## 开源协议 (License)
 

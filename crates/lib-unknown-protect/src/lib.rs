@@ -14,39 +14,39 @@ extern crate std;
 lib_unknown_polymorphism::poly_track_env!();
 
 #[cfg(any(
-    feature = "protect-dbg",
-    all(windows, feature = "protect-vm"),
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    all(windows, feature = "protect-detect-vm"),
+    feature = "protect-detect-hook"
 ))]
 use lib_unknown_opaque::token_and;
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 use lib_unknown_opaque::{opaque_false, opaque_true};
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 use lib_unknown_polymorphism::poly;
 
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 mod scores;
 
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 const SCORE_MASK: u64 = 0xFF;
 
@@ -57,10 +57,10 @@ const SCORE_MASK: u64 = 0xFF;
 /// 读取。高 56 位由编译期随机数填充，使摘要的折叠高字节保持随机，
 /// 不影响低字节评分。
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 #[allow(dead_code)]
 #[poly]
@@ -76,10 +76,10 @@ fn encode_token(pass: bool, score: u8) -> u64 {
 /// `pass == false` 表示命中风险，且保证分数至少为 1。只有 `false` 语义的
 /// 令牌才使用该评分；`pass` 令牌的分数不承诺语义。
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 #[allow(dead_code)]
 #[poly]
@@ -93,10 +93,10 @@ fn step_token(pass: bool, score: u8) -> u64 {
 /// `token_and` 的摘要按逐字节异或累积；步骤令牌固定为 0 分可确保合并链中
 /// 只有 base 令牌的评分进入最终结果，不会发生分数异或抵消或污染。
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 #[allow(dead_code)]
 #[poly]
@@ -106,9 +106,9 @@ fn step_token_unscored(pass: bool) -> u64 {
 
 /// 生成复合探针的带分 base 令牌（布尔值为通过，低 8 位携带探针级评分）。
 #[cfg(any(
-    feature = "protect-dbg",
-    all(windows, feature = "protect-vm"),
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    all(windows, feature = "protect-detect-vm"),
+    feature = "protect-detect-hook"
 ))]
 #[allow(dead_code)]
 #[poly]
@@ -123,9 +123,9 @@ fn scored_base(score: u8) -> u64 {
 /// 任意一步为 `false`（发现风险）时合并结果保持 `false`；令牌校验失败
 /// （例如被篡改）时强制回退为 `false` 语义令牌（fail-closed，255 分）。
 #[cfg(any(
-    feature = "protect-dbg",
-    all(windows, feature = "protect-vm"),
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    all(windows, feature = "protect-detect-vm"),
+    feature = "protect-detect-hook"
 ))]
 #[allow(dead_code)]
 #[poly]
@@ -134,33 +134,47 @@ fn merge_step(ret: &mut u64, pass: bool) {
     *ret = token_and(&[*ret, step]).unwrap_or_else(|_| step_token(false, scores::TAMPER_SCORE));
 }
 
+#[cfg(any(
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
+))]
+#[allow(dead_code)]
+mod crash;
 /// 运行时检测探针分组（反调试 / 沙箱 / 虚拟化与模拟执行）。
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 pub mod detect;
+#[cfg(all(feature = "protect-runtime-lock", target_has_atomic = "64"))]
+pub mod runtime_lock;
+#[cfg(all(feature = "protect-runtime-lock", not(target_has_atomic = "64")))]
+compile_error!(
+    "lib-unknown-protect feature `protect-runtime-lock` requires 64-bit atomics (target_has_atomic = \"64\")"
+);
 
 /// 按分层顺序运行当前启用的全部检测探针。
 ///
 /// 这是 [`detect::run`] 的 crate 根便捷重导出。
 #[cfg(any(
-    feature = "protect-dbg",
-    feature = "protect-sandbox",
-    feature = "protect-vm",
-    feature = "protect-hook"
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook"
 ))]
 pub use detect::run as detect;
 
 #[cfg(all(
     test,
     any(
-        feature = "protect-dbg",
-        feature = "protect-sandbox",
-        feature = "protect-vm",
-        feature = "protect-hook"
+        feature = "protect-detect-dbg",
+        feature = "protect-detect-sandbox",
+        feature = "protect-detect-vm",
+        feature = "protect-detect-hook"
     )
 ))]
 mod tests {
@@ -192,9 +206,9 @@ mod tests {
     }
 
     #[cfg(any(
-        feature = "protect-dbg",
-        all(windows, feature = "protect-vm"),
-        feature = "protect-hook"
+        feature = "protect-detect-dbg",
+        all(windows, feature = "protect-detect-vm"),
+        feature = "protect-detect-hook"
     ))]
     #[test]
     fn merge_step_accumulates_risk_and_preserves_base_score() {
@@ -216,9 +230,9 @@ mod tests {
     }
 
     #[cfg(any(
-        feature = "protect-dbg",
-        all(windows, feature = "protect-vm"),
-        feature = "protect-hook"
+        feature = "protect-detect-dbg",
+        all(windows, feature = "protect-detect-vm"),
+        feature = "protect-detect-hook"
     ))]
     #[test]
     fn merge_step_fails_closed_on_tamper() {
@@ -230,9 +244,9 @@ mod tests {
     }
 
     #[cfg(any(
-        feature = "protect-dbg",
-        all(windows, feature = "protect-vm"),
-        feature = "protect-hook"
+        feature = "protect-detect-dbg",
+        all(windows, feature = "protect-detect-vm"),
+        feature = "protect-detect-hook"
     ))]
     #[test]
     fn opaque_token_not_preserves_score() {
