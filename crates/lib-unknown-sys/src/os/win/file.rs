@@ -6,9 +6,9 @@
 
 use super::SysResult;
 use super::abi::{
-    ByHandleFileInformation, CreateFileWFn, FileBasicInfo, GetFileAttributesWFn,
-    GetFileInformationByHandleFn, SetEndOfFileFn, SetFileAttributesWFn,
-    SetFileInformationByHandleFn, SetFilePointerExFn,
+    ByHandleFileInformation, CreateFileWFn, FileBasicInfo, FileEndOfFileInfo, GetFileAttributesWFn,
+    GetFileInformationByHandleFn, SetFileAttributesWFn, SetFileInformationByHandleFn,
+    SetFilePointerExFn,
 };
 
 // 带 `#[cfg]` 的导入单独成组：rustfmt 重排相邻导入时会把属性错移到同组首项。
@@ -170,15 +170,33 @@ pub(crate) fn set_pointer(handle: Handle, distance: i64, method: u32) -> SysResu
     Ok(new_pos as u64)
 }
 
-/// 把当前文件指针位置设为文件末尾（`SetEndOfFile`）。
-pub(crate) fn set_end(handle: Handle) -> SysResult<()> {
-    let set_end = handle::symbol::<SetEndOfFileFn>(c"SetEndOfFile")?;
-    // SAFETY: 只有按值传递的句柄参数，无指针。
-    let ok = unsafe { set_end(handle.as_raw()) };
+/// 设置文件末尾位置（`SetFileInformationByHandle` + `FileEndOfFileInfo`），不移动文件指针。
+pub(crate) fn set_end_of_file(handle: Handle, size: u64) -> SysResult<()> {
+    /// `FILE_END_OF_FILE_INFO` 信息类编号。
+    const FILE_END_OF_FILE_INFO_CLASS: u32 = 6;
+
+    let size = i64::try_from(size).map_err(|_| {
+        lib_unknown_errors::Error::new(
+            lib_unknown_errors::enc_str!("os::win::file"),
+            lib_unknown_errors::ErrType::InvalidArg,
+        )
+    })?;
+    let set_info = handle::symbol::<SetFileInformationByHandleFn>(c"SetFileInformationByHandle")?;
+    let mut info = FileEndOfFileInfo { end_of_file: size };
+    // SAFETY: `info` 指向栈上有效可写的 `FILE_END_OF_FILE_INFO`，大小如实传递；
+    // 句柄与信息类按值传递。
+    let ok = unsafe {
+        set_info(
+            handle.as_raw(),
+            FILE_END_OF_FILE_INFO_CLASS,
+            &mut info as *mut FileEndOfFileInfo as *mut core::ffi::c_void,
+            size_of::<FileEndOfFileInfo>() as u32,
+        )
+    };
     if ok == 0 {
         return Err(handle::call_error(
             handle::last_error()?,
-            "SetEndOfFile failed",
+            "SetFileInformationByHandle(FileEndOfFileInfo) failed",
         ));
     }
     Ok(())

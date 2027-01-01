@@ -91,7 +91,7 @@ pub(crate) fn sys<T>(result: SysResult<T>) -> io::Result<T> {
 #[cfg(unix)]
 use crate::os::unix::abi::AT_FDCWD;
 #[cfg(unix)]
-use crate::os::unix::{fs as raw_fs, meta as raw_meta};
+use crate::os::unix::{dir as raw_dir, fs as raw_fs, meta as raw_meta};
 #[cfg(windows)]
 use crate::os::win::{file as raw_file, ops as raw_ops};
 
@@ -205,7 +205,11 @@ pub fn read_into<P: AsRef<Path>>(path: P, buf: &mut [u8]) -> io::Result<usize> {
     let mut file = File::open(path)?;
     let mut total = 0usize;
     while total < buf.len() {
-        let n = file.read(&mut buf[total..])?;
+        let n = match file.read(&mut buf[total..]) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             break;
         }
@@ -466,7 +470,11 @@ pub fn read<P: AsRef<Path>>(path: P) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let n = file.read(&mut chunk)?;
+        let n = match file.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             break;
         }
@@ -493,8 +501,9 @@ pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String> {
 
 /// 递归创建目录（已存在且为目录时视为成功）。
 ///
-/// 路径长度上限与 `read_dir` 相同：Unix 4096 字节、Windows 1024 个 UTF-16 单元；
-/// 超出时返回 [`io::ErrorKind::InvalidFilename`]。
+/// 路径长度上限：Unix 路径（不含结尾 NUL）最多 4095 字节；Windows 路径（含分隔符、
+/// 不含结尾 NUL）最多 1024 个 UTF-16 单元（与 `read_dir` 一致）；超出时返回
+/// [`io::ErrorKind::InvalidFilename`]。
 ///
 /// # Feature Requirement
 ///
@@ -571,7 +580,8 @@ fn create_dir_all_impl(path: &Path) -> io::Result<()> {
 fn create_dir_all_impl(path: &Path) -> io::Result<()> {
     use crate::os::win::path::WideStr;
 
-    const MAX_PATH: usize = 1024;
+    use crate::os::win::path::MAX_PATH_UNITS;
+
     const SEPARATOR: u16 = 0x5c;
     const ALT_SEPARATOR: u16 = 0x2f;
 
@@ -579,10 +589,10 @@ fn create_dir_all_impl(path: &Path) -> io::Result<()> {
     if units.is_empty() {
         return Ok(());
     }
-    if units.len() + 1 > MAX_PATH {
+    if units.len() > MAX_PATH_UNITS {
         return Err(io::Error::new(io::ErrorKind::InvalidFilename));
     }
-    let mut buf = [0u16; MAX_PATH];
+    let mut buf = [0u16; MAX_PATH_UNITS + 1];
     buf[..units.len()].copy_from_slice(units);
 
     // 跳过盘符（`C:`）与 UNC 前缀（`\\server\share`）。
@@ -649,6 +659,11 @@ fn is_already_exists(err: &lib_unknown_errors::Error) -> bool {
 
 /// 递归删除目录及其全部内容（不跟随符号链接）。
 ///
+/// - 若 `path` 本身是符号链接，仅删除该链接本身并返回 `Ok(())`，不会遍历目标；
+/// - 若 `path` 是普通文件，返回 [`io::ErrorKind::NotADirectory`]；
+/// - 目录内的符号链接同样只删除链接本身（Unix 通过目录 fd 相对操作与
+///   `O_NOFOLLOW` 防止跟随及路径竞态；Windows 针对重解析点仅移除链接）。
+///
 /// # Feature Requirement
 ///
 /// 需要启用 `"sys-fs"` 特性。
@@ -665,32 +680,92 @@ fn is_already_exists(err: &lib_unknown_errors::Error) -> bool {
 ///
 /// # Errors
 ///
-/// - 目录不存在、无权限或删除过程中失败时返回 [`io::Error`]。
+/// - 路径不存在、无权限或删除过程中失败时返回 [`io::Error`]。
+/// - 路径存在但不是目录（且非符号链接）时返回 [`io::ErrorKind::NotADirectory`]。
 pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
     remove_dir_all_impl(path.as_ref())
 }
 
+#[cfg(unix)]
 fn remove_dir_all_impl(path: &Path) -> io::Result<()> {
+    let meta = symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return remove_file(path);
+    }
+    if !meta.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory));
+    }
+    let dir = sys(raw_dir::Dir::open_nofollow(path))?;
+    remove_dir_contents_unix(dir)?;
+    remove_dir(path)
+}
+
+/// 递归清空已打开目录 fd 的全部内容（Unix，目录相对操作、不跟随符号链接）。
+#[cfg(unix)]
+fn remove_dir_contents_unix(mut dir: raw_dir::Dir) -> io::Result<()> {
+    const NAME_BUF: usize = 256; // NAME_MAX(255) + NUL
+
+    loop {
+        let Some(entry) = dir.next()? else {
+            break;
+        };
+        let name_len = entry.name.to_bytes().len();
+        if name_len >= NAME_BUF {
+            return Err(io::Error::new(io::ErrorKind::InvalidFilename));
+        }
+        let mut name_buf = [0u8; NAME_BUF];
+        name_buf[..name_len].copy_from_slice(entry.name.to_bytes());
+        // SAFETY: 已在 `name_len` 处写入 NUL，且名称来自 `CStr`（内部无 NUL）。
+        let name =
+            unsafe { core::ffi::CStr::from_bytes_with_nul_unchecked(&name_buf[..=name_len]) };
+        let dir_fd = dir.fd();
+        let child = Metadata(sys(raw_meta::dir_entry_metadata(dir_fd, name))?);
+        if child.is_dir() {
+            let sub = sys(raw_dir::Dir::open_nofollow_at(dir_fd, name))?;
+            remove_dir_contents_unix(sub)?;
+            sys(raw_fs::unlinkat(
+                dir_fd,
+                name,
+                crate::syscall::flags::AT_REMOVEDIR,
+            ))?;
+        } else {
+            sys(raw_fs::unlinkat(dir_fd, name, 0))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_dir_all_impl(path: &Path) -> io::Result<()> {
+    let meta = symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return if meta.is_dir() {
+            remove_dir(path)
+        } else {
+            remove_file(path)
+        };
+    }
+    if !meta.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory));
+    }
+    remove_dir_contents_windows(path)
+}
+
+#[cfg(windows)]
+fn remove_dir_contents_windows(path: &Path) -> io::Result<()> {
     let mut entries = read_dir(path)?;
     while let Some(entry) = entries.next() {
         let entry = entry?;
         let file_type = entry.file_type()?;
-        #[cfg(unix)]
-        let is_real_dir = file_type.is_dir();
-        #[cfg(windows)]
         let is_real_dir = file_type.is_dir() && !file_type.is_symlink();
 
-        #[cfg(unix)]
-        let mut buf = [0u8; 4096];
-        #[cfg(windows)]
-        let mut buf = [0u16; 1024 + 260 + 2];
+        let mut buf = [0u16; crate::os::win::path::MAX_PATH_UNITS + 260 + 2];
         let child = join_child(path, entry.file_name(), &mut buf)?;
 
         if is_real_dir {
-            remove_dir_all_impl(child)?;
+            remove_dir_contents_windows(child)?;
             continue;
         }
-        #[cfg(windows)]
         if file_type.is_symlink() && file_type.is_dir() {
             remove_dir(child)?;
             continue;
@@ -700,35 +775,12 @@ fn remove_dir_all_impl(path: &Path) -> io::Result<()> {
     remove_dir(path)
 }
 
-/// 把 `dir/name` 拼进调用方提供的缓冲区，返回借用路径。
-#[cfg(unix)]
-fn join_child<'a>(dir: &Path, name: &Path, buf: &'a mut [u8; 4096]) -> io::Result<&'a Path> {
-    let dir = dir.to_bytes();
-    let name = name.to_bytes();
-    let need_separator = !dir.is_empty() && !dir.ends_with(b"/");
-    let total = dir.len() + usize::from(need_separator) + name.len() + 1;
-    if total > buf.len() {
-        return Err(io::Error::new(io::ErrorKind::InvalidFilename));
-    }
-    buf[..dir.len()].copy_from_slice(dir);
-    let mut len = dir.len();
-    if need_separator {
-        buf[len] = b'/';
-        len += 1;
-    }
-    buf[len..len + name.len()].copy_from_slice(name);
-    len += name.len();
-    buf[len] = 0;
-    // SAFETY: 已写入结尾 NUL，内部字节来自 `CStr`（无 NUL）。
-    Ok(unsafe { core::ffi::CStr::from_bytes_with_nul_unchecked(&buf[..=len]) })
-}
-
-/// 把 `dir/name` 拼进调用方提供的缓冲区，返回借用路径。
+/// 把 `dir\name` 拼进调用方提供的缓冲区，返回借用路径。
 #[cfg(windows)]
 fn join_child<'a>(
     dir: &Path,
     name: &Path,
-    buf: &'a mut [u16; 1024 + 260 + 2],
+    buf: &'a mut [u16; crate::os::win::path::MAX_PATH_UNITS + 260 + 2],
 ) -> io::Result<&'a Path> {
     use crate::os::win::path::WideStr;
 
@@ -771,6 +823,12 @@ fn join_child<'a>(
 /// # Errors
 ///
 /// - 源不存在、源是目录、目标不可写或复制失败时返回 [`io::Error`]。
+///
+/// # Same-file behavior
+///
+/// 与当前 Rust 标准库 [`std::fs::copy`] 一致：若 `from` 与 `to` 指向同一文件
+/// （同一路径、硬链接或指向源的符号链接），目标会先被截断，通常返回 `Ok(0)`
+/// 且源文件内容被清空；调用方需自行避免此类同文件复制。
 pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
     use crate::io::{Read, Write};
 
@@ -784,7 +842,11 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
     let mut buffer = [0u8; 8192];
     let mut total = 0u64;
     loop {
-        let n = source.read(&mut buffer)?;
+        let n = match source.read(&mut buffer) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             break;
         }

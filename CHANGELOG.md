@@ -39,6 +39,8 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-sys` 文件系统：`remove_dir_all` 对齐 std 语义——根或子项为符号链接时仅删除链接本身并返回 `Ok(())`，Unix 改为基于目录 fd + `O_NOFOLLOW` 的 fd 相对遍历（不跟随链接、消除路径拼接竞态）；`copy` 文档明确与 Rust 1.101 std 一致的同文件截断行为；`read_into`/`read`/`copy`/目录读取重试 `EINTR`；Unix `File::try_clone` 改用 `F_DUPFD_CLOEXEC` 保留 CLOEXEC；Windows `File::set_len` 改用 `SetFileInformationByHandle(FileEndOfFileInfo)` 不再移动共享文件指针。
+- `lib-unknown-sys` Windows 目录：`Finder::open` 修复 1024 UTF-16 单元路径 `pattern` 缓冲区越界 panic（缓冲区扩为 `MAX_PATH_UNITS + 3`），路径上限统一为 1024 个 UTF-16 单元（不含 NUL），`create_dir_all` 与 `join_child` 同步；`read_dir` 区分 `ERROR_PATH_NOT_FOUND`/`ERROR_DIRECTORY` 并在 `ERROR_FILE_NOT_FOUND` 时校验目标确为目录。
 - `lib-unknown-opaque`：修复 `cfg_if!` 将任意整数条件转换为表索引导致的越界读 UB（现强制 `bool` 条件）；`cfg_match!` 在首分支命中后短路后续 `if` 守卫，并在文档中明确模式绑定仅可用于守卫、非 `Copy` 捕获不能跨分支共享。
 - `lib-unknown-hash` 的 `hash-hmix2612301` 特性补齐 `hash-core` 依赖，修复仅启用该特性时 crate 内容为空的问题。
 - 修复非全特性与 Windows 目标的 intra-doc 断链（`errors` / `types` / `sys` / `rand`），并校正 README 特性表、平台矩阵、API 与安全语义说明及 docs.rs / CHANGELOG 链接与记录。

@@ -276,14 +276,7 @@ impl File {
         }
         #[cfg(windows)]
         {
-            let distance =
-                i64::try_from(size).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput))?;
-            sys(raw_file::set_pointer(
-                self.handle,
-                distance,
-                raw_file::FILE_BEGIN,
-            ))?;
-            sys(raw_file::set_end(self.handle))
+            sys(raw_file::set_end_of_file(self.handle, size))
         }
     }
 
@@ -295,8 +288,13 @@ impl File {
     pub fn try_clone(&self) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            let fd = sys(raw_fd::dup(self.fd))?;
-            Ok(Self { fd })
+            // `F_DUPFD_CLOEXEC` 复制描述符并保留 CLOEXEC，避免泄露到 exec 子进程。
+            // SAFETY: `F_DUPFD_CLOEXEC` 仅使用整数参数 `0`，无指针。
+            let fd =
+                sys(unsafe { raw_fd::fcntl(self.fd, crate::syscall::flags::F_DUPFD_CLOEXEC, 0) })?;
+            Ok(Self {
+                fd: fd as crate::os::unix::abi::RawFd,
+            })
         }
         #[cfg(windows)]
         {

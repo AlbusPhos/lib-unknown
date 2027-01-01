@@ -398,6 +398,78 @@ fn create_dir_all_and_remove_dir_all() {
 }
 
 #[test]
+fn copy_same_file_truncates_like_std() {
+    // 与 Rust 1.101 std::fs::copy 一致：同文件复制返回 Ok(0) 且文件被截断。
+    let root = temp_root();
+    let source = child(&root, "same.txt");
+    fs::write(&source, b"hello-data").unwrap();
+
+    let copied = fs::copy(&source, &source).unwrap();
+    assert_eq!(copied, 0);
+    assert_eq!(fs::metadata(&source).unwrap().len(), 0);
+
+    // 硬链接同样指向同一文件。
+    let link = child(&root, "same_hard.txt");
+    if fs::hard_link(&source, &link).is_ok() {
+        fs::write(&source, b"again").unwrap();
+        let copied = fs::copy(&source, &link).unwrap();
+        assert_eq!(copied, 0);
+        assert_eq!(fs::metadata(&source).unwrap().len(), 0);
+        fs::remove_file(&link).unwrap();
+    }
+
+    cleanup(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_dir_all_does_not_follow_symlinks() {
+    let root = temp_root();
+    let target = child(&root, "target");
+    let link = child(&root, "link");
+    fs::create_dir(&target).unwrap();
+    let victim = child(&target, "victim.txt");
+    fs::write(&victim, b"keep").unwrap();
+    std::os::unix::fs::symlink(target.as_std_string(), link.as_std_string()).unwrap();
+
+    // 根为符号链接：只删除链接本身并返回 Ok，目标内容保持完好。
+    fs::remove_dir_all(&link).unwrap();
+    assert!(!fs::exists(&link));
+    assert!(fs::exists(&victim));
+
+    // 根目录内的子符号链接同样只删除链接本身。
+    let outside = TestPath::new(&format!(
+        "target/fs_tests/outside_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let outside = {
+        std::fs::create_dir_all(outside.as_std_string()).unwrap();
+        let marker = child(&outside, "marker.txt");
+        fs::write(&marker, b"safe").unwrap();
+        let nested_link = child(&root, "nested_link");
+        std::os::unix::fs::symlink(outside.as_std_string(), nested_link.as_std_string()).unwrap();
+        (outside, marker, nested_link)
+    };
+    fs::remove_dir_all(&root).unwrap();
+    assert!(!fs::exists(&root));
+    assert!(fs::exists(&outside.1));
+    assert!(!fs::exists(&outside.2));
+    cleanup(&outside.0);
+
+    // 普通文件路径返回 NotADirectory。
+    let root2 = temp_root();
+    let file = child(&root2, "plain.txt");
+    fs::write(&file, b"x").unwrap();
+    let err = fs::remove_dir_all(&file).unwrap_err();
+    assert_eq!(err.kind(), lib_unknown_sys::io::ErrorKind::NotADirectory);
+    cleanup(&root2);
+}
+
+#[test]
 fn copy_and_hard_link() {
     let root = temp_root();
     let source = child(&root, "source.txt");
@@ -536,6 +608,53 @@ fn symlink_read_link_roundtrip() {
     assert_eq!(read.as_path().to_bytes(), b"target.txt");
     assert!(fs::metadata(&link).unwrap().is_file());
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+
+    cleanup(&root);
+}
+
+#[cfg(windows)]
+struct WideVecPath(Vec<u16>);
+
+#[cfg(windows)]
+impl WideVecPath {
+    fn from_ascii_len(len: usize) -> Self {
+        let mut units = vec![u16::from(b'a'); len];
+        units.push(0);
+        Self(units)
+    }
+}
+
+#[cfg(windows)]
+impl AsRef<Path> for WideVecPath {
+    fn as_ref(&self) -> &Path {
+        lib_unknown_sys::os::win::path::WideStr::from_slice_with_nul(&self.0).unwrap()
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_read_dir_error_kinds_and_path_limit() {
+    use lib_unknown_sys::io::ErrorKind;
+
+    let root = temp_root();
+    let missing = child(&root, "missing_dir");
+    let err = fs::read_dir(&missing).err().expect("missing dir must fail");
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+
+    let file = child(&root, "plain_file.txt");
+    fs::write(&file, b"x").unwrap();
+    let err = fs::read_dir(&file).err().expect("file path must fail");
+    assert_eq!(err.kind(), ErrorKind::NotADirectory);
+
+    // 1024 单元路径不得 panic（此前 pattern 缓冲区越界）；1025 单元被显式拒绝。
+    let p1024 = WideVecPath::from_ascii_len(1024);
+    let _ = fs::read_dir(&p1024);
+    let p1025 = WideVecPath::from_ascii_len(1025);
+    assert!(fs::read_dir(&p1025).is_err());
+
+    // create_dir_all 同一上限：1025 返回 InvalidFilename。
+    let err = fs::create_dir_all(&p1025).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidFilename);
 
     cleanup(&root);
 }

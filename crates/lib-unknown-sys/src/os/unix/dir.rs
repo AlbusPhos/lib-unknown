@@ -5,8 +5,8 @@
 //! 迭代器持有目录 fd 与一个 4 KiB 记录缓冲区；[`Dir::next`] 返回借用缓冲区的
 //! 名称与 `d_type`，生命周期绑定到 `&mut self`。
 
-use super::abi::RawFd;
-use super::errno::{SysResult, as_sys_result};
+use super::abi::{AT_FDCWD, RawFd};
+use super::errno::{SysResult, as_sys_result, is_eintr};
 use super::fs::openat;
 use crate::syscall::{constants, flags};
 use core::ffi::CStr;
@@ -35,22 +35,48 @@ pub(crate) struct Dir {
 }
 
 impl Dir {
-    /// 打开目录（`O_RDONLY | O_CLOEXEC | O_DIRECTORY`）。
+    /// 打开目录（`O_RDONLY | O_CLOEXEC | O_DIRECTORY`，跟随符号链接）。
     pub(crate) fn open(path: &CStr) -> SysResult<Self> {
         let fd = openat(
-            super::abi::AT_FDCWD,
+            AT_FDCWD,
             path,
             flags::O_RDONLY | flags::O_CLOEXEC | flags::O_DIRECTORY,
             0,
         )?;
-        Ok(Self {
+        Ok(Self::from_fd(fd))
+    }
+
+    /// 以 `O_NOFOLLOW` 打开目录（路径本身为符号链接时返回错误，不跟随）。
+    pub(crate) fn open_nofollow(path: &CStr) -> SysResult<Self> {
+        let fd = openat(
+            AT_FDCWD,
+            path,
+            flags::O_RDONLY | flags::O_CLOEXEC | flags::O_DIRECTORY | flags::O_NOFOLLOW,
+            0,
+        )?;
+        Ok(Self::from_fd(fd))
+    }
+
+    /// 以目录 fd 为基准、以 `O_NOFOLLOW` 打开子目录。
+    pub(crate) fn open_nofollow_at(dirfd: RawFd, name: &CStr) -> SysResult<Self> {
+        let fd = openat(
+            dirfd,
+            name,
+            flags::O_RDONLY | flags::O_CLOEXEC | flags::O_DIRECTORY | flags::O_NOFOLLOW,
+            0,
+        )?;
+        Ok(Self::from_fd(fd))
+    }
+
+    fn from_fd(fd: RawFd) -> Self {
+        Self {
             fd,
             buf: [MaybeUninit::uninit(); BUF_LEN],
             pos: 0,
             len: 0,
             #[cfg(target_os = "macos")]
             base: 0,
-        })
+        }
     }
 
     /// 目录 fd（用于 `fstatat` 等相对操作）。
@@ -89,36 +115,50 @@ impl Dir {
         {
             // SAFETY: `GETDENTS64` 为合法调用号；`buf` 在调用期间有效且可写，
             // 长度如实传递；`fd` 为打开的目录描述符。
-            let ret = unsafe {
-                crate::syscall::syscall3(
-                    constants::GETDENTS64,
-                    self.fd as usize,
-                    self.buf.as_mut_ptr() as usize,
-                    self.buf.len(),
-                )
-            };
-            let len = as_sys_result(ret)?;
-            self.pos = 0;
-            self.len = len as usize;
-            Ok(self.len != 0)
+            loop {
+                let ret = unsafe {
+                    crate::syscall::syscall3(
+                        constants::GETDENTS64,
+                        self.fd as usize,
+                        self.buf.as_mut_ptr() as usize,
+                        self.buf.len(),
+                    )
+                };
+                match as_sys_result(ret) {
+                    Ok(len) => {
+                        self.pos = 0;
+                        self.len = len as usize;
+                        return Ok(self.len != 0);
+                    }
+                    Err(err) if is_eintr(&err) => continue,
+                    Err(err) => return Err(err),
+                }
+            }
         }
         #[cfg(target_os = "macos")]
         {
             // SAFETY: `GETDIRENTRIES64` 为合法调用号；`buf` 在调用期间有效且可写，
             // 长度如实传递；`base` 指向栈上的位置 cookie；`fd` 为打开的目录描述符。
-            let ret = unsafe {
-                crate::syscall::syscall4(
-                    constants::GETDIRENTRIES64,
-                    self.fd as usize,
-                    self.buf.as_mut_ptr() as usize,
-                    self.buf.len(),
-                    &mut self.base as *mut i64 as usize,
-                )
-            };
-            let len = as_sys_result(ret)?;
-            self.pos = 0;
-            self.len = len as usize;
-            Ok(self.len != 0)
+            loop {
+                let ret = unsafe {
+                    crate::syscall::syscall4(
+                        constants::GETDIRENTRIES64,
+                        self.fd as usize,
+                        self.buf.as_mut_ptr() as usize,
+                        self.buf.len(),
+                        &mut self.base as *mut i64 as usize,
+                    )
+                };
+                match as_sys_result(ret) {
+                    Ok(len) => {
+                        self.pos = 0;
+                        self.len = len as usize;
+                        return Ok(self.len != 0);
+                    }
+                    Err(err) if is_eintr(&err) => continue,
+                    Err(err) => return Err(err),
+                }
+            }
         }
     }
 

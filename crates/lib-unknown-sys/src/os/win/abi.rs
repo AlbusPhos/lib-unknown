@@ -164,6 +164,16 @@ pub struct FileBasicInfo {
 
 const _: () = assert!(size_of::<FileBasicInfo>() == 40);
 
+/// `FILE_END_OF_FILE_INFO`（`SetFileInformationByHandle` 的 `FileEndOfFileInfo`）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(missing_docs)]
+pub struct FileEndOfFileInfo {
+    pub end_of_file: i64,
+}
+
+const _: () = assert!(size_of::<FileEndOfFileInfo>() == 8);
+
 /// `SetFilePointerEx` 的函数指针类型。
 pub type SetFilePointerExFn = unsafe extern "system" fn(
     file: RawHandle,

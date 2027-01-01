@@ -235,8 +235,8 @@ impl Permissions {
 
     /// 设置只读标志。
     ///
-    /// Unix 上只会清除 / 恢复属主的写位（与 `std::fs::Permissions` 一致）；Windows
-    /// 上对应 `FILE_ATTRIBUTE_READONLY`。
+    /// Unix 上设为只读时清除全部写位（`0o222`），取消只读时补回属主写位（`0o200`），
+    /// 与 `std::fs::Permissions` 行为一致；Windows 上对应 `FILE_ATTRIBUTE_READONLY`。
     pub fn set_readonly(&mut self, readonly: bool) {
         #[cfg(unix)]
         {

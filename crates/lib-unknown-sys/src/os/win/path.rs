@@ -6,6 +6,9 @@
 //! 提供零拷贝的借用类型 [`WideStr`]；运行时字符串可用 [`WideStr::from_utf8`]
 //! 编码到调用方提供的缓冲区，不依赖堆分配。
 
+/// Windows 路径长度上限：UTF-16 单元数（含分隔符，不含结尾 NUL）。
+pub(crate) const MAX_PATH_UNITS: usize = 1024;
+
 /// NUL 结尾的 UTF-16 字符串切片。
 ///
 /// 与 `[u16]` 二进制兼容（`repr(transparent)`）；内部不包含 NUL，最后一个单元

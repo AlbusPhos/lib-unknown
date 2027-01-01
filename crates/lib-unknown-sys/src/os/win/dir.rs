@@ -4,13 +4,15 @@
 
 use super::SysResult;
 use super::abi::{FindFirstFileWFn, FindNextFileWFn, Win32FindDataW};
-use super::error::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES};
+use super::error::{
+    ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
+};
 use super::handle::{self, Handle, INVALID_HANDLE_VALUE};
-use super::path::WideStr;
+use super::path::{MAX_PATH_UNITS, WideStr};
 use lib_unknown_errors::{ErrType, Error};
 
 /// 目录路径缓冲区大小（UTF-16 单元，不含 NUL）。
-const DIR_BUF: usize = 1024;
+const DIR_BUF: usize = MAX_PATH_UNITS;
 
 /// 一个目录项视图（名称借用迭代器缓冲区）。
 pub(crate) struct Entry<'a> {
@@ -45,7 +47,8 @@ impl Finder {
         let mut stored = [0u16; DIR_BUF];
         stored[..units.len()].copy_from_slice(units);
 
-        let mut pattern = [0u16; DIR_BUF + 2];
+        // 目录名（≤ DIR_BUF）+ 可选 `\` + `*` + NUL。
+        let mut pattern = [0u16; DIR_BUF + 3];
         pattern[..units.len()].copy_from_slice(units);
         let mut len = units.len();
         if !matches!(units.last(), Some(&0x5c) | Some(&0x2f)) {
@@ -65,16 +68,29 @@ impl Finder {
         if handle == INVALID_HANDLE_VALUE {
             let code = handle::last_error()?;
             if code == ERROR_FILE_NOT_FOUND {
-                // 目录存在但为空：`FindFirstFileW` 报告 `ERROR_FILE_NOT_FOUND`。
-                return Ok(Self {
-                    handle: None,
-                    // SAFETY: `WIN32_FIND_DATAW` 只包含整数与 `u16` 数组，全零是合法值。
-                    data: unsafe { core::mem::zeroed() },
-                    first: false,
-                    done: true,
-                    dir: stored,
-                    dir_len: units.len(),
-                });
+                // 旧系统/部分文件系统在目录为空时也可能报告 `ERROR_FILE_NOT_FOUND`。
+                // 先确认目标确实存在且为目录，否则按缺失/非目录返回错误。
+                return match super::file::metadata_at(dir, true) {
+                    Ok(meta) if meta.attributes & super::file::FILE_ATTRIBUTE_DIRECTORY != 0 => {
+                        Ok(Self {
+                            handle: None,
+                            // SAFETY: `WIN32_FIND_DATAW` 只包含整数与 `u16` 数组，全零是合法值。
+                            data: unsafe { core::mem::zeroed() },
+                            first: false,
+                            done: true,
+                            dir: stored,
+                            dir_len: units.len(),
+                        })
+                    }
+                    Ok(_) => Err(handle::call_error(
+                        ERROR_DIRECTORY,
+                        "path is not a directory",
+                    )),
+                    Err(_) => Err(handle::call_error(code, "FindFirstFileW failed")),
+                };
+            }
+            if code == ERROR_PATH_NOT_FOUND {
+                return Err(handle::call_error(code, "FindFirstFileW failed"));
             }
             return Err(handle::call_error(code, "FindFirstFileW failed"));
         }

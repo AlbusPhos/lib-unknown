@@ -54,6 +54,16 @@ pub(crate) fn as_ptr(ret: isize) -> SysResult<*mut u8> {
     as_sys_result(ret).map(|value| value as usize as *mut u8)
 }
 
+/// 判断错误是否为 `EINTR`（系统调用被信号打断）。
+#[poly]
+pub(crate) fn is_eintr(err: &lib_unknown_errors::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const EINTR: i32 = crate::os::linux::errno::EINTR;
+    #[cfg(target_os = "macos")]
+    const EINTR: i32 = crate::os::macos::errno::EINTR;
+    matches!(err.err_type(), ErrType::SysCallRet(code) if code == EINTR as isize)
+}
+
 /// 读取当前线程的 errno（用于 `realpath` 等 libc 函数失败后的错误映射）。
 ///
 /// 仅用于错误映射：`fs::canonicalize`（`"sys-fs"` + `"alloc"`）、`"sys-heap"` 的
