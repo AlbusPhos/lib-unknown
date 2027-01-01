@@ -5,7 +5,7 @@
 [![Crates.io](https://img.shields.io/crates/v/lib-unknown-binfmt?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-binfmt)
 [![Docs.rs](https://img.shields.io/docsrs/lib-unknown-binfmt?logo=docs.rs)](https://docs.rs/lib-unknown-binfmt)
 [![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
-[![License](https://img.shields.io/crates/l/lib-unknown-binfmt)](../../LICENSE)
+[![License](https://img.shields.io/crates/l/lib-unknown-binfmt)](./LICENSE)
 
 ---
 
@@ -17,7 +17,7 @@
 - 默认 `no_std` 且零分配：文件字节借用视图（`ElfFile` / `PeFile` / `MachOFile`）与运行时内存解析器始终可用，不分配堆内存、不复制原始字节；启用 `alloc` 仅额外提供拥有型镜像/索引快照辅助接口。
 - 截断、越界、畸形表项与超限输入返回错误或 `None`，不 panic，不把失败伪装为通过。
 - 每个解析器都设置条目、名称长度与表字节预算，并拒绝未受限的展开。
-- 格式边界：ELF32/ELF64 小端、PE32/PE32+、Mach-O 64 位小端；其它变体明确返回不支持。
+- 格式边界：ELF32/ELF64 小端、PE32/PE32+、Mach-O 64 位小端；其它变体返回 `None`（不支持）。
 
 ## 特性标志
 
@@ -25,7 +25,7 @@
 |:--|:--:|:--|
 | `binfmt` | ✅ | 聚合启用全部二进制格式 |
 | `binfmt-elf` | ✅（经 `binfmt`） | ELF32/ELF64 小端解析与运行时内存符号解析 |
-| `binfmt-pe` | ✅（经 `binfmt`） | PE32/PE32+ 头、导出、导入、重定位与 Load Config 解析 |
+| `binfmt-pe` | ✅（经 `binfmt`） | PE32/PE32+ 头、导出、导入与重定位解析 |
 | `binfmt-macho` | ✅（经 `binfmt`） | Mach-O 64 位小端、load command、导出 Trie 解析 |
 | `alloc` | ❌ | 拥有型镜像与集合快照辅助接口（可选；无 `alloc` 时借用视图/内存解析仍完整可用） |
 
@@ -36,4 +36,4 @@
 
 ## 开源协议 (License)
 
-MPL-2.0，详见仓库根目录 [LICENSE](../../LICENSE)。
+MPL-2.0，详见仓库根目录 [LICENSE](./LICENSE)。

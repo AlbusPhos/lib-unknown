@@ -40,8 +40,8 @@ fn main() {
 
 | 函数 | 职责说明 |
 |:-----|:---------|
-| `probe() -> u64` | 采样硬件计时器并按硬件标称频率归一到近似 1 GHz（1 tick ≈ 1 ns）；未覆盖架构回退为原子递增计数器 |
-| `trng() -> Option<u64>` | 采样硬件真随机数指令（x86 `RDSEED`/`RDRAND`、AArch64 `RNDR`、RISC-V `zkr`、POWER9 `darn`、WASI `random`） |
+| `probe() -> u64` | 采样硬件计时器并归一到近似 1 GHz（1 tick ≈ 1 ns）：仅 `aarch64` / `loongarch64` / `arm` (v7) 读取硬件频率寄存器（`wasm32` 按 1 GHz 计），其余架构（含 `x86_64` / `x86` / RISC-V / PowerPC）按 2.5 GHz 固定假设换算；未覆盖架构回退为原子递增计数器 |
+| `trng() -> Option<u64>` | 采样硬件真随机数指令（x86 `RDSEED`/`RDRAND`、AArch64 `RNDR`、RISC-V `zkr`、POWER9 `darn`、WASI `random`）；RISC-V 需目标启用 `+zkr`、PowerPC64 需启用 `+power9-vector`，未满足编译期条件或平台不支持时返回 `None` |
 | `seed() -> u64` | 混合 `probe()`、寄存器/ASLR 签名、`trng()` 与局部 `scratch` 缓冲区挥发性读写抖动生成 64 位种子 |
 | `seed128() -> u128` | 组合两次 `seed()` 采样生成 128 位种子 |
 
@@ -53,7 +53,7 @@ fn main() {
   - 计数器探针：`x86_64`、`x86`、`aarch64`、`arm` (v7)、`riscv64`、`riscv32`、`loongarch64`、`powerpc64`、`powerpc`；其余架构使用软件原子计数器降级。
   - **WebAssembly**：
     - `wasm32-unknown-unknown`：引入 `wasm-bindgen`，通过浏览器 `performance.now()` 采样；
-    - `wasm32-wasip1` / `wasm32-wasip2`：引入 `wasi 0.14`（WASI 0.2），读取单调时钟与 `wasi::random`（运行期需宿主支持 WASI 0.2 组件导入）。
+    - `wasm32-wasip1` / `wasm32-wasip2`：引入 `wasi 0.14`（WASI 0.2），读取单调时钟与 `wasi::random`（运行期需宿主提供 `wasi:clocks/monotonic-clock@0.2` 与 `wasi:random/random@0.2` 组件导入）。
 
 ## 安全性边界
 

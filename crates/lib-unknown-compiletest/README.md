@@ -11,7 +11,7 @@
 
 `lib-unknown-compiletest` 是 [`lib-unknown`](https://crates.io/crates/lib-unknown) 的开发期动态编译测试运行器（在门面启用 `"compiletest"` feature 时经 `lib_unknown::compiletest` 导出）。
 
-它能够将 Rust 代码片段生成临时 Cargo 工程、按批或单任务编译运行并捕获 `stdout` / `stderr` / 退出码与编译运行耗时，支持任务级超时强杀进程树、编译缓存复用以及并发隔离锁。
+它能够将 Rust 代码片段生成临时 Cargo 工程、按批或单任务编译运行并捕获 `stdout` / `stderr` / 退出码与编译运行耗时，支持任务级超时强杀进程树与编译缓存复用；批量任务按顺序串行执行。
 
 ## 快速开始
 
@@ -39,13 +39,13 @@ fn main() {
 
 | 导出项 | 职责说明 |
 |:-------|:---------|
-| `Task` | 描述单个待测代码片段任务（名称、源码、特征集合与超时设置） |
-| `BatchRunner` | 批量任务执行器，支持共享或独立临时工程、并发运行与 `on_result` 回调（返回 `ControlFlow<()>` 可提前终止批次） |
+| `Task` | 描述单个待测代码片段任务（标签、源码、依赖、环境变量、Cargo 配置与 release 开关；超时由 `Runner` / `BatchRunner` 配置） |
+| `BatchRunner` | 批量任务执行器，按顺序串行执行任务，支持共享或独立临时工程与 `on_result` 回调（返回 `ControlFlow<()>` 可提前终止批次） |
 | `Runner` | 底层单任务/持久工作区运行器与工程生成控制 |
 | `ResultCallback` | `on_result` 与批量入口使用的回调类型别名，返回 `ControlFlow<()>` 控制是否提前结束批次 |
 | `RunnerResult` | 包含 `stdout`、`stderr`、`exit_code`、`build_duration`、`run_duration`、`ok` 与 `system_err` 的执行结果 |
 | `run` / `run_batch` / `run_batch_use_cache` | 快捷单次运行、批量运行与缓存复用运行入口 |
-| `TestLock` | 防止同工作区多测试并发争抢临时工程目录的跨线程锁 |
+| `TestLock` | 以心跳文件标记运行中的临时工程，供 `clear_project` 识别并清理超时/僵尸工程（不提供跨线程互斥语义） |
 | `clear_project` | 按超时阈值清理 `target/dyn_tests` 下的历史临时工程目录 |
 
 ## 平台与环境支持

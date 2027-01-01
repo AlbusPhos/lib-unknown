@@ -150,7 +150,7 @@ assert_eq!(&decoded[..m], b"hi");
 
 ## 设计哲学 (Design Philosophy)
 
-1. **常规目标零第三方依赖，体积最小化。** 非 WASM 目标上的 `no_std` 构建不引入任何 `crates.io` 依赖且不链接 libc；仅在启用运行时熵源（`rand-seed` / `hash` 的 `hash-seed`）时，`wasm32-unknown-unknown` 才在 `lib-unknown-seed` 中按需引入 `wasm-bindgen`，`wasm32-wasip1` / `wasm32-wasip2` 通过 `wasi`（WASI 0.2）绑定读取单调时钟。
+1. **常规目标零运行时第三方依赖，体积最小化。** 非 WASM 目标上的 `no_std` 运行时不引入任何 `crates.io` 运行时依赖且不链接 libc（过程宏仅在编译期依赖 `proc-macro2` / `quote` / `syn`）；仅在启用运行时熵源（`rand-seed` / `hash` 的 `hash-seed`）时，`wasm32-unknown-unknown` 才在 `lib-unknown-seed` 中按需引入 `wasm-bindgen`，`wasm32-wasip1` / `wasm32-wasip2` 通过 `wasi`（WASI 0.2）绑定读取单调时钟与硬件随机数。
 2. **编译期多态，逐次构建差异化。** 过程宏在编译期使用内部 Xoshiro256++ 为每个调用点独立选择内联策略、冷热路径、代码分支与常量，不再依赖 `build.rs` 生成 `coin*` / `dice*`。默认逐构建差异化；设置 `POLY_SEED=<任意字符串>` 即可固定全部编译期决策（`POLY_SEED` 变化会自动触发受影响 crate 重编译），可复现构建仅通过该环境变量控制。
 3. **抗符号与特征分析的数据处理。** 常量通过 XOR 掩码在编译期加密、运行时经 `black_box` 还原；部分位运算提供基于 IEEE-754 浮点代数的等价实现，避免 `rol` / `xor` 等典型指令模式直出。
 4. **内存生命周期零残留。** 敏感容器在释放与原地变更时主动擦除底层存储，杜绝明文在栈、堆或跨类型转换路径中残留（具体擦除机制见[安全性](#安全性-security)）。
@@ -168,8 +168,8 @@ assert_eq!(&decoded[..m], b"hi");
 | [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!` 及惰性变体 `hide_array_lazy!` / `hide_bytes_lazy!`（`lock` / `hide-lazy` 特性）；核心宏同时在门面根路径重导出 |
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
-| [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 下默认每线程 CWG128 取数） |
-| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存控制、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`） |
+| [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 且启用 `rand-cwg` 时默认每线程 `Cwg128x64` 取数，否则回退原子 `SplitMix64`） |
+| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存/环境控制、Unix `dlopen`/`dlsym`/`dlclose`、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241`（5 字节滑窗 + 四分位 2 位量化）、6 种 128 位轻量雪崩混合 `hmix2612301`（`h1`–`h6`）与无 `std` 定容开放寻址 `SHashMap` |
@@ -258,7 +258,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `crypto-chacha20` | ✅ | `crypto-core` | RFC 8439 ChaCha20 |
 | `hash` | ✅ | `hash-core`, `hash-fh2612241`, `hash-hashmap`, `hash-hmix2612301`, `lib-unknown-hash/hash-seed` | 轻量哈希、模糊哈希、128 位雪崩混合与定容哈希表 |
 | `hash-core` | ✅ | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core` | `Hasher2612181` 轻量哈希与 `BuildHasher` 便捷接口 |
-| `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（5 字节滑窗/四分位量化，`calc` / `diff`） |
+| `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（5 字节滑窗/四分位量化，`fh2612241_calc` / `fh2612241_diff`） |
 | `hash-hashmap` | ✅ | `hash-core`, `lib-unknown-hash/hash-hashmap` | 无 `std` 定容 `SHashMap` |
 | `hash-hmix2612301` | ✅ | `hash-core`, `lib-unknown-hash/hash-hmix2612301` | 6 种 128 位轻量雪崩混合函数 `hmix2612301`（`h1`–`h6`，`u128 -> u128` 双射混合） |
 | `binfmt` | ❌ | `binfmt-elf`, `binfmt-pe`, `binfmt-macho` | ELF / PE / Mach-O 二进制解析原语（子 crate 默认启用，门面默认不启用） |
@@ -292,10 +292,10 @@ cargo build --release --no-default-features --features rand,types
 ## 平台与环境支持 (Platform Support)
 
 - **MSRV**：`1.92`。
-- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；仅 `HeapBuffer` / `HeapStr` / `HeapCStr`、`compiletest` 与 `std` 特性需要堆或标准库支持。
+- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；启用 `alloc` 的特性与接口（包括 `HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr` 等堆容器、`sys-env` 与部分 `sys` 文件/路径接口、`protect` 探针、编码/哈希/随机数的分配辅助接口等）需要全局分配器，`compiletest` 与 `std` 需要标准库支持。`sys-env` 与 `protect` 等特性会传递启用 `alloc`，在无全局分配器的 `no_std` 目标上会因此不满足构建条件。
 - **WebAssembly**：均支持非 `sys` 模块（需使用 `--no-default-features`）：
   - `wasm32-unknown-unknown`：启用 `rand` 时通过 `wasm-bindgen` 获取浏览器 `performance.now()` 熵源。
-  - `wasm32-wasip1` / `wasm32-wasip2`：`rand-seed` 通过 `wasi 0.14`（WASI 0.2 / preview2 绑定）读取单调时钟，运行期需宿主提供 `wasi:clocks/monotonic-clock@0.2` 组件导入（仅支持 preview1 的运行时兼容性尚未验证）。
+  - `wasm32-wasip1` / `wasm32-wasip2`：`rand-seed` 通过 `wasi 0.14`（WASI 0.2 / preview2 绑定）读取单调时钟与 `wasi::random`，运行期需宿主提供 `wasi:clocks/monotonic-clock@0.2` 与 `wasi:random/random@0.2` 组件导入（仅支持 preview1 的运行时兼容性尚未验证）。
 
 <details>
 <summary><b>目标三元组支持矩阵与 CI 验证说明 (Target Support Matrix)</b></summary>
@@ -304,31 +304,34 @@ cargo build --release --no-default-features --features rand,types
 | 目标三元组 (Target Triple) | 架构 | 等级 (Tier) | CI 验证 | 备注 |
 |:---|:---|:---:|:---:|:---|
 | `x86_64-unknown-linux-gnu` | x86_64 | **Tier 1** | ✅ 测试 | fmt / clippy / no_std / test / doctest / doc（MSRV 1.92） |
-| `x86_64-unknown-linux-musl` | x86_64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `i686-unknown-linux-gnu` | x86 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `aarch64-unknown-linux-gnu` | ARM64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `riscv64gc-unknown-linux-gnu` | RISC-V64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `loongarch64-unknown-linux-gnu` | LoongArch64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `x86_64-linux-android` | x86_64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `aarch64-linux-android` | ARM64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `i686-linux-android` | x86 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `armv7-linux-androideabi` | ARM | **Tier 3** | ✅ check | `sys` 不支持该架构；CI / 发布流程以非 `sys` 特性集合 check |
-| `x86_64-pc-windows-gnu` | x86_64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
-| `x86_64-pc-windows-gnullvm` | x86_64 | **Tier 2** | ✅ check | CI / 发布流程交叉 check（默认与全特性） |
+| `x86_64-unknown-linux-musl` | x86_64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `i686-unknown-linux-gnu` | x86 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `aarch64-unknown-linux-gnu` | ARM64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `riscv64gc-unknown-linux-gnu` | RISC-V64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `loongarch64-unknown-linux-gnu` | LoongArch64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `x86_64-linux-android` | x86_64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `aarch64-linux-android` | ARM64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `i686-linux-android` | x86 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `armv7-linux-androideabi` | ARM | **Tier 3** | ✅ check | `sys` 不支持该架构；CI 以非 `sys` 特性集合 check |
+| `x86_64-pc-windows-gnu` | x86_64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
+| `x86_64-pc-windows-gnullvm` | x86_64 | **Tier 2** | ✅ check | CI 交叉 check（默认与全特性） |
 | `x86_64-pc-windows-msvc` | x86_64 | **Tier 1** | ✅ 测试 | 原生 Windows x86_64：test / doctest / doc |
 | `i686-pc-windows-msvc` | x86 | **Tier 1** | ✅ 测试 | 原生 Windows 32 位（i686）：test / doctest / doc |
-| `aarch64-pc-windows-msvc` | ARM64 | **Tier 2** | ✅ check | CI / 发布流程 `cargo check`（x64 runner 无法运行 arm64 二进制） |
+| `aarch64-pc-windows-msvc` | ARM64 | **Tier 2** | ✅ check | CI `cargo check`（x64 runner 无法运行 arm64 二进制） |
 | `x86_64-apple-darwin` | x86_64 | **Tier 1** | ✅ 测试 | 原生 macOS x86_64：test / doctest / doc |
 | `aarch64-apple-darwin` | ARM64 | **Tier 1** | ✅ 测试 | 原生 macOS arm64：test / doctest / doc |
 | `x86_64-unknown-none` | x86_64 | **Tier 3** | ✅ check | 非 `sys` + `alloc` 特性集合交叉 check |
-| `wasm32-unknown-unknown` | Wasm | **Tier 2** | ✅ check | CI / 发布流程以非 `sys` 特性集合 check |
-| `wasm32-wasip1` | Wasm | **Tier 2** | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时 |
-| `wasm32-wasip2` | Wasm | **Tier 3** | ✅ check | CI / 发布流程非 `sys` check；`rand-seed` 需 WASI 0.2 运行时 |
+| `powerpc64le-unknown-linux-gnu` | PowerPC64 (LE) | **Tier 3** | ✅ check | `sys` 不支持该架构；CI 以非 `sys` 特性集合 check |
+| `powerpc-unknown-linux-gnu` | PowerPC | **Tier 3** | ✅ check | `sys` 不支持该架构；CI 以非 `sys` 特性集合 check |
+| `riscv32imac-unknown-none-elf` | RISC-V32 | **Tier 3** | ✅ check | 裸机非 `sys` + `alloc` 特性集合 check |
+| `wasm32-unknown-unknown` | Wasm | **Tier 2** | ✅ check | CI 以非 `sys` 特性集合 check |
+| `wasm32-wasip1` | Wasm | **Tier 2** | ✅ check | CI 非 `sys` check；`rand-seed` 需 WASI 0.2 运行时 |
+| `wasm32-wasip2` | Wasm | **Tier 3** | ✅ check | CI 非 `sys` check；`rand-seed` 需 WASI 0.2 运行时 |
 
 **验证与等级说明：**
-- **Tier 1（核心支持）**：CI 在原生 runner 上执行完整 `cargo test`（默认与 `--all-features`）、doctest 与文档构建，发布前阻断。
-- **Tier 2（次级支持）**：CI `check-targets` 与发布流程执行交叉编译 `cargo check`，不承诺覆盖全部运行期用例。
-- **Tier 3（兼容支持）**：部分目标仅做受限特性 `cargo check` 或尚未纳入 CI，不纳入发布阻断。
+- **Tier 1（核心支持）**：CI 在原生 runner 上执行完整 `cargo test`（默认与 `--all-features`）、doctest 与文档构建。
+- **Tier 2（次级支持）**：CI `check-targets` 执行交叉编译 `cargo check`，不承诺覆盖全部运行期用例。
+- **Tier 3（兼容支持）**：部分目标仅做受限特性 `cargo check` 或尚未纳入 CI，不构成阻断门禁。
 
 </details>
 
@@ -336,7 +339,8 @@ cargo build --release --no-default-features --features rand,types
 
 ## 安全性 (Security)
 
-- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语及 `hide_array!` 展开等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
+- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语、硬件计时器/TRNG 内联汇编、`rand` 线程局部存储、`protect` WinAPI 与崩溃处置及 `hide_array!` 展开等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
+- **敏感数据擦除**：擦除式容器在 `Drop`、显式 wipe 与原地变更时通过 volatile 写入与编译器屏障清零受影响区间/槽位，避免优化器消除；定容容器在初始化时已全零，`truncate`/`pop`/`push` 等按实际受影响区间或入参副本擦除，字符串/`CStr` 解析失败路径及跨容器 `TryFrom` 搬运同样先擦除源缓冲。具体保证与限制见 `lib-unknown-types` 文档。
 - **漏洞披露**：若发现安全隐患，请通过 [GitHub Private Vulnerability Reporting](https://github.com/AlbusPhos/lib-unknown/security/advisories/new) 提交，或发送邮件至 `owo.zzz@proton.me`。**请勿**为未公开的安全漏洞创建公开 Issue 或 Pull Request。
 
 ---
