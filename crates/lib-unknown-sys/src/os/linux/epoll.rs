@@ -17,17 +17,6 @@ use lib_unknown_errors::ErrType; // 供文档链接使用
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
-/// asm-generic Linux（aarch64 / riscv64 / loongarch64）没有独立的 `epoll_wait`
-/// 系统调用，改用 `epoll_pwait`（`sigmask = NULL`）实现等价语义。
-///
-/// 取值与 `include/uapi/asm-generic/unistd.h` 的 `__NR_epoll_pwait` 一致。
-#[cfg(any(
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "loongarch64"
-))]
-const EPOLL_PWAIT: usize = 22;
-
 /// 与内核 UAPI `struct epoll_event` ABI 对应的事件结构。
 ///
 /// 字段布局随目标架构变化：
@@ -228,7 +217,7 @@ pub fn epoll_wait(epfd: RawFd, events: &mut [EpollEvent], timeout: c_int) -> Sys
     ))]
     unsafe {
         as_usize(syscall6(
-            EPOLL_PWAIT,
+            constants::EPOLL_PWAIT,
             epfd as usize,
             events.as_mut_ptr() as usize,
             events.len(),

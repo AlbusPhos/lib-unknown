@@ -12,16 +12,6 @@ use lib_unknown_errors::ErrType; // 供文档链接使用
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
-// 32 位 x86 的调用号；`syscall/constants/linux_x86.rs` 当前未收录这两个常量。
-#[cfg(target_arch = "x86")]
-const TGKILL_SYSCALL: usize = 270;
-#[cfg(not(target_arch = "x86"))]
-const TGKILL_SYSCALL: usize = constants::TGKILL;
-#[cfg(target_arch = "x86")]
-const PRCTL_SYSCALL: usize = 172;
-#[cfg(not(target_arch = "x86"))]
-const PRCTL_SYSCALL: usize = constants::PRCTL;
-
 /// 以 `clone(SIGCHLD, 0, 0, 0, 0)` 实现 fork 语义。
 ///
 /// aarch64 / riscv64 / loongarch64 的 Linux 内核没有 `FORK` 系统调用；向
@@ -88,7 +78,7 @@ pub fn tgkill(tgid: Pid, tid: Pid, sig: c_int) -> SysResult {
     // SAFETY: `TGKILL` 为合法调用号；三个参数均按值传递，无指针参数。
     unsafe {
         as_unit(syscall3(
-            TGKILL_SYSCALL,
+            constants::TGKILL,
             tgid as usize,
             tid as usize,
             sig as usize,
@@ -136,7 +126,7 @@ pub unsafe fn prctl(
     arg5: usize,
 ) -> SysResult<isize> {
     // SAFETY: `PRCTL` 为合法调用号；变参语义与指针有效性由调用方按 `option` 保证。
-    unsafe { as_sys_result(syscall5(PRCTL_SYSCALL, option, arg2, arg3, arg4, arg5)) }
+    unsafe { as_sys_result(syscall5(constants::PRCTL, option, arg2, arg3, arg4, arg5)) }
 }
 
 /// 常用 `prctl(2)` 选项号。

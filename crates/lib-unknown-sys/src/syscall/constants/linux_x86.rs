@@ -91,3 +91,5 @@ pub const PPOLL: usize = 309;
 pub const SECCOMP: usize = 354;
 pub const MEMFD_CREATE: usize = 356;
 pub const FACCESSAT2: usize = 439;
+pub const TGKILL: usize = 270;
+pub const PRCTL: usize = 172;

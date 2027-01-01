@@ -85,3 +85,4 @@ pub const GETEGID: usize = 177;
 pub const TRUNCATE: usize = 45;
 pub const SECCOMP: usize = 277;
 pub const MEMFD_CREATE: usize = 279;
+pub const EPOLL_PWAIT: usize = 22;

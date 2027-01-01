@@ -389,6 +389,7 @@ pub fn pipe() -> SysResult<(RawFd, RawFd)> {
     {
         type PipeFn = unsafe extern "C" fn(*mut RawFd) -> RawFd;
 
+        // SAFETY: 解析到的符号为 libSystem `pipe`，与 `PipeFn` 的 C ABI 一致。
         let function = unsafe { resolve_now::<PipeFn>(c"pipe") }.ok_or_else(|| missing("pipe"))?;
         let mut fds: [RawFd; 2] = [0; 2];
         // SAFETY: `function` 为 libSystem `pipe`，签名与 `PipeFn` 一致；`fds` 在调用

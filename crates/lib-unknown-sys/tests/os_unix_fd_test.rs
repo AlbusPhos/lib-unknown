@@ -36,6 +36,7 @@ use lib_unknown_sys::syscall::flags;
 
 // Linux 与 macOS 的 EBADF / EINVAL / ENOTTY 取值一致。
 const EBADF: isize = 9;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const EINVAL: isize = 22;
 const ENOTTY: isize = 25;
 
