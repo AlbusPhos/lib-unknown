@@ -27,7 +27,7 @@ cargo add lib-unknown
 
 ```toml
 [dependencies]
-lib-unknown = "0.9"
+lib-unknown = "0.10"
 ```
 
 ### 核心用法：擦除式容器与编译期数据混淆
@@ -232,8 +232,8 @@ assert_eq!(&decoded[..m], b"hi");
 | `rand` | ✅ | `rand-default`, `rand-chacha`, `rand-xoshiro` | 全部随机数能力（`rand-cwg` 由 `rand-default` 启用） |
 | `rand-default` | ✅ | `rand-seed`, `rand-core`, `rand-cwg` | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG） |
 | `rand-seed` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-seed` | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
-| `rand-core` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-core`, `crypto-core` | `RngCore` / `Rng` 等核心 trait 与全局便捷接口 |
-| `rand-splitmix64` | ❌ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-splitmix64`, `crypto-core` | SplitMix64 生成器（含原子共享变体） |
+| `rand-core` | ✅ | `rand-splitmix64`, `dep:lib-unknown-rand`, `lib-unknown-rand/rand-core`, `crypto-core` | `RngCore` / `Rng` 等核心 trait 与全局便捷接口 |
+| `rand-splitmix64` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-splitmix64`, `crypto-core` | SplitMix64 生成器（含原子共享变体） |
 | `rand-cwg` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-cwg`, `crypto-core` | CWG 64 / 128 位及 `Cwg128x64` 生成器 |
 | `rand-chacha` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-chacha`, `crypto-core` | ChaCha 8 / 12 / 14 / 20 轮生成器 |
 | `rand-xoshiro` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-xoshiro`, `crypto-core` | xoshiro256 / xoroshiro128 四种变体 |
@@ -266,7 +266,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `binfmt-elf` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-elf` | ELF32/ELF64 小端解析与运行时内存符号解析 |
 | `binfmt-pe` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-pe` | PE32/PE32+ 头、导出、导入与重定位解析 |
 | `binfmt-macho` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
-| `hide-lazy` | ❌ | `lib-unknown-hide/hide-lazy` | 启用 `hide_array_lazy!` / `hide_bytes_lazy!` 惰性混淆宏（`lock` 自动包含本特性） |
+| `hide-lazy` | ✅ | `lib-unknown-hide/hide-lazy` | 启用 `hide_array_lazy!` / `hide_bytes_lazy!` 惰性混淆宏（`lock` 自动包含本特性） |
 | `lock` | ✅ | `dep:lib-unknown-lock`, `hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
 | `encoding` | ✅ | `encoding-e2612181`, `encoding-hex`, `encoding-base64` | hex / base64 / E2612181 编解码 |
 | `encoding-hex` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-hex` | 十六进制编解码 |
@@ -274,10 +274,10 @@ assert_eq!(&decoded[..m], b"hi");
 | `encoding-base64` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-base64` | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
 | `protect` | ❌ | `protect-detect-dbg`, `protect-detect-sandbox`, `protect-detect-vm`, `protect-detect-hook`, `protect-runtime-lock` | 运行时保护探针聚合（默认包含四类探针与运行时锁，因此需要 `target_has_atomic = "64"`）；只需部分探针时可在门面显式启用对应 `protect-*` 子特性或直接依赖子 crate |
-| `protect-detect-dbg` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-dbg` | 反调试探针 |
-| `protect-detect-sandbox` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-sandbox` | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
-| `protect-detect-vm` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-vm` | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |
-| `protect-detect-hook` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-hook` | 运行时 hook / 完整性探针 |
+| `protect-detect-dbg` | ❌ | `alloc`, `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-dbg` | 反调试探针 |
+| `protect-detect-sandbox` | ❌ | `alloc`, `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-sandbox` | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
+| `protect-detect-vm` | ❌ | `alloc`, `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-vm` | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |
+| `protect-detect-hook` | ❌ | `alloc`, `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-hook` | 运行时 hook / 完整性探针 |
 | `protect-runtime-lock` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-runtime-lock` | 双帧运行时锁与单向熔断状态机（`peek()` / `LockState` 区分瞬态竞争与终态、`try_is_primed()`、`checkpoint()` / `check_anchor()` 锚点校验、纯锁与熔断）；同时启用任一 `protect-detect-*` 探针特性时提供 `detect()` 驱动的全局门禁 `RUNTIME_LOCK` 与 `advance_detect` / `fast_check` / `periodic_detect*` 周期调度（`detect()` 返回 `None` 按 fail-closed 处理）；依赖 `crypto-core`、`lib-unknown-lock` 与 `lib-unknown-opaque`，要求 64 位原子操作 |
 
 ### 高级与平台专属特性

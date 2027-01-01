@@ -11,7 +11,7 @@
 
 ---
 
-## [Unreleased]
+## [0.10.0] - 2027-01-01
 
 ### Added
 - `lib-unknown-sys` 新增 `sys-heap` 特性（门面 `sys-heap` 同名转发，默认关闭）：新增 `os::unix::heap`（经 `resolve_now` 零导入解析 libc/libSystem 的 `malloc` / `calloc` / `realloc` / `free` / `posix_memalign`）与 `os::win::heap`（`GetProcessHeap` / `HeapAlloc` / `HeapReAlloc` / `HeapFree` / `HeapSize` 及 `HEAP_*` 常量）原始封装，以及 crate 根 `heap` 模块的 `GlobalAlloc` 适配器 `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` / `OsAllocator`；不在库内自动注册 `#[global_allocator]`，不依赖也不自动启用现有 `alloc` / `std` 特性。Unix 的 `MmapAllocator` 基于裸 `mmap`/`munmap` 页面映射并显式规避隐式 `memcpy`/`memset` 调用，`OsAllocator` 首次分配时在 libc 与 `mmap` 后端间做一次性选择；新增 `tests/heap_test.rs` 覆盖原始堆封装、对齐/清零/realloc 与独立 crate 全局分配器端到端用例。
@@ -19,7 +19,7 @@
 - 新增 `lib-unknown-binfmt` 子 crate（默认 `no_std`、零分配，`alloc` 仅用于拥有型快照）：安全只读解析 ELF32/64 小端、PE32/PE32+ 与 Mach-O 64 位小端（`SliceReader`、`ElfFile` / `PeFile` / `MachOFile` 及内存解析）；畸形输入返回错误或 `None` 不 panic。门面新增默认关闭的 `binfmt` 与 `binfmt-elf` / `binfmt-pe` / `binfmt-macho`；`sys` 与 `protect` 改用该共享解析器。
 - 新增 `lib-unknown-protect` 子 crate（始终 `no_std`，各探针特性自动启用 `alloc`）：`detect::{dbg, sandbox, vm, hook}` 按 OS/架构条件编译的运行时探针，仅在受支持目标导出；令牌探针返回 `Option<u64>`（`verify` 得 `(bool, (fold8, score))`，`score` 为 `1..=255` 的确定性评分，`None` 表示无法判定）；`detect()` 按 `L0→L4` 聚合，累计评分达 `230` 立即返回风险令牌；`examples/report.rs` 支持表格与 TSV 输出（`report-schema=2`）。门面新增默认关闭的 `protect` 转发。
 - `lib-unknown-protect::runtime_lock` 新增带外锚点 `Anchor` / `checkpoint()` / `check_anchor()`、状态查询 `peek()` / `try_is_primed()`，以及全局门禁 `RUNTIME_LOCK`（提供 `advance_detect()` / `fast_check()` / `periodic_detect*()` 方法：按 `cycle` 均值随机调度完整检测与快速检查，首次必定完整检测，未通过时 fail-closed）。
-- `lib-unknown-hash` 新增 128 位模糊哈希 `fh2612241`（`fh2612241_calc` / `fh2612241_diff`）与 6 个 `u128` 轻量雪崩混合 `hmix2612301`（`h1`–`h6`）；均为非密码学实现，不承诺跨版本稳定。
+- `lib-unknown-hash` 新增 128 位模糊哈希 `fh2612241`（`fh2612241_calc` / `fh2612241_diff`，门面与子 crate 特性 `hash-fh2612241`）与 6 个 `u128` 轻量雪崩混合 `hmix2612301`（`h1`–`h6`，特性 `hash-hmix2612301`）；均为非密码学实现，不承诺跨版本稳定。
 - `lib-unknown-hide` 新增字节串混淆宏 `hide_bytes!` 与惰性变体 `hide_bytes_lazy!`；`lib-unknown-opaque` 新增 `token_not`。
 - `lib-unknown-sys` 扩展系统封装：`fs::PathBuf` 实现 `FromStr`；新增 `os::unix` 的 `fd` / `process` / `signal` / `net` / `fs` / `mm` / `poll` / `module`（`dlopen` / `dlsym` / `dlclose`）与 `env` 写入接口（`setenv` / `unsetenv`），以及 `os::linux`（`epoll`、`tgkill` / `prctl`）、`os::macos`（`sysctl`、`dyld`、`mach`、`csops`）、`os::win`（`module`、`process`、`memory`、`mapping`、`device`、`handle::set_last_error`）扩展封装与对应 `syscall` 常量；高层 `env` 新增 `unsafe` 的 `set_var` / `remove_var`。
 - `lib-unknown-sys::env` 新增零分配核心接口：`for_each_arg` / `for_each_arg_with_scratch`、`for_each_var` / `for_each_var_with_scratch`、`with_var` / `with_var_with_scratch`、`var_into` 与 `unsafe` 的 `set_var_bounded` / `remove_var_bounded`；Linux/Android 改用固定缓冲流式解析 `/proc/self/cmdline`，macOS `args` 改为零分配 `Args` 迭代器，Windows 新增 RAII `EnvBlock` 环境块迭代器并移除 `GetEnvironmentVariableW` 的 `Vec` 分配；`alloc` 下原有 `args` / `vars` / `var` / `set_var` / `remove_var` 改为核心接口的拥有型封装（内部缓冲按需增长）。
@@ -37,6 +37,7 @@
 - `lib-unknown` 门面 `std` 特性不再转发已移除的 `lib-unknown-opaque/std`；`lock` 在 `std` 下切换为 `std::sync` 阻塞实现。
 - **[BREAKING]** `lib-unknown` 门面的 `lib_unknown::lazy` 模块重命名为 `lib_unknown::lock`（与 `"lock"` feature 对齐）。
 
+- 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
 - `lib-unknown-hash` 的 `hash-hmix2612301` 特性补齐 `hash-core` 依赖，修复仅启用该特性时 crate 内容为空的问题。
 - 修复非全特性与 Windows 目标的 intra-doc 断链（`errors` / `types` / `sys` / `rand`），并校正 README 特性表、平台矩阵、API 与安全语义说明及 docs.rs / CHANGELOG 链接与记录。
@@ -585,7 +586,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...v0.8.1

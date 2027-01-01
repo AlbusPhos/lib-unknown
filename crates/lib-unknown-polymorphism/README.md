@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-polymorphism = "0.9"
+lib-unknown-polymorphism = "0.10"
 ```
 
 基本用法：

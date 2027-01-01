@@ -36,7 +36,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-sys = { version = "0.9", features = ["sys", "sys-io"] }
+lib-unknown-sys = { version = "0.10", features = ["sys", "sys-io"] }
 ```
 
 基本用法（以 Linux 下调用 `getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：

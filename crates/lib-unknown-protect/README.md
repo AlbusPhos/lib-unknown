@@ -32,8 +32,8 @@ crate 始终以 `#![no_std]` 编译；需要堆分配的探针通过 `alloc` 工
 
 ```toml
 [dependencies]
-lib-unknown-protect = "0.9" # 默认启用 `protect` 聚合（四类探针 + protect-runtime-lock）
-lib-unknown-opaque = "0.9"  # 示例直接调用 lib_unknown_opaque::verify 校验令牌
+lib-unknown-protect = "0.10" # 默认启用 `protect` 聚合（四类探针 + protect-runtime-lock）
+lib-unknown-opaque = "0.10"  # 示例直接调用 lib_unknown_opaque::verify 校验令牌
 ```
 
 ```rust

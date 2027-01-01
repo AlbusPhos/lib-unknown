@@ -57,10 +57,10 @@ alloc = [
 hide-lazy = ["lib-unknown-hide/hide-lazy"]
 lock = ["dep:lib-unknown-lock", "hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
-protect-detect-dbg = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-dbg"]
-protect-detect-sandbox = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-sandbox"]
-protect-detect-vm = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-vm"]
-protect-detect-hook = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-hook"]
+protect-detect-dbg = ["alloc", "dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-dbg"]
+protect-detect-sandbox = ["alloc", "dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-sandbox"]
+protect-detect-vm = ["alloc", "dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-vm"]
+protect-detect-hook = ["alloc", "dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-hook"]
 protect-runtime-lock = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-runtime-lock"]
 protect = [
     "protect-detect-dbg",
@@ -80,6 +80,7 @@ rand-seed = [
     "lib-unknown-rand/rand-seed",
 ]
 rand-core = [
+    "rand-splitmix64",
     "dep:lib-unknown-rand",
     "lib-unknown-rand/rand-core",
     "crypto-core",

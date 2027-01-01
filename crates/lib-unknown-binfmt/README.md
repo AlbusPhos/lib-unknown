@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-binfmt = "0.9"
+lib-unknown-binfmt = "0.10"
 ```
 
 基本用法（无效/截断输入安全返回 `None`）：

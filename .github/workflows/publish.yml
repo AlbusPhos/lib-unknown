@@ -37,6 +37,10 @@ jobs:
             echo "$MISMATCH"
             exit 1
           fi
+          if ! grep -q "^## \[$TAG\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no entry heading for $TAG"
+            exit 1
+          fi
 
   test-and-check:
     needs: verify
