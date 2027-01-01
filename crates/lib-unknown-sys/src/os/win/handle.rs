@@ -307,3 +307,25 @@ pub fn duplicate(handle: Handle) -> SysResult<Handle> {
     }
     Ok(Handle::from_raw(new_handle))
 }
+
+/// 设置当前线程的 Win32 错误码（`SetLastError`）。
+///
+/// 只影响调用线程的线程局部错误码；传 `0` 即清零。通常用于在「返回 0 也可能
+/// 表示成功」的 API 调用前清零错误码。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-win"` 特性。
+///
+/// # Errors
+///
+/// - 解析不到 `SetLastError` 导出时返回 [`ErrType::Other`]。
+#[lib_unknown_polymorphism::poly]
+pub fn set_last_error(code: u32) -> SysResult<()> {
+    let set_last_error = symbol::<super::abi::SetLastErrorFn>(c"SetLastError")?;
+    // SAFETY: 只有按值传递的错误码，无指针参数，不影响其他线程。
+    unsafe {
+        set_last_error(code);
+    }
+    Ok(())
+}
