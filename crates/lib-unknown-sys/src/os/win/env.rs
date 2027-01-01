@@ -1,16 +1,97 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Windows 环境变量与命令行（crate 内部使用，全部经 [`crate::resolve`]）。
+//! Windows 环境变量与命令行。
+//!
+//! - [`set_var`] / [`remove_var`]：修改当前进程的环境变量（经 [`crate::resolve`]
+//!   零导入解析 `SetEnvironmentVariableW`）；
+//! - 读取实现（`GetEnvironmentVariableW` / `GetEnvironmentStringsW` /
+//!   `GetCommandLineW`）为 crate 内部使用。
+//!
+//! 需要启用 `"env"` 特性。
 
 use super::SysResult;
 use super::abi::{
     FreeEnvironmentStringsWFn, GetCommandLineWFn, GetEnvironmentStringsWFn,
-    GetEnvironmentVariableWFn,
+    GetEnvironmentVariableWFn, SetEnvironmentVariableWFn,
 };
 use super::error::ERROR_ENVVAR_NOT_FOUND;
 use super::handle;
 use super::path::WideStr;
 use alloc::vec::Vec;
+
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
+
+/// 设置或删除当前进程的环境变量（`SetEnvironmentVariableW`）。
+///
+/// `name` 为 NUL 结尾 UTF-16 变量名；`value` 为 `Some(value)` 时设置为对应值，
+/// 为 `None` 时删除该变量（不存在时也视为成功）。变量名比较不区分 ASCII 大小写。
+/// 空名称由 Win32 拒绝并返回错误。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"env"` 特性。
+///
+/// # Errors
+///
+/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`]；
+/// - 名称无效、值过长或系统拒绝修改时返回 [`ErrType::SysCallRet`]（Win32 错误码）。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::win::env::set_var;
+/// use lib_unknown_sys::os::win::path::WideStr;
+///
+/// let mut name_buf = [0u16; 32];
+/// let mut value_buf = [0u16; 32];
+/// let name = WideStr::from_utf8("LIB_UNKNOWN_EXAMPLE", &mut name_buf).unwrap();
+/// let value = WideStr::from_utf8("1", &mut value_buf).unwrap();
+/// let _ = set_var(name, Some(value));
+/// ```
+#[poly]
+pub fn set_var(name: &WideStr, value: Option<&WideStr>) -> SysResult<()> {
+    let set_variable = handle::symbol::<SetEnvironmentVariableWFn>(c"SetEnvironmentVariableW")?;
+    let value_ptr = value.map_or(core::ptr::null(), |value| value.as_slice().as_ptr());
+    // SAFETY: `name` 与 `value` 均为 NUL 结尾 UTF-16 字符串，调用期间有效；
+    // `value_ptr` 为空表示删除变量。返回 0 表示失败。
+    let ok = unsafe { set_variable(name.as_slice().as_ptr(), value_ptr) };
+    if ok == 0 {
+        return Err(handle::call_error(
+            handle::last_error()?,
+            "SetEnvironmentVariableW failed",
+        ));
+    }
+    Ok(())
+}
+
+/// 删除当前进程的环境变量（`SetEnvironmentVariableW` + 空值指针）。
+///
+/// 变量不存在时也返回成功。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"env"` 特性。
+///
+/// # Errors
+///
+/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`]；
+/// - 名称无效或系统拒绝修改时返回 [`ErrType::SysCallRet`]（Win32 错误码）。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::win::env::remove_var;
+/// use lib_unknown_sys::os::win::path::WideStr;
+///
+/// let mut buf = [0u16; 32];
+/// let name = WideStr::from_utf8("LIB_UNKNOWN_EXAMPLE", &mut buf).unwrap();
+/// let _ = remove_var(name);
+/// ```
+#[poly]
+pub fn remove_var(name: &WideStr) -> SysResult<()> {
+    set_var(name, None)
+}
 
 /// 按名称查找环境变量；`name` 必须是 NUL 结尾 UTF-16。返回不含 NUL 的值。
 pub(crate) fn var(name: &[u16]) -> SysResult<Option<Vec<u16>>> {

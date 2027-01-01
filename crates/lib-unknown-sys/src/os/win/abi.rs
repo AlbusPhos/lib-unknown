@@ -269,6 +269,12 @@ pub type GetCurrentThreadIdFn = unsafe extern "system" fn() -> u32;
 pub type GetEnvironmentVariableWFn =
     unsafe extern "system" fn(name: *const u16, buffer: *mut u16, size: u32) -> u32;
 
+/// `SetEnvironmentVariableW` 的函数指针类型。
+///
+/// `value` 为空指针表示删除该环境变量，否则设置为指向的 NUL 结尾 UTF-16 字符串。
+pub type SetEnvironmentVariableWFn =
+    unsafe extern "system" fn(name: *const u16, value: *const u16) -> i32;
+
 /// `GetEnvironmentStringsW` 的函数指针类型。
 pub type GetEnvironmentStringsWFn = unsafe extern "system" fn() -> *mut u16;
 

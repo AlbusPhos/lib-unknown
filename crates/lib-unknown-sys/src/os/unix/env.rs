@@ -1,13 +1,129 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Unix 环境变量与命令行参数（crate 内部使用）。
+//! Unix 环境变量与命令行参数。
 //!
-//! `environ`（macOS 优先 `_NSGetEnviron`）与 macOS 的 `_NSGetArgc` /
-//! `_NSGetArgv` 均通过 [`crate::resolve`] 零导入解析，不声明
-//! `unsafe extern "C"` 数据/函数符号。
+//! - [`setenv`] / [`unsetenv`]：修改当前进程的环境变量（经 `resolve_now` 解析
+//!   libc / libSystem 导出，零导入）；
+//! - 其余读取实现（`environ` / `_NSGetEnviron`、macOS 的 `_NSGetArgc` /
+//!   `_NSGetArgv`）为 crate 内部使用，同样不声明 `unsafe extern "C"` 符号。
+//!
+//! 需要启用 `"env"` 特性。
 
 use crate::resolve::resolve_now;
-use core::ffi::{CStr, c_char};
+use core::ffi::{CStr, c_char, c_int};
+use lib_unknown_errors::{ErrType, Error};
+
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
+
+/// 错误来源模块名（编译期编码），写入 [`lib_unknown_errors::Error`]。
+const MODULE: &[u8] = lib_unknown_errors::enc_str!("os::unix::env");
+
+type SetenvFn = unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> c_int;
+type UnsetenvFn = unsafe extern "C" fn(*const c_char) -> c_int;
+
+fn resolve_error(name: &str) -> Error {
+    Error::new(MODULE, ErrType::Other)
+        .with_fmt_context(core::format_args!("failed to resolve libc export `{name}`"))
+}
+
+fn call_error() -> Error {
+    let code = crate::os::unix::errno::current_errno();
+    Error::new(MODULE, ErrType::SysCallRet(code as isize))
+}
+
+/// 设置环境变量（`setenv`）。
+///
+/// `name`、`value` 为 NUL 结尾 C 字符串；`overwrite` 为 `false` 时仅在变量尚不
+/// 存在时设置，为 `true` 时覆盖已有值。`name` 为空或包含 `=` 时由 libc 返回
+/// `EINVAL`（本函数对空名称提前返回 [`ErrType::InvalidArg`]）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"env"` 特性。
+///
+/// # Safety
+///
+/// 修改进程全局环境会与以下操作竞争数据：其他线程调用 [`crate::env::var`] /
+/// [`crate::env::vars`]、`std::env`、C 的 `getenv` / `setenv` / `unsetenv` 或
+/// 直接遍历 `environ`。POSIX 不保证这些操作在并发修改时安全；调用方必须自行
+/// 保证调用及之后的相关访问均为串行（或处于单线程阶段）。
+///
+/// # Errors
+///
+/// - 解析不到 libc/libSystem 的 `setenv` 时返回 [`ErrType::Other`]；
+/// - `name` 为空时返回 [`ErrType::InvalidArg`]；
+/// - 名称含 `=`、内存不足或其它系统错误时返回 [`ErrType::SysCallRet`]（内核/errno）。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::env::setenv;
+///
+/// // SAFETY: 示例假设调用期间没有其他线程访问环境变量。
+/// let _ = unsafe { setenv(c"LIB_UNKNOWN_EXAMPLE", c"1", true) };
+/// ```
+#[poly]
+pub unsafe fn setenv(name: &CStr, value: &CStr, overwrite: bool) -> crate::os::unix::SysResult {
+    if name.to_bytes().is_empty() {
+        return Err(Error::new(MODULE, ErrType::InvalidArg));
+    }
+    // SAFETY: 解析到的符号为 libc/libSystem 的 `setenv`，与 `SetenvFn` 的 ABI 一致。
+    let function =
+        unsafe { resolve_now::<SetenvFn>(c"setenv") }.ok_or_else(|| resolve_error("setenv"))?;
+    // SAFETY: `name` 与 `value` 均为有效 NUL 结尾 `CStr`；`overwrite` 按 0/1
+    // 传入。并发修改环境变量的安全契约由本函数的 `# Safety` 规定。
+    let result = unsafe { function(name.as_ptr(), value.as_ptr(), i32::from(overwrite)) };
+    if result != 0 {
+        return Err(call_error());
+    }
+    Ok(())
+}
+
+/// 删除环境变量（`unsetenv`）。
+///
+/// 变量不存在时成功返回 `Ok(())`；`name` 为空时 POSIX 返回 `EINVAL`（本函数
+/// 提前返回 [`ErrType::InvalidArg`]）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"env"` 特性。
+///
+/// # Safety
+///
+/// 与 [`setenv`] 相同：修改进程全局环境不得与其他线程的环境变量读取或修改
+/// 并发；调用方必须保证访问串行。
+///
+/// # Errors
+///
+/// - 解析不到 libc/libSystem 的 `unsetenv` 时返回 [`ErrType::Other`]；
+/// - `name` 为空时返回 [`ErrType::InvalidArg`]；
+/// - 名称含 `=` 或其它系统错误时返回 [`ErrType::SysCallRet`]（errno）。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::env::unsetenv;
+///
+/// // SAFETY: 示例假设调用期间没有其他线程访问环境变量。
+/// let _ = unsafe { unsetenv(c"LIB_UNKNOWN_EXAMPLE") };
+/// ```
+#[poly]
+pub unsafe fn unsetenv(name: &CStr) -> crate::os::unix::SysResult {
+    if name.to_bytes().is_empty() {
+        return Err(Error::new(MODULE, ErrType::InvalidArg));
+    }
+    // SAFETY: 解析到的符号为 libc/libSystem 的 `unsetenv`，与 `UnsetenvFn` 的 ABI 一致。
+    let function = unsafe { resolve_now::<UnsetenvFn>(c"unsetenv") }
+        .ok_or_else(|| resolve_error("unsetenv"))?;
+    // SAFETY: `name` 为有效 NUL 结尾 `CStr`；并发修改环境变量的安全契约由本
+    // 函数的 `# Safety` 规定。
+    let result = unsafe { function(name.as_ptr()) };
+    if result != 0 {
+        return Err(call_error());
+    }
+    Ok(())
+}
 
 /// `environ` 数据符号的地址类型（`char ***`）。
 type EnvironAddress = *mut *mut *mut c_char;

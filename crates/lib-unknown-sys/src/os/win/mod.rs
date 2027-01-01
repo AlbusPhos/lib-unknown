@@ -7,6 +7,7 @@
 //!
 //! - `abi`：Win32 函数指针类型；
 //! - `device`：`DeviceIoControl` 原语；
+//! - `env`：环境变量读取与修改（需启用 `"env"` 特性）；
 //! - `error`：常用 Win32 / WinSock 错误码；
 //! - `handle`：句柄类型、标准句柄获取与 `ReadFile` / `WriteFile` /
 //!   `FlushFileBuffers` / `GetLastError` 封装；
@@ -24,7 +25,7 @@ pub mod device;
 #[cfg(feature = "fs")]
 pub(crate) mod dir;
 #[cfg(feature = "env")]
-pub(crate) mod env;
+pub mod env;
 pub mod error;
 #[cfg(feature = "fs")]
 pub(crate) mod file;

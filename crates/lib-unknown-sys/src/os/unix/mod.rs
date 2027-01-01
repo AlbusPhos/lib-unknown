@@ -5,6 +5,7 @@
 //! 本模块在 [`crate::syscall`] 的裸汇编接口之上补齐 errno 映射，并按语义拆分为：
 //!
 //! - [`abi`]：动态加载器 C ABI 的函数指针类型与标志位；
+//! - [`mod@env`]：环境变量读取与修改（需启用 `"env"` 特性）；
 //! - [`errno`]：[`SysResult`] 与原始返回值映射；
 //! - [`fd`]：文件描述符读写、关闭与定位；
 //! - [`fs`]：路径打开；
@@ -25,7 +26,7 @@ pub mod abi;
 #[cfg(feature = "fs")]
 pub(crate) mod dir;
 #[cfg(feature = "env")]
-pub(crate) mod env;
+pub mod env;
 pub mod errno;
 pub mod fd;
 pub mod fs;

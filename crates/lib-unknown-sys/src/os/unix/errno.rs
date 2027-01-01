@@ -61,7 +61,11 @@ pub(crate) fn as_ptr(ret: isize) -> SysResult<*mut u8> {
 ///
 /// 通过 [`crate::resolve`] 零导入解析 `__errno_location`（Linux / Android）或
 /// `__error`（macOS），不链接 libc 的 `errno` 符号。
-#[cfg(any(all(feature = "fs", feature = "alloc"), target_os = "macos"))]
+#[cfg(any(
+    all(feature = "fs", feature = "alloc"),
+    feature = "env",
+    target_os = "macos"
+))]
 pub(crate) fn current_errno() -> i32 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     type ErrnoFn = unsafe extern "C" fn() -> *mut core::ffi::c_int;

@@ -4,18 +4,21 @@
 //!
 //! - [`args`]：命令行参数；
 //! - [`vars`]：全部环境变量；
-//! - [`var`]：按名称查找环境变量。
+//! - [`var`]：按名称查找环境变量；
+//! - [`set_var`] / [`remove_var`]：设置或删除当前进程的环境变量（`unsafe`）。
 //!
-//! Unix 通过 `environ`（macOS 优先 `_NSGetEnviron`）读取，命令行参数在 macOS
-//! 另有 `_NSGetArgv`；Windows 通过
-//! `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `GetCommandLineW`
-//! 读取，全部经 [`crate::resolve`] 零导入解析。
+//! Unix 读取通过 `environ`（macOS 优先 `_NSGetEnviron`），修改通过 libc 的
+//! `setenv` / `unsetenv`；命令行参数在 macOS 另有 `_NSGetArgv`。Windows 通过
+//! `GetEnvironmentStringsW` / `GetEnvironmentVariableW` / `SetEnvironmentVariableW` /
+//! `GetCommandLineW` 读写，全部经 [`crate::resolve`] 零导入解析。
 //!
 //! # 并发注意
 //!
-//! Unix 的 `setenv` / `unsetenv` 不保证线程安全；在调用 [`vars`] / [`var`] 期间
-//! 由其他线程修改环境变量属于数据竞争。Windows 的 `GetEnvironmentStringsW`
-//! 返回的是快照，不受影响。调用方需自行保证 Unix 侧的并发安全。
+//! Unix 的 `setenv` / `unsetenv` 不保证线程安全；与其他线程读取 `environ`
+//! （[`vars`] / [`var`] / C `getenv` / `std::env`）或修改环境变量并发属于数据
+//! 竞争，因此 [`set_var`] / [`remove_var`] 为 `unsafe fn`，调用方需保证访问串行。
+//! Windows 的 `GetEnvironmentStringsW` 返回快照，但设置/删除同样修改进程全局
+//! 环境；本库同样将写操作标为 `unsafe` 以统一多平台约束。
 //!
 //! # Feature flags
 //!
@@ -69,6 +72,89 @@ pub fn vars() -> io::Result<Vec<(String, String)>> {
 /// - 值不是合法 Unicode 时返回 [`io::ErrorKind::InvalidData`]。
 pub fn var(name: &str) -> io::Result<Option<String>> {
     imp::var(name)
+}
+
+/// 设置当前进程的环境变量；已存在时覆盖其值。
+///
+/// `name` 不能为空，不能包含 NUL 或 `=`；`value` 不能包含 NUL。
+///
+/// # Safety
+///
+/// 修改进程全局环境不是线程安全的：调用方必须保证调用期间没有其他线程并发
+/// 读取或修改环境变量（包括 [`var`] / [`vars`]、`std::env`、C `getenv` /
+/// `setenv` / `unsetenv` 以及直接遍历 `environ`）。Python/OpenSSL 等 C 库可能
+/// 缓存环境查询结果，调用方需同时确认相关库的约束。
+///
+/// # Errors
+///
+/// - 名称或值非法（空名称、包含 NUL，或名称包含 `=`）时返回
+///   [`io::ErrorKind::InvalidInput`]；
+/// - 平台设置失败（权限/内存不足/系统限制）时返回对应 OS 错误码的 [`io::Error`]；
+/// - 无法解析底层接口时返回 [`io::ErrorKind::Other`]。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::env;
+///
+/// // SAFETY: 示例假设当前处于没有其他线程访问环境变量的阶段。
+/// unsafe {
+///     env::set_var("LIB_UNKNOWN_EXAMPLE", "1").unwrap();
+/// }
+/// ```
+pub unsafe fn set_var(name: &str, value: &str) -> io::Result<()> {
+    validate_name(name)?;
+    validate_value(value)?;
+    imp::set_var(name, value)
+}
+
+/// 删除当前进程的环境变量；变量不存在时返回成功。
+///
+/// `name` 不能为空，不能包含 NUL 或 `=`。
+///
+/// # Safety
+///
+/// 与 [`set_var`] 相同：修改进程全局环境必须与其他线程的环境访问串行，调用方
+/// 需保证没有并发读取或修改环境变量的线程/库调用。
+///
+/// # Errors
+///
+/// - 名称为空、包含 NUL 或 `=` 时返回 [`io::ErrorKind::InvalidInput`]；
+/// - 平台删除失败时返回对应 OS 错误码的 [`io::Error`]；
+/// - 无法解析底层接口时返回 [`io::ErrorKind::Other`]。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::env;
+///
+/// // SAFETY: 示例假设当前处于没有其他线程访问环境变量的阶段。
+/// unsafe {
+///     env::remove_var("LIB_UNKNOWN_EXAMPLE").unwrap();
+/// }
+/// ```
+pub unsafe fn remove_var(name: &str) -> io::Result<()> {
+    validate_name(name)?;
+    imp::remove_var(name)
+}
+
+fn validate_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name.as_bytes().contains(&0) || name.as_bytes().contains(&b'=') {
+        return Err(invalid_input());
+    }
+    Ok(())
+}
+
+fn validate_value(value: &str) -> io::Result<()> {
+    if value.as_bytes().contains(&0) {
+        return Err(invalid_input());
+    }
+    Ok(())
+}
+
+/// 构造统一的无/非法输入错误。
+fn invalid_input() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput)
 }
 
 /// 把非 UTF-8 内容转换为统一的无效数据错误。
@@ -199,8 +285,9 @@ fn parse_proc_cmdline(data: &[u8]) -> io::Result<Vec<String>> {
 
 #[cfg(unix)]
 mod imp {
-    use super::{String, Vec, invalid_data, io};
+    use super::{String, Vec, invalid_data, invalid_input, io};
     use crate::os::unix::env as raw_env;
+    use alloc::ffi::CString;
     use core::ffi::CStr;
 
     pub(super) fn var(name: &str) -> io::Result<Option<String>> {
@@ -215,6 +302,19 @@ mod imp {
             Some(None) => Ok(None),
             None => Err(io::Error::new(io::ErrorKind::Unsupported)),
         }
+    }
+
+    pub(super) fn set_var(name: &str, value: &str) -> io::Result<()> {
+        let name = CString::new(name).map_err(|_| invalid_input())?;
+        let value = CString::new(value).map_err(|_| invalid_input())?;
+        // SAFETY: 调用方通过 `env::set_var` 的 `# Safety` 契约保证没有并发环境访问。
+        unsafe { raw_env::setenv(&name, &value, true) }.map_err(io::Error::from)
+    }
+
+    pub(super) fn remove_var(name: &str) -> io::Result<()> {
+        let name = CString::new(name).map_err(|_| invalid_input())?;
+        // SAFETY: 调用方通过 `env::remove_var` 的 `# Safety` 契约保证没有并发环境访问。
+        unsafe { raw_env::unsetenv(&name) }.map_err(io::Error::from)
     }
 
     pub(super) fn vars() -> io::Result<Vec<(String, String)>> {
@@ -298,8 +398,33 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::{String, Vec, invalid_data, io, parse_windows_command_line};
+    use super::{String, Vec, invalid_data, invalid_input, io, parse_windows_command_line};
     use crate::os::win::env as raw_env;
+    use crate::os::win::path::WideStr;
+
+    fn encode_nul(text: &str) -> Vec<u16> {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.push(0);
+        units
+    }
+
+    fn as_wide(units: &[u16]) -> io::Result<&WideStr> {
+        WideStr::from_slice_with_nul(units).ok_or_else(invalid_input)
+    }
+
+    pub(super) fn set_var(name: &str, value: &str) -> io::Result<()> {
+        let name_units = encode_nul(name);
+        let value_units = encode_nul(value);
+        let name = as_wide(&name_units)?;
+        let value = as_wide(&value_units)?;
+        raw_env::set_var(name, Some(value)).map_err(io::Error::from)
+    }
+
+    pub(super) fn remove_var(name: &str) -> io::Result<()> {
+        let name_units = encode_nul(name);
+        let name = as_wide(&name_units)?;
+        raw_env::remove_var(name).map_err(io::Error::from)
+    }
 
     pub(super) fn var(name: &str) -> io::Result<Option<String>> {
         if name.is_empty() {
