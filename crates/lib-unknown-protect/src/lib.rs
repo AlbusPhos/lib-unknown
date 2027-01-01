@@ -168,7 +168,7 @@ compile_error!(
 ))]
 pub use detect::run as detect;
 
-/// 与 [`detect`] 组合的全局运行时锁。
+/// 与 [`mod@detect`] 组合的全局运行时锁。
 ///
 /// 这是 [`runtime_lock::RUNTIME_LOCK`] 的 crate 根便捷重导出，
 /// 仅在启用 `protect-runtime-lock`、目标支持 64 位原子操作且启用任一
