@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `env` 高层模块测试：命令行参数与环境变量。
 
 #![cfg(all(feature = "sys-env", feature = "alloc", any(unix, windows)))]

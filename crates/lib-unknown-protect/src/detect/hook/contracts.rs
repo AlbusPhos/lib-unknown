@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 跨模块共享类型、读取接口与单探针扫描结果收尾规则。
 
 #![allow(dead_code, missing_docs)]

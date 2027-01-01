@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! macOS 平台虚拟化信号探针。
 //!
 //! 通过已加载镜像解析 `sysctlbyname`，以只读方式查询 `kern.hv_vmm_present`

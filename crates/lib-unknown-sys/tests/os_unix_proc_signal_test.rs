@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix` 进程与信号掩码封装测试。
 //!
 //! 覆盖 `process::{kill, getppid, getuid, geteuid, getgid, getegid, sched_yield}`、

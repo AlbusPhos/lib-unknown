@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `/proc/self/maps` 解析与 Android 映射特征分类。
 
 use alloc::string::String;

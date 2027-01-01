@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 测试用临时文件/目录夹具与路径辅助。
 
 #![allow(dead_code)]

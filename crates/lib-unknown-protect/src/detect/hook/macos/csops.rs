@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `csops(CS_OPS_STATUS)` 代码签名状态探针。
 //!
 //! 纯函数 [`csops_verdict`] 根据 status 标志位判定：`CS_DEBUGGED` 置位表示

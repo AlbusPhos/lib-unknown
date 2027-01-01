@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 反调试探针。
 //!
 //! 函数通过零导入的 `resolve` 从已加载模块解析 Win32 / NT 导出，

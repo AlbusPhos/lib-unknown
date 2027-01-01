@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 运行时检测探针分组。
 //!
 //! 各子模块按 Cargo 特性独立编译：

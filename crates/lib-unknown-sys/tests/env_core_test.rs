@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `env` 零分配核心接口测试（不要求启用 `alloc` 特性）。
 
 #![cfg(all(feature = "sys-env", any(unix, windows)))]

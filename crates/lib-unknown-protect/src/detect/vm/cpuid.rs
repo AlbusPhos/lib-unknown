@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! x86/x86_64 CPUID hypervisor 探针。
 
 use lib_unknown_polymorphism::poly;

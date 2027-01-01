@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::macos` 高层封装测试（macOS）。
 //!
 //! 在真实 macOS 进程内验证 `sysctl` / `sysctlbyname`、Mach `task_info` 与

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows ACPI OEM ID / Table ID 探针。
 //!
 //! 通过 `kernel32!GetSystemFirmwareTable('ACPI', table_id)` 只读读取多张原始

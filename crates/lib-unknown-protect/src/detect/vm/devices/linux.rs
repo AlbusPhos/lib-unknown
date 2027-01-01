@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux / Android PCI sysfs 探针。
 //!
 //! 枚举 `/sys/bus/pci/devices/*` 下的设备目录，读取 `vendor` 与 `device`

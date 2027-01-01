@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Android 运行时 hook 探针（`named_pages`、`maps_features`、`plt_got`）。
 
 mod maps;

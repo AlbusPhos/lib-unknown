@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::win::module` 与 `os::win::process` 封装测试（仅 Windows）。
 
 #![cfg(all(windows, feature = "sys-win"))]

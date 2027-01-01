@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 各 `resolve` 集成测试共享的工具函数：地址获取、loader 对拍、errno 读取、
 //! 临时路径与 `sockaddr_in` 构造。
 //!

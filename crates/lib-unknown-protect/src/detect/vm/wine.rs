@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Wine 兼容层专项探针。
 //!
 //! Wine 的 `ntdll.dll` 与 `kernel32.dll` 导出若干非 Windows 标准接口

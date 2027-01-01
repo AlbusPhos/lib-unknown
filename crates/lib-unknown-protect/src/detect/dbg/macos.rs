@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! macOS 反调试探针。
 //!
 //! 通过 `sysctl(KERN_PROC_PID)` 读取 `kinfo_proc.p_flag` 的 `P_TRACED` 位，

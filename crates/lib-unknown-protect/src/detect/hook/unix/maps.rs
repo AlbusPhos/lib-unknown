@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `/proc/self/maps` 解析与映射异常探针。
 
 #![allow(dead_code)]

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! x86_64 BT 家族未定义标志行为指纹探针。
 
 use lib_unknown_polymorphism::poly;

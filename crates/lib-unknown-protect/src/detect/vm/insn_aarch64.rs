@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! AArch64 指令语义探针。
 
 #[cfg(all(

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows EAT / IAT 表校验探针。
 
 #![allow(dead_code)]

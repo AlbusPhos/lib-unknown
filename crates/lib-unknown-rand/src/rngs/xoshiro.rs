@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // src/rand/xoshiro.rs
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;

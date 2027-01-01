@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::macos::mach_exc` 低层 Mach 异常/端口原语测试（macOS）。
 //!
 //! 在真实 macOS 进程内验证 Mach trap、端口分配/释放、`mach_msg` 基础消息往返

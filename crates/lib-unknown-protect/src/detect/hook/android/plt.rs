@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Android PLT/GOT 三重校验。
 
 use lib_unknown_hide::hide_bytes;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // crates/lib-unknown-opaque/src/calc/fast.rs
 use crate::utils::{fib_u64, gcd_u32, gcd_u64, isqrt, mask_and_verify::mask};
 use core::hint::black_box;

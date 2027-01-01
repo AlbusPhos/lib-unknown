@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::module` 动态加载封装测试。
 //!
 //! 覆盖 `dlopen` / `dlsym` / `dlclose` 的零导入实现、主程序句柄与系统库加载、

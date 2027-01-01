@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // src/crypto/core/inv_mul.rs
 //! 定宽模乘逆元：对奇数 `m` 计算 `m⁻¹ mod 2^BITS`，供整数混合与分组密码轮函数使用。
 //!

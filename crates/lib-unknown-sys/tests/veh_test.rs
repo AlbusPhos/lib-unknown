@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::win::veh` 低层 VEH 封装测试（Windows x86_64 / x86 / aarch64）。
 //!
 //! 通过动态编译的小进程验证真实非法指令异常经 VEH 回调后修改上下文继续执行；

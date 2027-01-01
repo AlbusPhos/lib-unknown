@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! dyld 镜像路径过滤（纯字节逻辑）。
 //!
 //! 枚举由 macOS 侧通过 `_dyld_image_count` / `_dyld_get_image_header` /

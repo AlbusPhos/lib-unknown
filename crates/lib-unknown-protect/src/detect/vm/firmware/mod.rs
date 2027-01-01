@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 固件 / 平台标识探针。
 
 #[allow(unused_imports)]

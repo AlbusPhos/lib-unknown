@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! trampoline 尾部回跳验证与误命中抑制。
 
 use lib_unknown_polymorphism::poly;

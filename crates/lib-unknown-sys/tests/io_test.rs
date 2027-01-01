@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `io` 高层模块测试。
 //!
 //! - 进程内用例：trait 默认实现、错误模型与标准流句柄；

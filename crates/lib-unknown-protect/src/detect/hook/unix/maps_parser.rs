@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `/proc/self/maps` 与 `smaps` 共用的单行解析与字节解析原语。
 
 use alloc::vec::Vec;

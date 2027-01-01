@@ -12,9 +12,12 @@
 2. **Workspace 分层原则**：
    - 新功能先放入对应职责的独立子 crate，再由门面 crate [`lib-unknown`](crates/lib-unknown) 按细粒度 feature 重导出；
    - 新增或变更公开 feature 时，需同时核对子 crate、`lib-unknown` 门面、根 `README.md` 与对应子 crate `README.md`。
-3. **编译期多态与可复现约束**：
-   - 新增项目必须引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)，并在每个非测试生产函数（trait 声明除外）添加 `#[poly]`；`#[test]` 函数按仓库既有约定不标注 `#[poly]`。在 crate 根调用 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化时触发 Cargo 重编译。
+3. **编译期多态与可复现约束（收窄后的最小要求）**：
+   - **`#[poly]` 适用范围**：仅要求承担安全/混淆/对抗职责或位于导出边界的非测试生产函数标注 `#[poly]`（同一函数最多标注一次），并优先引入[lib-unknown-polymorphism](crates/lib-unknown-polymorphism)。`#[test]` 函数不标注 `#[poly]`。
+   - **豁免**：以下函数与 `#[poly]` 的随机 `#[inline]`/`#[cold]` 语义冲突或属于确定性边界，明确豁免：trait 声明；`#[naked]`；`#[no_mangle]` / `#[export_name]` 导出入口；`#[panic_handler]` / `#[global_allocator]` / `#[alloc_error_handler]`；固定 ABI 的 `extern "C"` 导出；已显式指定 `#[inline(always)]`/`#[inline(never)]` 且需要固定的函数；过程宏入口（`lib-unknown-polymorphism` 自身）；纯重导出、机械转发、极简访问器与测试辅助函数。豁免项可在 PR 说明或代码旁以 `// poly-exempt: <原因>` 标注。
+   - **`poly_track_env!()`**：仅当 crate 自身源码使用依赖编译期种子的宏（`#[poly]`、`#[poly_attr]`、`poly_branch!`、`const_random!` 等）时，才必须在 crate 根调用一次 `lib_unknown_polymorphism::poly_track_env!()`，保证 `POLY_SEED` 变化触发 Cargo 重编译；仅在调用点展开的宏定义或纯重导出 crate 可豁免。
    - 仓库不提供 `reproducible` Cargo feature；可复现构建仅通过设置 `POLY_SEED` 环境变量实现，新增 crate 也不得为可复现性添加 Cargo feature。
+   - 所有 `.rs` 源文件（含示例与测试）须在文件头包含 `// SPDX-License-Identifier: MPL-2.0`；CI 会执行专项检查。
 4. **开发依赖与发布顺序**：
    - 测试、示例或基准测试需要使用工作区内的随机数或编译测试工具时，在该 crate 的 `[dev-dependencies]` 中使用相对路径，按需选择特性；不要使用 `workspace = true` 继承带版本号的依赖，也不要为仅本地使用的开发依赖填写 `version`。
      ```toml

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // crates/lib-unknown-opaque/src/calc/heavy.rs
 
 use crate::utils::is_prime;

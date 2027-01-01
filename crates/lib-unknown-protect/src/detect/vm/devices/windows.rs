@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 虚拟 PCI 设备探针。
 //!
 //! 通过只读调用 CfgMgr32（`cfgmgr32.dll`）的 `CM_Get_Device_ID_List_SizeW` /

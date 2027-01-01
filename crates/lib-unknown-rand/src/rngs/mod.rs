@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 /// ChaCha 系（RFC 8439 核心，8/12/14/20 轮类型别名）。
 #[cfg(feature = "rand-chacha")]
 pub mod chacha;

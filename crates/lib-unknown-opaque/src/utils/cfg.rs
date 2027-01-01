@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 基于函数指针表跳转的抗优化分支分发宏。
 
 /// 抗优化的运行时 `if / else` 分发宏。

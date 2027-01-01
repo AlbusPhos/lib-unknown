@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `lib-unknown-opaque` 宏展开与校验验证示例。
 
 use lib_unknown_opaque::opaque_true;

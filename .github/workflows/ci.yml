@@ -31,6 +31,17 @@ jobs:
           key: msrv-1.92
       - name: rustfmt
         run: cargo fmt --all -- --check
+      - name: SPDX license headers
+        run: |
+          set -euo pipefail
+          missing=$(git ls-files '*.rs' | while IFS= read -r f; do
+            grep -q 'SPDX-License-Identifier: MPL-2.0' "$f" || echo "$f"
+          done)
+          if [ -n "$missing" ]; then
+            echo "::error::Missing SPDX-License-Identifier: MPL-2.0 in:"
+            echo "$missing"
+            exit 1
+          fi
       - name: clippy (workspace default)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: check (workspace, no default features)

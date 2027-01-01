@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 平台无关的字节读取、地址运算与 NOP 填充识别辅助。
 
 use lib_unknown_polymorphism::poly;

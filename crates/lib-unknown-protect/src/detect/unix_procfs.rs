@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 有界读取 `/proc` 等只读路径的原语。
 
 #![allow(dead_code)]
@@ -119,9 +121,9 @@ mod imp {
     use lib_unknown_errors::ErrType;
     use lib_unknown_polymorphism::poly;
     use lib_unknown_sys::os::unix::abi::AT_FDCWD;
-    use lib_unknown_sys::os::unix::fd::close;
     #[cfg(not(all(any(target_os = "linux", target_os = "android"), target_arch = "x86")))]
-    use lib_unknown_sys::os::unix::fd::{lseek, read};
+    use lib_unknown_sys::os::unix::fd::lseek;
+    use lib_unknown_sys::os::unix::fd::{close, read};
     use lib_unknown_sys::os::unix::fs::{open, readlinkat};
     use lib_unknown_sys::syscall::flags;
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 通用环境变量用户名 / 主机名特征探针。
 
 use lib_unknown_hide::hide_bytes;

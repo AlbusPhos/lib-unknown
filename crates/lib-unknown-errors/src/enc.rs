@@ -204,13 +204,6 @@ fn utf8_lossy_into(src: &[u8], dst: &mut [u8; MAX_DECODED_LEN]) -> usize {
     out
 }
 
-fn valid_utf8_prefix_len(bytes: &[u8]) -> usize {
-    match str::from_utf8(bytes) {
-        Ok(s) => s.len(),
-        Err(e) => e.valid_up_to(),
-    }
-}
-
 fn write_valid(valid: &str, f: &mut fmt::Formatter<'_>, debug_escape: bool) -> fmt::Result {
     if !debug_escape {
         return f.write_str(valid);

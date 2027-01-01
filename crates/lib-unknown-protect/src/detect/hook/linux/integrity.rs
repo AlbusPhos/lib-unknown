@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux / Android 函数序言与全可执行段完整性探针。
 
 #![allow(dead_code)]

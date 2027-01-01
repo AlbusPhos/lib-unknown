@@ -1402,6 +1402,7 @@ mod tests {
     #[test]
     fn zero_capacity_cstr_wipes_source_and_returns_error() {
         let mut src = [0xAAu8, 0, 0xBB];
+        // SAFETY: `src` 在调用期间有效、已初始化且独占访问。
         let res = unsafe { StackCStr::<0>::from_raw_parts_mut(src.as_mut_ptr(), src.len()) };
         let err = res.err().unwrap();
         assert_eq!(

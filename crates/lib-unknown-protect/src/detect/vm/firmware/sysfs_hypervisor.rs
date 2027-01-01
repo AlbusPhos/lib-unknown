@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux/Android `/sys/hypervisor/type` 探针。
 //!
 //! 以只读、低权限方式读取 `/sys/hypervisor/type`，判断内核是否暴露

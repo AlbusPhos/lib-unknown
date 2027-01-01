@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux / Android DMI 探针。
 //!
 //! 以只读、低权限方式读取 `/sys/class/dmi/id/` 下的 sysfs 文本字段，

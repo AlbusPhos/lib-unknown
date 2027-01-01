@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux smaps 私有页探针与共享的 maps / 内存读取辅助。
 
 #![allow(dead_code)]

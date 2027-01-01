@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 模块枚举、内存读取与 PE 文件读取适配。
 
 #![allow(dead_code)]

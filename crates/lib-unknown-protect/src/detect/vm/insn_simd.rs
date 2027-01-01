@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! x86_64 SIMD 语义探针。
 
 use lib_unknown_polymorphism::poly;

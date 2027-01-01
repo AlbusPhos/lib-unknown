@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 平台无关的 patch 形态分类、跳转链解析、框架签名与 trampoline 验证。
 //!
 //! 本模块为纯逻辑实现，不执行系统调用；所有输入均来自调用方提供的字节

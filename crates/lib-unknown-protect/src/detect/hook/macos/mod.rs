@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! macOS hook 探针（`__TEXT` 权限、dyld 镜像与 csops）。
 //!
 //! 仅在 macOS x86_64 / aarch64 编译并导出；其它目标不提供这些探针。

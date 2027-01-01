@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // crates/lib-unknown-opaque/src/calc/medium.rs
 use crate::utils::{isqrt, mask_and_verify::mask};
 use core::hint::black_box;

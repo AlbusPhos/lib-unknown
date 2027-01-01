@@ -197,6 +197,8 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
             // 任意位模式与全零均合法。
             let byte_ptr = black_box(ptr) as *mut u8;
             let byte_len = black_box(len) * core::mem::size_of::<T>();
+            // SAFETY: `ptr` 与 `len` 来自合法切片；`T` 为密封的原生整数类型，
+            // 任意位模式与全零均合法，`byte_len` 精确覆盖整个切片。
             unsafe {
                 for i in 0..byte_len {
                     core::ptr::write_volatile(byte_ptr.add(i), black_box(mask));

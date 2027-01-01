@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 11 `fothk`（Function Override Thunk）节合法性校验。
 //!
 //! Windows 11 24H2+ 系统镜像由新版 MSVC 链接器生成可执行的 `fothk` 节，

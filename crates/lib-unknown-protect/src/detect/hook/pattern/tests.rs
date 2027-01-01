@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `pattern` 模块的合成字节单元测试。
 
 use alloc::vec;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 不透明谓词核心算法层（按耗时分为 `fast`、`medium`、`heavy` 三级）。
 
 /// 低延迟不透明谓词（~10–120 ns）：适合高频热路径与循环内部。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::linux` 低层封装测试。
 //!
 //! 覆盖 epoll 的创建 / 注册 / 等待 / 修改 / 删除、事件结构 ABI 布局，

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! x86 / x86_64 入口 patch 形态分类。
 
 use lib_unknown_polymorphism::poly;

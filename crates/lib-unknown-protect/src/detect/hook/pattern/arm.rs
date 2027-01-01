@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! ARM64 / ARM / Thumb 入口跳转序列解码。
 
 use lib_unknown_polymorphism::poly;

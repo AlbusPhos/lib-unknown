@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 网络适配器 MAC OUI 辅助探针。
 //!
 //! 仅通过 `iphlpapi!GetAdaptersAddresses(AF_UNSPEC, flags=0)` 读取当前活动

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 磁盘字节视图的 PE32 / PE32+ 解析。
 //!
 //! 本模块只做平台无关的 PE32 / PE32+ 解析（合成字节可在 Linux 上单测），包括

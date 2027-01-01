@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // src/encoding/base64.rs
 
 #[allow(unused_imports)]

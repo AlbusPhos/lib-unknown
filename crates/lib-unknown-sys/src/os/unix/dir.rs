@@ -113,9 +113,9 @@ impl Dir {
     fn fill(&mut self) -> SysResult<bool> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            // SAFETY: `GETDENTS64` 为合法调用号；`buf` 在调用期间有效且可写，
-            // 长度如实传递；`fd` 为打开的目录描述符。
             loop {
+                // SAFETY: `GETDENTS64` 为合法调用号；`buf` 在调用期间有效且可写，
+                // 长度如实传递；`fd` 为打开的目录描述符。
                 let ret = unsafe {
                     crate::syscall::syscall3(
                         constants::GETDENTS64,
@@ -137,9 +137,9 @@ impl Dir {
         }
         #[cfg(target_os = "macos")]
         {
-            // SAFETY: `GETDIRENTRIES64` 为合法调用号；`buf` 在调用期间有效且可写，
-            // 长度如实传递；`base` 指向栈上的位置 cookie；`fd` 为打开的目录描述符。
             loop {
+                // SAFETY: `GETDIRENTRIES64` 为合法调用号；`buf` 在调用期间有效且可写，
+                // 长度如实传递；`base` 指向栈上的位置 cookie；`fd` 为打开的目录描述符。
                 let ret = unsafe {
                     crate::syscall::syscall4(
                         constants::GETDIRENTRIES64,

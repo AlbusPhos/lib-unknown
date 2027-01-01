@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 沙箱探针。
 //!
 //! 提供两个沙箱探针：

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! macOS 专有的 `resolve` 黑盒与真实环境执行验证。
 //!
 //! 覆盖：dyld 镜像枚举与 Mach-O 头交叉验证、`mach_absolute_time` /

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 基于 `ByteReader` 的跳转链跟随。
 
 use alloc::vec::Vec;

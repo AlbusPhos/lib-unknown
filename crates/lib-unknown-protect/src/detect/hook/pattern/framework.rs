@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Hook 框架签名匹配（保守的多级证据策略）。
 
 use alloc::vec::Vec;

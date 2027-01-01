@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::net` 与 `os::unix::poll` 低层封装测试。
 //!
 //! 覆盖 `socketpair`、`sendto`/`recvfrom`、`setsockopt`/`getsockopt`、

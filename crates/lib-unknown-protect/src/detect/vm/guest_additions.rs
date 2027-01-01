@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows Guest Additions 注册表与文件痕迹探针。
 //!
 //! 分为两个独立探针：一个只读检查精确服务/安装注册表键，另一个只读检查

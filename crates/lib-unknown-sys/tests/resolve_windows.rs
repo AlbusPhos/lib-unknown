@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 下 `resolve` 的黑盒与真实环境执行验证。
 //!
 //! 覆盖：与 `GetProcAddress` 对拍（含转发 / api-set）、PEB 模块归属、名称与类型边界、

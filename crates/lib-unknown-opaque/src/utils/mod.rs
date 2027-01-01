@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 不透明谓词辅助工具：数论原语、令牌掩码校验与抗优化分支分发。
 
 use core::hint::black_box;

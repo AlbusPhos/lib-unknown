@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 探针公共的无分配字节 / 宽字符串匹配与裁剪工具。
 
 #![allow(dead_code)]

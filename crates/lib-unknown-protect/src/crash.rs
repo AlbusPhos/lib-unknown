@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 内部崩溃处置路径，供 `runtime_lock::periodic_detect_with_crash` 在门禁未通过时调用。
 
 #[cfg(any(

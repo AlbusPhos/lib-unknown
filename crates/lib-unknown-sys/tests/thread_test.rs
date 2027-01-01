@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `thread` 高层模块测试。
 
 #![cfg(all(feature = "sys-thread", any(unix, windows)))]

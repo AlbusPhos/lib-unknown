@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! AArch64 Linux/Android 设备树 hypervisor 探针。
 //!
 //! 真实探针仅在 AArch64 小端 Linux / Android 上运行，使用只读、低权限方式

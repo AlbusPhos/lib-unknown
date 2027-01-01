@@ -1,5 +1,7 @@
 # lib-unknown-seed
 
+> **aarch64 TRNG**：硬件 `RNDR` 仅在编译期启用 `+rand`（`-C target-feature=+rand`）时使用；未启用时 `trng()` 返回 `None`，随机源回退到计时器/其它熵源，不会在旧内核或裸机上读取 ID 寄存器。
+
 > **Runtime entropy sources for lib-unknown.**
 
 [![Crates.io](https://img.shields.io/crates/v/lib-unknown-seed?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-seed)

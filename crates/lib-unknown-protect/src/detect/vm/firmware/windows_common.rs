@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 固件表（`GetSystemFirmwareTable`）读取与 ACPI 公共校验辅助。
 //!
 //! 仅用于 Windows 固件探针内部：统一按需解析 `kernel32!GetSystemFirmwareTable`，

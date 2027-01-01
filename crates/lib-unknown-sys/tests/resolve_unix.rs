@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! POSIX（Linux / Android / macOS）下 `resolve` 的黑盒与真实环境执行验证。
 //!
 //! 覆盖：与系统动态加载器对拍（`dlsym` / `dladdr`）、名称与类型边界、32 槽 LRU

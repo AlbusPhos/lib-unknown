@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `time` 高层模块测试：单调时钟、墙钟、算术与 fs 时间戳。
 
 #![cfg(all(feature = "sys-time", any(unix, windows)))]

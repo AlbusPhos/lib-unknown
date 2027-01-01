@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::signal` 低层信号封装测试。
 //!
 //! 通过动态编译的小进程验证真实 `SIGILL` 捕获与 `ucontext_t` 修改后恢复执行；

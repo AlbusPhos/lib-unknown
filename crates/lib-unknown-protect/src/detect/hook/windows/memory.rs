@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 私有可执行页与可执行节完整性探针。
 
 #![allow(dead_code)]

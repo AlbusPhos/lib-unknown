@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 有界只读 procfs 访问与自身路径辅助。
 
 use alloc::string::String;

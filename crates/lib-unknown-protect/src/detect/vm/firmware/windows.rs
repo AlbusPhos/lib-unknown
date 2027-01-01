@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows SMBIOS 探针。
 //!
 //! 以只读、低权限方式调用 `kernel32` 的 `GetSystemFirmwareTable('RSMB', 0, ...)`

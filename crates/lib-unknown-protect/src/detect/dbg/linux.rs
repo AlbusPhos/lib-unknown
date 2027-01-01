@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux / Android 反调试探针。
 //!
 //! 通过裸系统调用读取 `/proc/self/*` 并与注入框架痕迹比对；

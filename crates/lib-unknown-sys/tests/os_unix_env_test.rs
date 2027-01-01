@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::env` 底层环境变量修改封装测试。
 
 #![cfg(all(

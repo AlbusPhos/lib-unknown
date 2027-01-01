@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Linux / Android ELF GOT/PLT 槽校验探针。
 
 #![allow(dead_code)]

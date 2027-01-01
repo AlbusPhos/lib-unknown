@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 运行时 hook 与完整性探针。
 //!
 //! 所有探针均独立返回 `Option<u64>`：`Some(token)` 为 `lib-unknown-opaque` 的不透明

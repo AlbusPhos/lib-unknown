@@ -705,10 +705,7 @@ fn remove_dir_all_impl(path: &Path) -> io::Result<()> {
 fn remove_dir_contents_unix(mut dir: raw_dir::Dir) -> io::Result<()> {
     const NAME_BUF: usize = 256; // NAME_MAX(255) + NUL
 
-    loop {
-        let Some(entry) = dir.next()? else {
-            break;
-        };
+    while let Some(entry) = dir.next()? {
         let name_len = entry.name.to_bytes().len();
         if name_len >= NAME_BUF {
             return Err(io::Error::new(io::ErrorKind::InvalidFilename));
@@ -826,7 +823,7 @@ fn join_child<'a>(
 ///
 /// # Same-file behavior
 ///
-/// 与当前 Rust 标准库 [`std::fs::copy`] 一致：若 `from` 与 `to` 指向同一文件
+/// 与当前 Rust 标准库 `std::fs::copy` 一致：若 `from` 与 `to` 指向同一文件
 /// （同一路径、硬链接或指向源的符号链接），目标会先被截断，通常返回 `Ok(0)`
 /// 且源文件内容被清空；调用方需自行避免此类同文件复制。
 pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {

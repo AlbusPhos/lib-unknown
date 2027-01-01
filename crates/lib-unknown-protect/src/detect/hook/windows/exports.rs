@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows ntdll stub、导出序言与调试 API 完整性探针。
 
 #![allow(dead_code)]

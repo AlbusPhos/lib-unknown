@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 虚拟化、模拟执行与 Windows 硬件编码器探针。
 //!
 //! 除 Windows 独有的 `wmf::check`（会初始化 COM / Media Foundation 并在用户

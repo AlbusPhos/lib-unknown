@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Windows 卷/驱动器辅助探针：VirtualBox 共享文件夹与 Guest Additions ISO 卷标。
 //!
 //! 仅使用 `kernel32` 的 `GetLogicalDriveStringsW` / `GetDriveTypeW` /

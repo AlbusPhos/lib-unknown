@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! 不透明谓词令牌掩码生成与验证分发原语。
 
 use crate::cfg_match;

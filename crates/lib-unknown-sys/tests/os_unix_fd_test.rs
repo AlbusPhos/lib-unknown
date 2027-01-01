@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::fd` 低层文件描述符控制封装测试。
 //!
 //! 覆盖管道创建与读写、`fcntl` 描述符/状态标志、`pread` / `pwrite` 定位读写、

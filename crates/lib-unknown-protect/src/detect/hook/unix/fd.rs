@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `/proc/self/fd` 痕迹扫描探针。
 
 #![allow(dead_code)]

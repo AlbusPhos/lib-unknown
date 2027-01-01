@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! `os::unix::fs` 与 `os::unix::mm` 低层封装测试。
 //!
 //! 覆盖路径查询 / 切换、访问检查、目录与文件生命周期，以及 `madvise`、
