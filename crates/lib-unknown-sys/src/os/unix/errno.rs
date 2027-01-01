@@ -56,14 +56,15 @@ pub(crate) fn as_ptr(ret: isize) -> SysResult<*mut u8> {
 
 /// 读取当前线程的 errno（用于 `realpath` 等 libc 函数失败后的错误映射）。
 ///
-/// 仅用于错误映射：`fs::canonicalize`（`"fs"` + `"alloc"`）以及 macOS
-/// `signal` / `thread::sleep` 的 libSystem 调用失败路径。
+/// 仅用于错误映射：`fs::canonicalize`（`"fs"` + `"alloc"`）、`"heap"` 的
+/// 堆函数失败路径以及 macOS `signal` / `thread::sleep` 的 libSystem 调用失败路径。
 ///
 /// 通过 [`crate::resolve`] 零导入解析 `__errno_location`（Linux / Android）或
 /// `__error`（macOS），不链接 libc 的 `errno` 符号。
 #[cfg(any(
     all(feature = "fs", feature = "alloc"),
     feature = "env",
+    feature = "heap",
     target_os = "macos"
 ))]
 pub(crate) fn current_errno() -> i32 {

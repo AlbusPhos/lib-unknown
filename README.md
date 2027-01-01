@@ -169,7 +169,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 且启用 `rand-cwg` 时默认每线程 `Cwg128x64` 取数，否则回退原子 `SplitMix64`） |
-| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存/环境控制、Unix `dlopen`/`dlsym`/`dlclose`、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`） |
+| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存/环境控制、Unix `dlopen`/`dlsym`/`dlclose`、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`、可选 `heap` 全局分配器适配器：`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 与 libc/Win32 堆原语） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241`（5 字节滑窗 + 四分位 2 位量化）、6 种 128 位轻量雪崩混合 `hmix2612301`（`h1`–`h6`）与无 `std` 定容开放寻址 `SHashMap` |
@@ -247,6 +247,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
 | `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
 | `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded` 及 `*_with_scratch` 变体；`alloc` 下额外提供拥有型 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var`） |
+| `sys-heap` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/heap` | 高层全局分配器适配器与平台堆原语（`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 实现 `GlobalAlloc`，以及 `os::unix::heap` / `os::win::heap` 原始封装）；不自动注册 `#[global_allocator]`，由最终二进制显式声明 |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer`, `lib-unknown-types/types-str` | UTF-8 安全字符串容器 |
@@ -292,7 +293,7 @@ cargo build --release --no-default-features --features rand,types
 ## 平台与环境支持 (Platform Support)
 
 - **MSRV**：`1.92`。
-- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；启用 `alloc` 的特性与接口（包括 `HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr` 等堆容器、`sys-env` 的拥有型 `String` 接口、部分 `sys` 文件/路径接口、`protect` 探针、编码/哈希/随机数的分配辅助接口等）需要全局分配器，`compiletest` 与 `std` 需要标准库支持。`sys-env` 核心接口零分配、不要求全局分配器；`protect` 等特性仍会传递启用 `alloc`，在无全局分配器的 `no_std` 目标上会因此不满足构建条件。
+- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；启用 `alloc` 的特性与接口（包括 `HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr` 等堆容器、`sys-env` 的拥有型 `String` 接口、部分 `sys` 文件/路径接口、`protect` 探针、编码/哈希/随机数的分配辅助接口等）需要全局分配器，`compiletest` 与 `std` 需要标准库支持。`sys-env` 核心接口零分配、不要求全局分配器；`protect` 等特性仍会传递启用 `alloc`，在无全局分配器的 `no_std` 目标上会因此不满足构建条件。门面默认不启用可选 `sys-heap`；需要内置分配器适配时可显式启用 `sys-heap` 并自行注册 `lib_unknown::sys::heap::OsAllocator`（或其他 `GlobalAlloc` 类型）。
 - **WebAssembly**：均支持非 `sys` 模块（需使用 `--no-default-features`）：
   - `wasm32-unknown-unknown`：启用 `rand` 时通过 `wasm-bindgen` 获取浏览器 `performance.now()` 熵源。
   - `wasm32-wasip1` / `wasm32-wasip2`：`rand-seed` 通过 `wasi 0.14`（WASI 0.2 / preview2 绑定）读取单调时钟与 `wasi::random`，运行期需宿主提供 `wasi:clocks/monotonic-clock@0.2` 与 `wasi:random/random@0.2` 组件导入（仅支持 preview1 的运行时兼容性尚未验证）。

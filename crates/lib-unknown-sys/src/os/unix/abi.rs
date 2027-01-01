@@ -31,6 +31,22 @@ pub type DlcloseFn = unsafe extern "C" fn(handle: *mut c_void) -> c_int;
 /// `dlsym` 的函数指针类型。
 pub type DlsymFn = unsafe extern "C" fn(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 
+/// `malloc` 的函数指针类型。
+pub type MallocFn = unsafe extern "C" fn(size: usize) -> *mut c_void;
+
+/// `calloc` 的函数指针类型。
+pub type CallocFn = unsafe extern "C" fn(count: usize, size: usize) -> *mut c_void;
+
+/// `realloc` 的函数指针类型。
+pub type ReallocFn = unsafe extern "C" fn(ptr: *mut c_void, size: usize) -> *mut c_void;
+
+/// `free` 的函数指针类型。
+pub type FreeFn = unsafe extern "C" fn(ptr: *mut c_void);
+
+/// `posix_memalign` 的函数指针类型。
+pub type PosixMemalignFn =
+    unsafe extern "C" fn(memptr: *mut *mut c_void, alignment: usize, size: usize) -> c_int;
+
 /// `dlopen` 标志：延迟解析未定义符号（首次使用时解析）。
 pub const RTLD_LAZY: c_int = 0x1;
 

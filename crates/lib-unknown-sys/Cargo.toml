@@ -15,8 +15,6 @@ categories = ["no-std", "os"]
 
 [dependencies]
 lib-unknown-polymorphism = { workspace = true }
-# 始终依赖：`os` 层的统一错误与 `resolve` 的非阻塞一次性缓存在各平台都会用到，
-# 不再随 `sys-unix` 变为可选依赖。
 lib-unknown-errors = { workspace = true }
 lib-unknown-lock = { workspace = true }
 lib-unknown-binfmt = { workspace = true, optional = true }
@@ -40,6 +38,8 @@ fs = ["io", "time"]
 alloc = []
 # 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配）。
 time = ["sys-unix", "sys-win"]
+# 高层全局分配器适配器（`GlobalAlloc`）与平台堆/页面分配原语。
+heap = ["sys-unix", "sys-win"]
 # 线程原语：sleep / yield_now / current_id。
 thread = ["sys-unix", "sys-win"]
 # 环境变量与命令行参数（核心接口零分配；启用 `alloc` 后额外提供拥有型 String 接口）。

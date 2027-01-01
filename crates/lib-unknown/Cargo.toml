@@ -126,6 +126,8 @@ sys-time = ["dep:lib-unknown-sys", "lib-unknown-sys/time"]
 sys-thread = ["dep:lib-unknown-sys", "lib-unknown-sys/thread"]
 # 环境变量与命令行参数。
 sys-env = ["dep:lib-unknown-sys", "lib-unknown-sys/env"]
+# 全局分配器适配器（`GlobalAlloc`）与平台堆/页面分配原语。
+sys-heap = ["dep:lib-unknown-sys", "lib-unknown-sys/heap"]
 sys-cache-48 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-48"]
 sys-cache-64 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-64"]
 sys-cache-96 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-96"]

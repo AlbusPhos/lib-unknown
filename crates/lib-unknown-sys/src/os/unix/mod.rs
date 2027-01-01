@@ -7,6 +7,8 @@
 //! - [`abi`]：动态加载器 C ABI 的函数指针类型与标志位；
 //! - `env`：环境变量读取与修改（需启用 `"env"` 特性）；
 //! - [`errno`]：[`SysResult`] 与原始返回值映射；
+//! - `heap`：libc 堆函数原语 `malloc` / `calloc` / `realloc` / `free` /
+//!   `posix_memalign`（需启用 `"heap"` 特性）；
 //! - [`fd`]：文件描述符读写、关闭与定位；
 //! - [`fs`]：路径打开；
 //! - [`mm`]：内存映射；
@@ -30,6 +32,8 @@ pub mod env;
 pub mod errno;
 pub mod fd;
 pub mod fs;
+#[cfg(feature = "heap")]
+pub mod heap;
 #[cfg(feature = "fs")]
 pub(crate) mod meta;
 pub mod mm;

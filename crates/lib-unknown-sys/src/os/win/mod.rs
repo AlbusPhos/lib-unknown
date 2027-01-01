@@ -11,6 +11,8 @@
 //! - `error`：常用 Win32 / WinSock 错误码；
 //! - `handle`：句柄类型、标准句柄获取与 `ReadFile` / `WriteFile` /
 //!   `FlushFileBuffers` / `GetLastError` 封装；
+//! - `heap`：进程堆原语 `GetProcessHeap` / `HeapAlloc` / `HeapReAlloc` /
+//!   `HeapFree` / `HeapSize`（需启用 `"heap"` 特性）；
 //! - `mapping`：文件映射视图原语；
 //! - `memory`：虚拟内存查询与保护原语；
 //! - `module`：动态库加载与按模块导出解析；
@@ -30,6 +32,8 @@ pub mod error;
 #[cfg(feature = "fs")]
 pub(crate) mod file;
 pub mod handle;
+#[cfg(feature = "heap")]
+pub mod heap;
 pub mod mapping;
 pub mod memory;
 pub mod module;

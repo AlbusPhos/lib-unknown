@@ -61,6 +61,7 @@ pub use lib_unknown_rand as rand;
     feature = "sys-time",
     feature = "sys-thread",
     feature = "sys-env",
+    feature = "sys-heap",
     feature = "sys-cache-48",
     feature = "sys-cache-64",
     feature = "sys-cache-96",

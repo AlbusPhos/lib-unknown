@@ -342,3 +342,26 @@ pub type VirtualQueryFn =
 /// `FlushInstructionCache` 的函数指针类型。
 pub type FlushInstructionCacheFn =
     unsafe extern "system" fn(process: RawHandle, base: *const c_void, size: usize) -> i32;
+
+/// `GetProcessHeap` 的函数指针类型。
+pub type GetProcessHeapFn = unsafe extern "system" fn() -> RawHandle;
+
+/// `HeapAlloc` 的函数指针类型。
+pub type HeapAllocFn =
+    unsafe extern "system" fn(heap: RawHandle, flags: u32, bytes: usize) -> *mut c_void;
+
+/// `HeapReAlloc` 的函数指针类型。
+pub type HeapReAllocFn = unsafe extern "system" fn(
+    heap: RawHandle,
+    flags: u32,
+    mem: *mut c_void,
+    bytes: usize,
+) -> *mut c_void;
+
+/// `HeapFree` 的函数指针类型。
+pub type HeapFreeFn =
+    unsafe extern "system" fn(heap: RawHandle, flags: u32, mem: *mut c_void) -> i32;
+
+/// `HeapSize` 的函数指针类型。
+pub type HeapSizeFn =
+    unsafe extern "system" fn(heap: RawHandle, flags: u32, mem: *const c_void) -> usize;
