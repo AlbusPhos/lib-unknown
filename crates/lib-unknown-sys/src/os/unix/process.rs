@@ -12,6 +12,18 @@ use lib_unknown_errors::ErrType; // 供文档链接使用
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
+#[cfg(target_os = "macos")]
+#[poly]
+fn missing_export(name: &'static str) -> lib_unknown_errors::Error {
+    lib_unknown_errors::Error::new(
+        lib_unknown_errors::enc_str!("os::unix::process"),
+        ErrType::Other,
+    )
+    .with_fmt_context(core::format_args!(
+        "failed to resolve libSystem export `{name}`"
+    ))
+}
+
 /// 退出当前进程，不返回。
 ///
 /// # Feature Requirement
@@ -293,5 +305,178 @@ pub unsafe fn ptrace(request: usize, pid: Pid, addr: usize, data: usize) -> SysR
             addr,
             data,
         ))
+    }
+}
+
+/// 向进程或进程组 `pid` 发送信号 `sig`。
+///
+/// `sig == 0` 不发送信号，仅检查目标是否存在及是否有权限；`pid > 0` 指向单个
+/// 进程，`pid == 0` 指向调用方所在进程组，`pid == -1` 指向调用方有权限发送的
+/// 全部进程。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::process::{getpid, kill};
+///
+/// // 仅检查当前进程是否存在，不发送信号。
+/// let _ = kill(getpid(), 0);
+/// ```
+///
+/// # Errors
+///
+/// - 当 `pid` 不存在、无权限或 `sig` 非法时返回 [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.85)]
+pub fn kill(pid: Pid, sig: c_int) -> SysResult {
+    // SAFETY: `KILL` 为合法调用号；`pid` 与 `sig` 按值传递，权限与信号合法性由
+    // 内核校验，无指针参数。
+    unsafe { as_unit(syscall2(constants::KILL, pid as usize, sig as usize)) }
+}
+
+/// 获取父进程 ID（`getppid`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::getppid;
+///
+/// let ppid = getppid();
+/// assert!(ppid > 0);
+/// ```
+#[poly(inline = 0.9)]
+pub fn getppid() -> Pid {
+    // SAFETY: `GETPPID` 为合法调用号，无参数，不触碰用户内存。
+    unsafe { syscall0(constants::GETPPID) as Pid }
+}
+
+/// 获取调用进程的真实用户 ID（`uid_t`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::getuid;
+///
+/// assert_eq!(getuid(), getuid());
+/// ```
+#[poly(inline = 0.9)]
+pub fn getuid() -> u32 {
+    // SAFETY: `GETUID` 为合法调用号，无参数，不触碰用户内存。
+    unsafe { syscall0(constants::GETUID) as u32 }
+}
+
+/// 获取调用进程的有效用户 ID（`uid_t`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::geteuid;
+///
+/// assert_eq!(geteuid(), geteuid());
+/// ```
+#[poly(inline = 0.9)]
+pub fn geteuid() -> u32 {
+    // SAFETY: `GETEUID` 为合法调用号，无参数，不触碰用户内存。
+    unsafe { syscall0(constants::GETEUID) as u32 }
+}
+
+/// 获取调用进程的真实组 ID（`gid_t`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::getgid;
+///
+/// assert_eq!(getgid(), getgid());
+/// ```
+#[poly(inline = 0.9)]
+pub fn getgid() -> u32 {
+    // SAFETY: `GETGID` 为合法调用号，无参数，不触碰用户内存。
+    unsafe { syscall0(constants::GETGID) as u32 }
+}
+
+/// 获取调用进程的有效组 ID（`gid_t`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::getegid;
+///
+/// assert_eq!(getegid(), getegid());
+/// ```
+#[poly(inline = 0.9)]
+pub fn getegid() -> u32 {
+    // SAFETY: `GETEGID` 为合法调用号，无参数，不触碰用户内存。
+    unsafe { syscall0(constants::GETEGID) as u32 }
+}
+
+/// 提示调度器让出当前线程的剩余时间片（`sched_yield`）。
+///
+/// Linux / Android 使用裸系统调用 `SCHED_YIELD`；macOS 通过
+/// [`crate::resolve::resolve_now`] 解析 libSystem 的 `sched_yield` 并调用。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust
+/// use lib_unknown_sys::os::unix::process::sched_yield;
+///
+/// sched_yield().unwrap();
+/// ```
+///
+/// # Errors
+///
+/// - macOS 上解析不到 libSystem `sched_yield` 时返回 [`ErrType::Other`]；
+/// - 系统调用失败时返回 [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.85)]
+pub fn sched_yield() -> SysResult {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: `SCHED_YIELD` 为合法调用号，无参数，不触碰用户内存。
+    unsafe {
+        as_unit(syscall0(constants::SCHED_YIELD))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        type SchedYieldFn = unsafe extern "C" fn() -> c_int;
+        // SAFETY: 解析到的函数为 libSystem `sched_yield`，ABI 签名与 `SchedYieldFn` 一致。
+        let function = unsafe { crate::resolve::resolve_now::<SchedYieldFn>(c"sched_yield") }
+            .ok_or_else(|| missing_export("sched_yield"))?;
+        // SAFETY: `function` 为 libSystem `sched_yield`，无参数，不触碰用户内存。
+        let ret = unsafe { function() };
+        if ret != 0 {
+            let code = crate::os::unix::errno::current_errno();
+            return Err(lib_unknown_errors::Error::new(
+                lib_unknown_errors::enc_str!("os::unix::process"),
+                ErrType::SysCallRet(code as isize),
+            ));
+        }
+        Ok(())
     }
 }

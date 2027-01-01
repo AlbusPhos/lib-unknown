@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! macOS libSystem `sigaction` / `sigaltstack` 封装。
+//! macOS libSystem `sigaction` / `sigaltstack` / `sigprocmask` 封装。
 
-use super::{SigAction, StackT};
+use super::{SigAction, SigSet, StackT};
 use crate::os::unix::SysResult;
 use crate::resolve::resolve_now;
 use core::ffi::c_int;
 use lib_unknown_errors::{ErrType, Error};
 
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
+
 type SigactionFn =
     unsafe extern "C" fn(signo: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
 type SigaltstackFn = unsafe extern "C" fn(ss: *const StackT, old: *mut StackT) -> c_int;
+type SigprocmaskFn =
+    unsafe extern "C" fn(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
 
 const MODULE: &[u8] = lib_unknown_errors::enc_str!("os::unix::signal");
 
@@ -76,6 +81,51 @@ pub unsafe fn sigaltstack(ss: Option<&StackT>, old: Option<&mut StackT>) -> SysR
     let old_ptr = old.map_or(core::ptr::null_mut(), core::ptr::from_mut);
     // SAFETY: 指针有效性由调用方保证。
     let ret = unsafe { function(ss_ptr, old_ptr) };
+    if ret != 0 {
+        let code = crate::os::unix::errno::current_errno();
+        return Err(Error::new(MODULE, ErrType::SysCallRet(code as isize)));
+    }
+    Ok(())
+}
+
+/// 修改或查询当前线程的信号阻塞掩码（Darwin `sigprocmask`）。
+///
+/// 通过 [`crate::resolve::resolve_now`] 解析 libSystem 的 `sigprocmask` 并调用（libSystem
+/// 已在进程内加载，不触发自动加载）。`how` 取 [`super::consts::SIG_BLOCK`] /
+/// [`super::consts::SIG_UNBLOCK`] / [`super::consts::SIG_SETMASK`]；`set` 为 `None`
+/// 时仅查询当前掩码，`old` 为 `None` 时不回写旧掩码。信号掩码是 **per-thread** 状态。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::signal::{SigSet, consts, sigprocmask};
+///
+/// let mut original = SigSet::empty();
+/// sigprocmask(consts::SIG_BLOCK, None, Some(&mut original)).unwrap();
+/// let mut set = SigSet::empty();
+/// set.add(1);
+/// sigprocmask(consts::SIG_BLOCK, Some(&set), None).unwrap();
+/// // 恢复原掩码。
+/// sigprocmask(consts::SIG_SETMASK, Some(&original), None).unwrap();
+/// ```
+///
+/// # Errors
+///
+/// - 解析不到 `sigprocmask` 时返回 [`ErrType::Other`]；
+/// - `how` 非法或系统调用失败时返回 [`ErrType::SysCallRet`]（errno）。
+#[poly(inline = 0.85)]
+pub fn sigprocmask(how: c_int, set: Option<&SigSet>, old: Option<&mut SigSet>) -> SysResult {
+    // SAFETY: 解析到的函数为 libSystem `sigprocmask`，ABI 签名与 `SigprocmaskFn` 一致。
+    let function = unsafe { resolve_now::<SigprocmaskFn>(c"sigprocmask") }
+        .ok_or_else(|| missing("sigprocmask"))?;
+    let set_ptr = set.map_or(core::ptr::null(), core::ptr::from_ref);
+    let old_ptr = old.map_or(core::ptr::null_mut(), core::ptr::from_mut);
+    // SAFETY: 指针由引用保证在调用期间有效，函数签名为 Darwin `sigprocmask`。
+    let ret = unsafe { function(how, set_ptr, old_ptr) };
     if ret != 0 {
         let code = crate::os::unix::errno::current_errno();
         return Err(Error::new(MODULE, ErrType::SysCallRet(code as isize)));

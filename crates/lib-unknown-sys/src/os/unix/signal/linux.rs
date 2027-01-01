@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Linux / Android `rt_sigaction` 与 `sigaltstack` 裸系统调用封装。
+//! Linux / Android `rt_sigaction`、`sigaltstack` 与 `rt_sigprocmask` 裸系统调用封装。
 
-use super::{SigAction, StackT};
+use super::{SigAction, SigSet, StackT};
 use crate::os::unix::SysResult;
 use crate::os::unix::errno::as_unit;
 use crate::syscall::constants;
 use crate::syscall::syscall2;
 use crate::syscall::syscall4;
 use core::ffi::c_int;
+
+#[allow(unused_imports)]
+use lib_unknown_errors::ErrType; // 供文档链接使用
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
 
 /// 安装、替换或查询信号处理动作（`rt_sigaction`）。
 ///
@@ -73,6 +78,52 @@ pub unsafe fn sigaltstack(ss: Option<&StackT>, old: Option<&mut StackT>) -> SysR
     let old_ptr = old.map_or(0usize, |value| core::ptr::from_mut(value) as usize);
     // SAFETY: `SIGALTSTACK` 为合法调用号；指针有效性由调用方保证。
     unsafe { as_unit(syscall2(constants::SIGALTSTACK, ss_ptr, old_ptr)) }
+}
+
+/// 修改或查询当前线程的信号阻塞掩码（`rt_sigprocmask`）。
+///
+/// `how` 取 [`super::consts::SIG_BLOCK`] / [`super::consts::SIG_UNBLOCK`] /
+/// [`super::consts::SIG_SETMASK`]；`set` 为 `None` 时仅查询当前掩码，`old` 为
+/// `None` 时不回写旧掩码。信号掩码是 **per-thread** 状态。内核要求
+/// `sigsetsize` 为 8（64 位内核的 `sigset_t` 大小）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::signal::{SigSet, consts, sigprocmask};
+///
+/// let mut original = SigSet::empty();
+/// sigprocmask(consts::SIG_BLOCK, None, Some(&mut original)).unwrap();
+/// let mut set = SigSet::empty();
+/// set.add(1);
+/// sigprocmask(consts::SIG_BLOCK, Some(&set), None).unwrap();
+/// // 恢复原掩码。
+/// sigprocmask(consts::SIG_SETMASK, Some(&original), None).unwrap();
+/// ```
+///
+/// # Errors
+///
+/// - `how` 非法（如既非 block/unblock 也非 setmask）时返回
+///   [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.85)]
+pub fn sigprocmask(how: c_int, set: Option<&SigSet>, old: Option<&mut SigSet>) -> SysResult {
+    let set_ptr = set.map_or(0usize, |value| core::ptr::from_ref(value) as usize);
+    let old_ptr = old.map_or(0usize, |value| core::ptr::from_mut(value) as usize);
+    // SAFETY: `RT_SIGPROCMASK` 为合法调用号；`set`/`old` 由引用保证在调用期间
+    // 有效，空引用按 NULL 传递；`how` 按值传递，`sigsetsize` 固定为内核要求的 8。
+    unsafe {
+        as_unit(syscall4(
+            constants::RT_SIGPROCMASK,
+            how as usize,
+            set_ptr,
+            old_ptr,
+            8,
+        ))
+    }
 }
 
 /// 返回当前架构的 `rt_sigreturn` 跳板地址；不需要 `sa_restorer` 时为 0。

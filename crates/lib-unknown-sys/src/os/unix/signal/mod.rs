@@ -6,6 +6,7 @@
 //! 异常分类或自动分发：
 //!
 //! - [`sigaction`] / [`sigaltstack`]：安装、查询与恢复信号处理动作与备用栈；
+//! - [`sigprocmask`]：查询、阻塞、解除阻塞或替换当前线程的信号掩码；
 //! - [`SigAction`] / [`StackT`] / [`SigSet`]：与内核或 libSystem 二进制兼容的
 //!   参数结构；
 //! - [`SigInfo`] / [`UContext`]：信号处理函数收到的 `siginfo_t` 与
@@ -16,14 +17,14 @@
 //!
 //! # 平台差异
 //!
-//! - **Linux / Android**：直接通过裸系统调用 `rt_sigaction` / `sigaltstack`，
-//!   结构体使用内核 UAPI 布局（不是 libc 用户态布局）。x86_64 上安装用户处理函数时
+//! - **Linux / Android**：直接通过裸系统调用 `rt_sigaction` / `sigaltstack` /
+//!   `rt_sigprocmask`，结构体使用内核 UAPI 布局（不是 libc 用户态布局）。x86_64 上安装用户处理函数时
 //!   必须设置 `SA_RESTORER` 并将 `SigAction::restorer` 填为 [`restorer_addr`]
 //!   （返回时执行 `rt_sigreturn`）；aarch64 未设置时内核可回退到 vDSO `sigtramp`，
 //!   但仍建议显式设置以不依赖 vDSO 映射。riscv64 / loongarch64 的内核
 //!   `struct sigaction` 不含 `restorer` 字段，`restorer_addr` 返回 0。
 //! - **macOS**：通过 [`crate::resolve::resolve_now`] 解析 libSystem 的 `sigaction` /
-//!   `sigaltstack` 调用（不触发自动加载），结构体使用 Darwin 用户态布局（`sa_mask` 为 `u32`，
+//!   `sigaltstack` / `sigprocmask` 调用（不触发自动加载），结构体使用 Darwin 用户态布局（`sa_mask` 为 `u32`，
 //!   无 `sa_restorer` 字段，由 libSystem 处理返回跳板）。
 //!
 //! # 安全约定
@@ -117,6 +118,20 @@ pub mod consts {
     pub const SIGSYS: c_int = 12;
     #[cfg(target_os = "macos")]
     pub const SIGEMT: c_int = 7;
+
+    // ---- sigprocmask how ----
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub const SIG_BLOCK: c_int = 0;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub const SIG_UNBLOCK: c_int = 1;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub const SIG_SETMASK: c_int = 2;
+    #[cfg(target_os = "macos")]
+    pub const SIG_BLOCK: c_int = 1;
+    #[cfg(target_os = "macos")]
+    pub const SIG_UNBLOCK: c_int = 2;
+    #[cfg(target_os = "macos")]
+    pub const SIG_SETMASK: c_int = 3;
 
     // ---- SA_* ----
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -387,14 +402,16 @@ pub mod consts {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use linux::{restorer_addr, sigaction, sigaltstack};
+pub use linux::{restorer_addr, sigaction, sigaltstack, sigprocmask};
 #[cfg(target_os = "macos")]
-pub use macos::{restorer_addr, sigaction, sigaltstack};
+pub use macos::{restorer_addr, sigaction, sigaltstack, sigprocmask};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod abi {
     use super::*;
     use core::ffi::c_void;
+    #[allow(unused_imports)]
+    use lib_unknown_polymorphism::poly;
 
     /// 信号动作标志位类型（Linux 内核使用 `unsigned long`）。
     pub type SigFlags = usize;
@@ -412,6 +429,131 @@ mod abi {
         #[must_use]
         pub const fn new(bits: u64) -> Self {
             Self { bits }
+        }
+
+        /// 创建不包含任何信号的集合。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let set = SigSet::empty();
+        /// assert_eq!(set.bits, 0);
+        /// assert!(!set.contains(1));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub const fn empty() -> Self {
+            Self { bits: 0 }
+        }
+
+        /// 创建包含全部掩码位的集合。
+        ///
+        /// Linux / Android 的 64 位内核掩码对应信号 `1..=64`。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let set = SigSet::full();
+        /// assert!(set.contains(1));
+        /// assert!(set.contains(64));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub const fn full() -> Self {
+            Self { bits: u64::MAX }
+        }
+
+        /// 将信号 `sig` 加入集合（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Linux / Android 掩码宽度（`1..=64`）时忽略本次操作。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::empty();
+        /// set.add(10);
+        /// assert!(set.contains(10));
+        /// ```
+        #[poly]
+        pub fn add(&mut self, sig: c_int) {
+            if let Some(bit) = signal_bit(sig) {
+                self.bits |= bit;
+            }
+        }
+
+        /// 从集合移除信号 `sig`（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Linux / Android 掩码宽度（`1..=64`）时忽略本次操作。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::full();
+        /// set.remove(10);
+        /// assert!(!set.contains(10));
+        /// ```
+        #[poly]
+        pub fn remove(&mut self, sig: c_int) {
+            if let Some(bit) = signal_bit(sig) {
+                self.bits &= !bit;
+            }
+        }
+
+        /// 判断集合是否包含信号 `sig`（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Linux / Android 掩码宽度（`1..=64`）时返回 `false`。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::empty();
+        /// assert!(!set.contains(10));
+        /// set.add(10);
+        /// assert!(set.contains(10));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub fn contains(&self, sig: c_int) -> bool {
+            signal_bit(sig).is_some_and(|bit| self.bits & bit != 0)
+        }
+    }
+
+    #[poly]
+    fn signal_bit(sig: c_int) -> Option<u64> {
+        if matches!(sig, 1..=64) {
+            Some(1u64 << (sig - 1))
+        } else {
+            None
         }
     }
 
@@ -589,6 +731,8 @@ mod abi {
 mod abi {
     use super::*;
     use core::ffi::c_void;
+    #[allow(unused_imports)]
+    use lib_unknown_polymorphism::poly;
 
     /// 信号动作标志位类型（Darwin `sa_flags` 为 `int`）。
     pub type SigFlags = c_int;
@@ -606,6 +750,132 @@ mod abi {
         #[must_use]
         pub const fn new(bits: u32) -> Self {
             Self { bits }
+        }
+
+        /// 创建不包含任何信号的集合。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let set = SigSet::empty();
+        /// assert_eq!(set.bits, 0);
+        /// assert!(!set.contains(1));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub const fn empty() -> Self {
+            Self { bits: 0 }
+        }
+
+        /// 创建包含全部掩码位的集合。
+        ///
+        /// Darwin 的 32 位掩码覆盖信号 `1..=32`；系统已定义信号编号为 `1..=31`，
+        /// 第 32 位不对应已定义信号。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let set = SigSet::full();
+        /// assert!(set.contains(1));
+        /// assert!(set.contains(32));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub const fn full() -> Self {
+            Self { bits: u32::MAX }
+        }
+
+        /// 将信号 `sig` 加入集合（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Darwin 掩码宽度（`1..=32`）时忽略本次操作。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::empty();
+        /// set.add(10);
+        /// assert!(set.contains(10));
+        /// ```
+        #[poly]
+        pub fn add(&mut self, sig: c_int) {
+            if let Some(bit) = signal_bit(sig) {
+                self.bits |= bit;
+            }
+        }
+
+        /// 从集合移除信号 `sig`（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Darwin 掩码宽度（`1..=32`）时忽略本次操作。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::full();
+        /// set.remove(10);
+        /// assert!(!set.contains(10));
+        /// ```
+        #[poly]
+        pub fn remove(&mut self, sig: c_int) {
+            if let Some(bit) = signal_bit(sig) {
+                self.bits &= !bit;
+            }
+        }
+
+        /// 判断集合是否包含信号 `sig`（位索引为 `sig - 1`）。
+        ///
+        /// `sig <= 0` 或超出 Darwin 掩码宽度（`1..=32`）时返回 `false`。
+        ///
+        /// # Feature Requirement
+        ///
+        /// 需要启用 `"sys-unix"` 特性。
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use lib_unknown_sys::os::unix::signal::SigSet;
+        ///
+        /// let mut set = SigSet::empty();
+        /// assert!(!set.contains(10));
+        /// set.add(10);
+        /// assert!(set.contains(10));
+        /// ```
+        #[must_use]
+        #[poly]
+        pub fn contains(&self, sig: c_int) -> bool {
+            signal_bit(sig).is_some_and(|bit| self.bits & bit != 0)
+        }
+    }
+
+    #[poly]
+    fn signal_bit(sig: c_int) -> Option<u32> {
+        if matches!(sig, 1..=32) {
+            Some(1u32 << (sig - 1))
+        } else {
+            None
         }
     }
 
