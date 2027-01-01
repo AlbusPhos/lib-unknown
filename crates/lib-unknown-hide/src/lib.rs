@@ -26,6 +26,10 @@ pub use lib_unknown_lock as lazy;
 /// 适用于整数数组；返回值类型为 `[$t; N]`；const fn可用。
 #[macro_export]
 macro_rules! hide_array {
+    ($t:ty, []) => {{
+        let __empty: [$t; 0] = [];
+        ::core::hint::black_box(__empty)
+    }};
     ($t:ty, [$($val:expr),+ $(,)?]) => {{
         const __LEN: usize = $crate::hide_array!(@count $($val),+);
         static __MASK: $t = $crate::const_random!($t);
@@ -166,6 +170,17 @@ macro_rules! hide_array_lazy {
         $vis static $name: $crate::lazy::LazyLock<[$t; $crate::hide_array!(@count $($val),+)]> =
             $crate::hide_array_lazy!($t, [$($val),+]);
     };
+    (
+        $(#[$meta:meta])*
+        $vis:vis static $name:ident : $t:ty = [] $(;)?
+    ) => {
+        $(#[$meta])*
+        $vis static $name: $crate::lazy::LazyLock<[$t; 0]> =
+            $crate::lazy::LazyLock::new(|| $crate::hide_array!($t, []));
+    };
+    ($t:ty, []) => {
+        $crate::lazy::LazyLock::new(|| $crate::hide_array!($t, []))
+    };
     ($t:ty, [$($val:expr),+ $(,)?]) => {
         $crate::lazy::LazyLock::new(|| $crate::hide_array!($t, [$($val),+]))
     };
@@ -173,6 +188,29 @@ macro_rules! hide_array_lazy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hide_array_supports_empty_and_non_empty() {
+        let empty: [u64; 0] = crate::hide_array!(u64, []);
+        assert_eq!(empty.len(), 0);
+        let arr = crate::hide_array!(u64, [1, 2, 3, 4]);
+        assert_eq!(arr, [1, 2, 3, 4]);
+        let empty_i32 = crate::hide_array!(i32, []);
+        assert_eq!(empty_i32, [0i32; 0]);
+    }
+
+    #[cfg(feature = "hide-lazy")]
+    #[test]
+    fn hide_array_lazy_supports_empty_and_non_empty() {
+        let empty = crate::hide_array_lazy!(u64, []);
+        assert_eq!(&empty[..], &[] as &[u64]);
+        let arr = crate::hide_array_lazy!(u64, [5, 6, 7]);
+        assert_eq!(&arr[..], &[5, 6, 7]);
+        crate::hide_array_lazy!(
+            static EMPTY_STATIC: u32 = [];
+        );
+        assert_eq!(EMPTY_STATIC.len(), 0);
+    }
+
     #[test]
     fn hide_bytes_empty() {
         let hidden = hide_bytes!(b"");

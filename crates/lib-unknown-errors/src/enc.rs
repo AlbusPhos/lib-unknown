@@ -155,6 +155,55 @@ pub(crate) fn hash_decoded<H: Hasher>(enc: &[u8], state: &mut H) {
 /// 取一段字节中最长的合法 UTF-8 前缀长度。
 #[cfg(not(feature = "alloc"))]
 #[inline]
+/// 将可能包含非法 UTF-8 的字节序列按 U+FFFD 替换解码进 `dst`，返回写入的字节数。
+/// 超出容量的部分按 UTF-8 字符边界截断。
+#[cfg(not(feature = "alloc"))]
+fn utf8_lossy_into(src: &[u8], dst: &mut [u8; MAX_DECODED_LEN]) -> usize {
+    fn floor_boundary(s: &str, max_bytes: usize) -> usize {
+        let mut end = s.len().min(max_bytes);
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        end
+    }
+
+    let mut out = 0usize;
+    let mut rest = src;
+    while !rest.is_empty() {
+        match str::from_utf8(rest) {
+            Ok(valid) => {
+                let take = floor_boundary(valid, dst.len() - out);
+                dst[out..out + take].copy_from_slice(&valid.as_bytes()[..take]);
+                out += take;
+                break;
+            }
+            Err(err) => {
+                let valid = match str::from_utf8(&rest[..err.valid_up_to()]) {
+                    Ok(v) => v,
+                    Err(_) => break,
+                };
+                let take = floor_boundary(valid, dst.len() - out);
+                dst[out..out + take].copy_from_slice(&valid.as_bytes()[..take]);
+                out += take;
+                if take < valid.len() {
+                    break;
+                }
+                const REPLACEMENT: [u8; 3] = [0xEF, 0xBF, 0xBD];
+                if dst.len() - out < REPLACEMENT.len() {
+                    break;
+                }
+                dst[out..out + REPLACEMENT.len()].copy_from_slice(&REPLACEMENT);
+                out += REPLACEMENT.len();
+                match err.error_len() {
+                    Some(skip) => rest = &rest[err.valid_up_to() + skip..],
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
 fn valid_utf8_prefix_len(bytes: &[u8]) -> usize {
     match str::from_utf8(bytes) {
         Ok(s) => s.len(),
@@ -283,8 +332,8 @@ impl<'a> DecodedStr<'a> {
 
     /// 解码编码后的字节。
     ///
-    /// 未启用 `alloc` 时最多解码前 255 字节并截断到合法 UTF-8 边界；启用 `alloc` 时
-    /// 返回完整解码结果（非法 UTF-8 以 `U+FFFD` 替换）。
+    /// 非法 UTF-8 统一以 `U+FFFD` 替换；未启用 `alloc` 时最多保留解码后的前 255 字节
+    /// 并截断到合法 UTF-8 边界，启用 `alloc` 时返回完整解码结果。
     pub fn from_encoded(enc: &[u8]) -> Self {
         #[cfg(feature = "alloc")]
         {
@@ -299,11 +348,12 @@ impl<'a> DecodedStr<'a> {
         }
         #[cfg(not(feature = "alloc"))]
         {
-            let mut buf = [0u8; MAX_DECODED_LEN];
+            let mut raw = [0u8; MAX_DECODED_LEN];
             let raw_len = enc.len().min(MAX_DECODED_LEN);
-            buf[..raw_len].copy_from_slice(&enc[..raw_len]);
-            dec_bytes(&mut buf[..raw_len]);
-            let len = valid_utf8_prefix_len(&buf[..raw_len]);
+            raw[..raw_len].copy_from_slice(&enc[..raw_len]);
+            dec_bytes(&mut raw[..raw_len]);
+            let mut buf = [0u8; MAX_DECODED_LEN];
+            let len = utf8_lossy_into(&raw[..raw_len], &mut buf);
             Self(DecodedInner::Inline {
                 buf,
                 len: len as u8,
@@ -511,7 +561,7 @@ mod tests {
         assert!(rendered.contains('\u{FFFD}'));
         let _ = format!("{:?}", DebugRaw(&enc));
         let view = DecodedStr::from_encoded(&enc);
-        let _ = view.as_str();
+        assert_eq!(view.as_str(), "\u{FFFD}\u{FFFD}\u{FFFD}ab\u{FFFD}");
     }
 
     fn encode_runtime_bytes(raw: &[u8]) -> Vec<u8> {

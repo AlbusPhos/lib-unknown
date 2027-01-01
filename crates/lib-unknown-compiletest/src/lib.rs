@@ -793,6 +793,41 @@ edition = "2021"
     }
 
     fn execute_cmd(cmd: &mut Command, timeout: Option<Duration>) -> Result<(Output, Duration)> {
+        use std::sync::mpsc;
+
+        /// 单个输出流保留的最大字节数（超出部分继续排空但丢弃，避免 OOM）。
+        const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
+        /// 子进程结束后等待读取线程收尾的最长时间。
+        const CAPTURE_GRACE: Duration = Duration::from_secs(2);
+
+        fn read_capped<R: Read>(mut reader: R) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out.len() < MAX_CAPTURE_BYTES {
+                            let take = (MAX_CAPTURE_BYTES - out.len()).min(n);
+                            out.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        fn collect_output(rx: &mpsc::Receiver<Vec<u8>>, handle: thread::JoinHandle<()>) -> Vec<u8> {
+            match rx.recv_timeout(CAPTURE_GRACE) {
+                Ok(buf) => {
+                    let _ = handle.join();
+                    buf
+                }
+                // 孙进程仍持有管道：放弃等待读取线程，避免永久挂起。
+                Err(_) => Vec::new(),
+            }
+        }
+
         let start_time = Instant::now();
         #[cfg(unix)]
         {
@@ -807,23 +842,21 @@ edition = "2021"
             .map_err(|e| err!(ErrType::ProcessSpawnFailed, "{}", e))?;
         let mut stdout_pipe = child.stdout.take().expect("无法获取 stdout");
         let mut stderr_pipe = child.stderr.take().expect("无法获取 stderr");
+        let (stdout_tx, stdout_rx) = mpsc::channel();
         let stdout_handle = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout_pipe.read_to_end(&mut buf);
-            buf
+            let _ = stdout_tx.send(read_capped(&mut stdout_pipe));
         });
+        let (stderr_tx, stderr_rx) = mpsc::channel();
         let stderr_handle = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr_pipe.read_to_end(&mut buf);
-            buf
+            let _ = stderr_tx.send(read_capped(&mut stderr_pipe));
         });
         match timeout {
             None => {
                 let status = child
                     .wait()
                     .map_err(|e| err!(ErrType::ProcessSpawnFailed, "{}", e))?;
-                let stdout = stdout_handle.join().unwrap_or_default();
-                let stderr = stderr_handle.join().unwrap_or_default();
+                let stdout = collect_output(&stdout_rx, stdout_handle);
+                let stderr = collect_output(&stderr_rx, stderr_handle);
                 Ok((
                     Output {
                         status,
@@ -838,8 +871,8 @@ edition = "2021"
                 const MAX_SLEEP: Duration = Duration::from_millis(10);
                 loop {
                     if let Ok(Some(status)) = child.try_wait() {
-                        let stdout = stdout_handle.join().unwrap_or_default();
-                        let stderr = stderr_handle.join().unwrap_or_default();
+                        let stdout = collect_output(&stdout_rx, stdout_handle);
+                        let stderr = collect_output(&stderr_rx, stderr_handle);
                         return Ok((
                             Output {
                                 status,
@@ -853,8 +886,8 @@ edition = "2021"
                     if elapsed >= limit {
                         kill_process_tree(&mut child);
                         let _ = child.wait();
-                        let _ = stdout_handle.join();
-                        let _ = stderr_handle.join();
+                        let _ = collect_output(&stdout_rx, stdout_handle);
+                        let _ = collect_output(&stderr_rx, stderr_handle);
                         bail!(ErrType::Timeout(limit));
                     }
                     let remaining = limit - elapsed;
@@ -966,25 +999,17 @@ edition = "2021"
     /// assert!(path.exists(), "产物路径应在编译成功后存在: {}", path.display());
     /// ```
     pub fn bin_path(&self) -> PathBuf {
-        let mut target_dir = self.dir.join("target");
         let env_target_dir = self
             .envs
             .get("CARGO_TARGET_DIR")
             .cloned()
             .or_else(|| std::env::var("CARGO_TARGET_DIR").ok())
             .filter(|s| !s.is_empty());
-        // Cargo 的优先级：CARGO_TARGET_DIR 高于 config.toml 的 [build] 配置。
-        if let Some(env_dir) = env_target_dir {
-            let path = PathBuf::from(env_dir);
-            target_dir = if path.is_absolute() {
-                path
-            } else {
-                self.dir.join(path)
-            };
-        } else if let Some(cfg_str) = &self.cargo_config {
+
+        let mut cfg_target_dir: Option<PathBuf> = None;
+        let mut cfg_target_triple: Option<String> = None;
+        if let Some(cfg_str) = &self.cargo_config {
             let mut in_build_section = false;
-            let mut cfg_target_dir: Option<PathBuf> = None;
-            let mut cfg_target_triple: Option<&str> = None;
             for line in cfg_str.lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with('#') {
@@ -1020,15 +1045,27 @@ edition = "2021"
                     });
                 } else {
                     // `build.target` 是交叉编译三元组，输出位于 `<target-dir>/<triple>`。
-                    cfg_target_triple = Some(value);
+                    cfg_target_triple = Some(value.to_string());
                 }
             }
-            if let Some(dir) = cfg_target_dir {
-                target_dir = dir;
+        }
+
+        // Cargo 的优先级：CARGO_TARGET_DIR 高于 config.toml 的 [build].target-dir；
+        // 但 [build].target 三元组无论 target-dir 来自哪里都会追加到输出目录。
+        let mut target_dir = if let Some(env_dir) = env_target_dir {
+            let path = PathBuf::from(env_dir);
+            if path.is_absolute() {
+                path
+            } else {
+                self.dir.join(path)
             }
-            if let Some(triple) = cfg_target_triple {
-                target_dir = target_dir.join(triple);
-            }
+        } else if let Some(dir) = cfg_target_dir {
+            dir
+        } else {
+            self.dir.join("target")
+        };
+        if let Some(triple) = cfg_target_triple {
+            target_dir = target_dir.join(triple);
         }
         let exe_name = if cfg!(windows) {
             format!("{}.exe", self.project_name)
@@ -1155,6 +1192,13 @@ edition = "2021"
             self.deps.push_str(deps);
             self.sync_cargo_toml();
         }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        // 删除本 Runner 独占的临时工程目录（失败静默忽略）。
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1326,6 +1370,33 @@ mod tests {
         assert_eq!(Runner::sanitize_project_name(Some("中文/测试")), None);
         assert_eq!(Runner::sanitize_project_name(Some("")), None);
         assert_eq!(Runner::sanitize_project_name(None), None);
+    }
+
+    #[test]
+    fn bin_path_applies_config_target_under_env_target_dir() {
+        let mut runner = Runner::new("fn main() {}", "", Some("binpath"));
+        runner.env("CARGO_TARGET_DIR", "custom-target");
+        runner.cargo_config("[build]\ntarget = \"aarch64-unknown-linux-gnu\"\n");
+        let path = runner.bin_path();
+        let text = path.to_string_lossy().replace('\\', "/");
+        assert!(
+            text.contains("custom-target/aarch64-unknown-linux-gnu/debug/"),
+            "unexpected bin_path: {text}"
+        );
+    }
+
+    #[test]
+    fn bin_path_applies_config_target_under_config_target_dir() {
+        let mut runner = Runner::new("fn main() {}", "", Some("binpath2"));
+        runner.cargo_config(
+            "[build]\ntarget-dir = \"cfg-target\"\ntarget = \"x86_64-unknown-linux-gnu\"\n",
+        );
+        let path = runner.bin_path();
+        let text = path.to_string_lossy().replace('\\', "/");
+        assert!(
+            text.contains("cfg-target/x86_64-unknown-linux-gnu/debug/"),
+            "unexpected bin_path: {text}"
+        );
     }
 
     #[test]

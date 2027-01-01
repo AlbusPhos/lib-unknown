@@ -115,24 +115,44 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-/// 忽略所有空白字符以及跨平台 CRLF 转义序列（`\r`）的 FNV-1a 哈希。
+/// 规范化 FNV-1a 哈希：忽略字符串/字符字面量之外的空白，保留字面量内容不变。
 fn fnv1a_normalized(mut h: u64, s: &str) -> u64 {
     const PRIME: u64 = 0x100_0000_01B3;
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    for &b in s.as_bytes() {
+        if in_string || in_char {
+            h ^= b as u64;
+            h = h.wrapping_mul(PRIME);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if in_string && b == b'"' {
+                in_string = false;
+            } else if in_char && b == b'\'' {
+                in_char = false;
+            }
             continue;
         }
-        if b == b'\\' && bytes.get(i + 1) == Some(&b'r') {
-            i += 2;
-            continue;
+        match b {
+            b'"' => {
+                in_string = true;
+                h ^= b as u64;
+                h = h.wrapping_mul(PRIME);
+            }
+            b'\'' => {
+                in_char = true;
+                h ^= b as u64;
+                h = h.wrapping_mul(PRIME);
+            }
+            b if b.is_ascii_whitespace() => {}
+            _ => {
+                h ^= b as u64;
+                h = h.wrapping_mul(PRIME);
+            }
         }
-        h ^= b as u64;
-        h = h.wrapping_mul(PRIME);
-        i += 1;
     }
     h
 }
@@ -314,15 +334,10 @@ pub fn poly(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr_text = attr.to_string();
     let item2 = TokenStream2::from(item);
     let args = parse_macro_input!(attr as PolyArgs);
-    let span = proc_macro::Span::call_site();
 
-    let file = span.file();
-    let start_line = span.line();
-    let start_col = span.column();
-    let mut rng = rng_for(
-        "poly",
-        &format!("{attr_text}::{item2}::{file}::{start_line}::{start_col}"),
-    );
+    // 上下文只由宏参数与条目 token 内容决定，不包含路径/行列号，避免文件移动
+    // 或插入空行改变编译期随机结果。
+    let mut rng = rng_for("poly", &format!("{attr_text}::{item2}"));
 
     let inline_attr = if rng.chance(args.inline_prob) {
         quote! { #[inline(always)] }
@@ -735,13 +750,20 @@ mod tests {
     }
 
     #[test]
-    fn normalized_hash_ignores_crlf_and_escaped_cr() {
+    fn normalized_hash_ignores_whitespace_only_outside_literals() {
         let lf = fnv1a_normalized(0, "a\nb");
         let crlf = fnv1a_normalized(0, "a\r\nb");
-        let escaped = fnv1a_normalized(0, r"a\rb");
-        let plain = fnv1a_normalized(0, "ab");
         assert_eq!(lf, crlf);
-        assert_eq!(escaped, plain);
+        // 字面量内部空白必须保留：`"a b"` 与 `"ab"` 不得碰撞。
+        assert_ne!(
+            fnv1a_normalized(0, r#""a b""#),
+            fnv1a_normalized(0, r#""ab""#)
+        );
+        // 字面量内部的转义序列保持原样。
+        assert_ne!(
+            fnv1a_normalized(0, r#""a\rb""#),
+            fnv1a_normalized(0, r#""ab""#)
+        );
     }
 
     #[test]

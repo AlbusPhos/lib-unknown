@@ -39,6 +39,10 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-compiletest`：`bin_path` 在设置 `CARGO_TARGET_DIR` 时仍正确追加 `.cargo/config.toml` 的 `[build].target` 三元组；输出捕获上限 1 MiB（超出继续排空但丢弃，避免 OOM），子进程结束后以超时回收读取线程避免孙进程持管道永久挂起；`Runner` 实现 `Drop` 自动清理自身临时工程目录。
+- `lib-unknown-errors`：无 `alloc` 的 `DecodedStr::from_encoded` 将非法 UTF-8 统一按 `U+FFFD` 替换（与 `Display`/`alloc` 路径一致）并按 UTF-8 边界截断到 255 字节。
+- `lib-unknown-hide`：`hide_array!`/`hide_array_lazy!` 支持空数组 `[]` 形式并补充测试。
+- `lib-unknown-polymorphism`：规范化哈希保留字符串/字符字面量内部空白（避免不同字面量碰撞）；`#[poly]` 上下文移除文件路径与行列号，源码移动/插空行不再改变随机结果。
 - `lib-unknown-protect`：修复 x86 跳转模式在仅含前缀、body 为空时 `bytes[0]` 越界 panic；修正 Thumb-2 `LDR.W PC,[PC,#imm12]` 将 imm12 误左移 2 的解码；修复 Windows WMF 探针成功路径丢弃结尾 NUL 导致 `Drop` 永远无法删除临时目录；32 位 Linux/Android 的 `/proc/self/mem` 读取改用 `pread64` 以支持 ≥2 GiB 地址；修复 `arm64_dt` 重复 `#[poly]` 与错位文档注释；`integrity::text_integrity_linux` 打开 `/proc/self/mem` 失败时按 fail-closed 返回令牌；`firmware::linux::dmi_fingerprint` 的 `board_vendor` 读取失败按文档忽略。
 - `lib-unknown-lock`：重做 `blocking::OnceLock` 的等待机制（`phase: Mutex + Condvar`），修复初始化 panic 时并发 `wait()` 永久阻塞的问题；`wait()` 在 `try_call_once` 返回 `Err` 后仍继续阻塞，直到某次成功初始化或中毒 panic。
 - `lib-unknown-seed`：aarch64 TRNG 改为仅在编译期 `target_feature = "rand"` 时启用，移除无 `HWCAP_CPUID` 校验的 EL0 `ID_AA64ISAR0_EL1` 运行时探测（未启用 `+rand` 时 `trng()` 返回 `None`，避免旧内核/裸机 SIGILL）。
