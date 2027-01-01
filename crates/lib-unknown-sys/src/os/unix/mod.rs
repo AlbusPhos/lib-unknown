@@ -9,6 +9,7 @@
 //! - [`fd`]：文件描述符读写、关闭与定位；
 //! - [`fs`]：路径打开；
 //! - [`mm`]：内存映射；
+//! - [`module`]：动态库加载与按模块导出解析（`dlopen` / `dlsym` / `dlclose`）；
 //! - [`net`]：套接字；
 //! - [`poll`]：`poll` 事件轮询；
 //! - [`process`]：进程、线程与调试操作；
@@ -31,6 +32,7 @@ pub mod fs;
 #[cfg(feature = "fs")]
 pub(crate) mod meta;
 pub mod mm;
+pub mod module;
 pub mod net;
 pub mod poll;
 pub mod process;

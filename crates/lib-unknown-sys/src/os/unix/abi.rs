@@ -31,8 +31,25 @@ pub type DlcloseFn = unsafe extern "C" fn(handle: *mut c_void) -> c_int;
 /// `dlsym` 的函数指针类型。
 pub type DlsymFn = unsafe extern "C" fn(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 
+/// `dlopen` 标志：延迟解析未定义符号（首次使用时解析）。
+pub const RTLD_LAZY: c_int = 0x1;
+
 /// `dlopen` 标志：立即解析所有未定义符号，失败时返回错误。
 pub const RTLD_NOW: c_int = 0x2;
+
+/// `dlopen` 标志：将库的符号加入进程全局符号作用域。
+#[cfg(target_os = "macos")]
+pub const RTLD_GLOBAL: c_int = 0x8;
+/// `dlopen` 标志：将库的符号加入进程全局符号作用域。
+#[cfg(not(target_os = "macos"))]
+pub const RTLD_GLOBAL: c_int = 0x100;
+
+/// `dlopen` 标志：仅检查库是否已加载，不实际加载新库。
+#[cfg(target_os = "macos")]
+pub const RTLD_NOLOAD: c_int = 0x10;
+/// `dlopen` 标志：仅检查库是否已加载，不实际加载新库。
+#[cfg(not(target_os = "macos"))]
+pub const RTLD_NOLOAD: c_int = 0x4;
 
 /// `dlopen` 标志：符号不进入全局命名空间。
 #[cfg(target_os = "macos")]

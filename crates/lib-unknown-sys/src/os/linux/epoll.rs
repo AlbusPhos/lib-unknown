@@ -195,35 +195,40 @@ pub fn epoll_ctl(epfd: RawFd, op: usize, fd: RawFd, event: Option<&EpollEvent>) 
 /// - 等待期间被信号打断时返回 [`ErrType::SysCallRet`]（`EINTR`）。
 #[poly(inline = 0.85)]
 pub fn epoll_wait(epfd: RawFd, events: &mut [EpollEvent], timeout: c_int) -> SysResult<usize> {
-    // SAFETY: `EPOLL_WAIT` / `EPOLL_PWAIT` 为合法调用号；`events` 在调用期间有效
-    // 且可写，长度如实作为 `maxevents` 传递；负数 `timeout` 转换后低 32 位保持
-    // 原 `c_int` 位模式，内核按 int 解释为 -1（无限等待）。
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe {
-        as_usize(syscall4(
-            constants::EPOLL_WAIT,
-            epfd as usize,
-            events.as_mut_ptr() as usize,
-            events.len(),
-            timeout as usize,
-        ))
+    {
+        // SAFETY: `EPOLL_WAIT` 为合法调用号；`events` 在调用期间有效且可写，长度
+        // 如实作为 `maxevents` 传递；负数 `timeout` 转换后低 32 位保持原 `c_int`
+        // 位模式，内核按 int 解释为 -1（无限等待）。
+        unsafe {
+            as_usize(syscall4(
+                constants::EPOLL_WAIT,
+                epfd as usize,
+                events.as_mut_ptr() as usize,
+                events.len(),
+                timeout as usize,
+            ))
+        }
     }
-    // SAFETY: 同上；`sigmask` 为 0（不改变线程信号掩码），`sigsetsize` 为内核
-    // `sigset_t` 大小 8，在 `sigmask` 为空时与 `epoll_wait` 语义一致。
     #[cfg(any(
         target_arch = "aarch64",
         target_arch = "riscv64",
         target_arch = "loongarch64"
     ))]
-    unsafe {
-        as_usize(syscall6(
-            constants::EPOLL_PWAIT,
-            epfd as usize,
-            events.as_mut_ptr() as usize,
-            events.len(),
-            timeout as usize,
-            0,
-            8,
-        ))
+    {
+        // SAFETY: `EPOLL_PWAIT` 为合法调用号；`events` 在调用期间有效且可写，长度
+        // 如实作为 `maxevents` 传递；`sigmask` 为 0（不改变线程信号掩码），
+        // `sigsetsize` 为内核 `sigset_t` 大小 8，与 `epoll_wait` 语义一致。
+        unsafe {
+            as_usize(syscall6(
+                constants::EPOLL_PWAIT,
+                epfd as usize,
+                events.as_mut_ptr() as usize,
+                events.len(),
+                timeout as usize,
+                0,
+                8,
+            ))
+        }
     }
 }
