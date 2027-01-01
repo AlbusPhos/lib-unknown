@@ -61,7 +61,7 @@ fn main() {
 | `token_not(r)` | 对令牌执行逻辑取反并重新签发，保留原始 16 位摘要 `(fold8, low8)`；输入令牌校验失败返回 `ErrType::DataTampered` |
 | `verify_with_true` / `verify_with_false` | 单分支校验分发，返回 `Option<R>`：谓词为对应布尔值时执行闭包返回 `Some(R)`，否则返回 `None` 并做无意义掩码运算；令牌校验失败则进入自旋阻断，防止攻击者篡改令牌跳过判断 |
 | `verify_with(r, i, tf, ff)` | 同构双分支校验分发，返回 `R`；依据还原的布尔值调用 `tf` 或 `ff`，令牌校验失败时自旋阻断 |
-| `cfg_if!` / `cfg_match!` | 基于函数指针表的抗优化运行时分发宏（支持非 `Copy` 捕获值） |
+| `cfg_if!` / `cfg_match!` | 基于函数指针表的抗优化运行时分发宏（`cfg_if!` 条件必须为 `bool`；`cfg_match!` 分支体不可引用模式绑定，守卫在首次命中后短路；非 `Copy` 捕获值不能跨分支共享） |
 | `utils` | 确定性 Miller–Rabin `is_prime`、`isqrt`、`fib_u64`、`gcd_u32` / `gcd_u64`、`inv_mul64`；`utils::mask_and_verify` 提供 `mask` / `mask_use_seed`、`verify` 系列与聚合辅助（`mask` 等同时在 crate 根重导出） |
 | `calc` | `fast` / `medium` / `heavy` 三层底层谓词函数集合 |
 

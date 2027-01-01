@@ -39,6 +39,7 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-opaque`：修复 `cfg_if!` 将任意整数条件转换为表索引导致的越界读 UB（现强制 `bool` 条件）；`cfg_match!` 在首分支命中后短路后续 `if` 守卫，并在文档中明确模式绑定仅可用于守卫、非 `Copy` 捕获不能跨分支共享。
 - `lib-unknown-hash` 的 `hash-hmix2612301` 特性补齐 `hash-core` 依赖，修复仅启用该特性时 crate 内容为空的问题。
 - 修复非全特性与 Windows 目标的 intra-doc 断链（`errors` / `types` / `sys` / `rand`），并校正 README 特性表、平台矩阵、API 与安全语义说明及 docs.rs / CHANGELOG 链接与记录。
 

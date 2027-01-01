@@ -4,13 +4,17 @@
 ///
 /// 通过将真假分支闭包放入栈上跳转表并用 `black_box` / 汇编查表分发，
 /// 降低编译器将条件折叠或静态分支预测的概率。支持双分支与省略 `else` 的单分支形式。
+///
+/// `$cond` 必须是 `bool`（或可被类型标注为 `bool` 的表达式），且只求值一次；
+/// 非布尔条件会在编译期被拒绝。
 #[macro_export]
 macro_rules! cfg_if {
     ($cond:expr, $b1:block) => {
         $crate::cfg_if!($cond, $b1, { () })
     };
     ($cond:expr, $b1:block, $b2:block) => {{
-        let __idx = core::hint::black_box(($cond) as usize);
+        let __cond: bool = ($cond);
+        let __idx = core::hint::black_box(usize::from(__cond));
 
         #[inline(always)]
         fn __infer_ret<R>() -> R {
@@ -55,8 +59,9 @@ macro_rules! cfg_if {
         ) -> R {
             let selected_fn: unsafe fn(*mut ()) -> R;
             let selected_env: *mut ();
-            // SAFETY: `$cond as usize` 仅取值 `0` 或 `1`，严格落在长度为 2 的
-            // `fn_table` / `env_table` 范围内；取出的函数指针与对应闭包环境指针一一匹配且仅调用一次。
+            // SAFETY: `__idx` 由 `bool` 经 `usize::from` 转换，只可能取 `0` 或 `1`，
+            // 严格落在长度为 2 的 `fn_table` / `env_table` 范围内；取出的函数指针与
+            // 对应闭包环境指针一一匹配且仅调用一次。
             unsafe {
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
                 {
@@ -112,12 +117,47 @@ macro_rules! cfg_if {
 ///
 /// 顺序无分支计算首个命中分支索引，再经函数指针表跳转到对应分支闭包；
 /// 支持花括号包裹风格与扁平参数风格。
+///
+/// # 语义与限制
+///
+/// - 首个命中的分支拥有最高优先级；命中后，后续分支的 `if` 守卫**不会**再被求值。
+/// - 模式中的绑定（如 `Ok(x)` 中的 `x`）只可在 `if` 守卫中使用，不能在分支体
+///   `$body` 中引用（分支体在独立闭包中求值）。
+/// - 多个分支共享同一个非 `Copy` 捕获变量会因重复移动而编译失败；如有需要请在
+///   分支体内自行借用或在宏调用前克隆/引用。
+/// - 分支模式仍须穷尽所有可能值（与普通 `match` 一致），否则编译失败。
 #[macro_export]
 macro_rules! cfg_match {
     // 语法支持 1：带花括号包裹的风格 cfg_match!(val, { 1 => { ... }, _ => { ... } })
     ($val:expr, { $( $tt:tt )* }) => {
         $crate::cfg_match!($val, $($tt)*)
     };
+    // 单分支探测：无守卫（仅在尚未命中时匹配）
+    (@__probe $val:ident, $matched:ident, $cur:ident, $acc:ident, $pat:pat) => {{
+        #[allow(unreachable_patterns, unused_variables)]
+        let __hit = (match *$val {
+            $pat if $matched == 0 => true,
+            _ => false,
+        }) as usize;
+        let __take = core::hint::black_box(__hit & (1usize.wrapping_sub($matched)));
+        $acc |= __take.wrapping_mul($cur);
+        $matched |= __take;
+        $cur += 1;
+        let _ = $acc;
+    }};
+    // 单分支探测：带守卫（已命中时短路，不再求值守卫）
+    (@__probe $val:ident, $matched:ident, $cur:ident, $acc:ident, $pat:pat if $guard:expr) => {{
+        #[allow(unreachable_patterns, unused_variables)]
+        let __hit = (match *$val {
+            $pat if $matched == 0 && ($guard) => true,
+            _ => false,
+        }) as usize;
+        let __take = core::hint::black_box(__hit & (1usize.wrapping_sub($matched)));
+        $acc |= __take.wrapping_mul($cur);
+        $matched |= __take;
+        $cur += 1;
+        let _ = $acc;
+    }};
     // 语法支持 2：扁平参数风格 cfg_match!(val, 1 => { ... }, _ => { ... })
     (
         $val:expr,
@@ -133,21 +173,12 @@ macro_rules! cfg_match {
             }
             let mut __acc_idx: usize = 0;
             let mut __matched: usize = 0; // 0: 尚未匹配, 1: 已命中过前置分支
-            #[allow(unused_assignments)]
+            #[allow(unused_assignments, unused_mut)]
             let mut __cur_idx: usize = 0;
             $(
-                {
-                    #[allow(unreachable_patterns, unused_variables)]
-                    let __hit = (match *__val {
-                        $pat $(if $guard)? => true,
-                        _ => false,
-                    }) as usize;
-                    let __take = core::hint::black_box(__hit & (1usize.wrapping_sub(__matched)));
-                    __acc_idx |= __take.wrapping_mul(__cur_idx);
-                    __matched |= __take;
-                    __cur_idx += 1;
-                }
+                $crate::cfg_match!(@__probe __val, __matched, __cur_idx, __acc_idx, $pat $(if $guard)?);
             )+
+            let _ = (&__matched, &__cur_idx);
             __acc_idx
         };
 
@@ -475,5 +506,46 @@ mod tests {
             1 => panic!("expected panic in branch 1"),
             _ => 200,
         });
+    }
+
+    #[test]
+    fn test_cfg_match_guards_short_circuit_after_match() {
+        let later_guard_evals = Cell::new(0usize);
+        let lg = &later_guard_evals;
+        let res = crate::cfg_match!(5i32, {
+            5 => 1i32,
+            _ if { lg.set(lg.get() + 1); true } => 2i32,
+            _ if { lg.set(lg.get() + 1); true } => 3i32,
+            _ => 4i32,
+        });
+        assert_eq!(res, 1);
+        assert_eq!(later_guard_evals.get(), 0);
+
+        // 首次命中前，守卫应按顺序求值并在命中后停止。
+        later_guard_evals.set(0);
+        let res = crate::cfg_match!(5i32, {
+            0 => 10i32,
+            _ if { lg.set(lg.get() + 1); false } => 20i32,
+            _ if { lg.set(lg.get() + 1); true } => 30i32,
+            _ if { lg.set(lg.get() + 1); true } => 40i32,
+            _ => 50i32,
+        });
+        assert_eq!(res, 30);
+        assert_eq!(later_guard_evals.get(), 2);
+    }
+
+    #[test]
+    fn test_cfg_if_condition_evaluated_once() {
+        let evals = Cell::new(0usize);
+        let r = crate::cfg_if!(
+            {
+                evals.set(evals.get() + 1);
+                true
+            },
+            { 1u32 },
+            { 2u32 }
+        );
+        assert_eq!(r, 1);
+        assert_eq!(evals.get(), 1);
     }
 }
