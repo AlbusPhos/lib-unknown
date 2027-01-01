@@ -176,7 +176,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`binfmt`] | [`lib-unknown-binfmt`](https://docs.rs/lib-unknown-binfmt) | ❌ | **二进制格式解析**：安全的 `no_std` ELF32/64、PE32/PE32+、Mach-O64 解析（头/段/节/符号/导入导出/重定位/Export Trie），零分配 Reader 核心与可选 `alloc` 拥有型接口，供 `sys` 与 `protect` 共用 |
 | [`encoding`] | [`lib-unknown-encoding`](https://docs.rs/lib-unknown-encoding) | ✅ | **编码**：`hex` / `base64`（标准 & URL-safe）/ `e2612181`（二值空白隐写）编解码 |
 | [`opaque`] | [`lib-unknown-opaque`](https://docs.rs/lib-unknown-opaque) | ❌ | **不透明谓词**：编译期随机恒真 / 恒假谓词（`fast` / `medium` / `heavy`）、`verify_with` 校验分发、`cfg_if!` / `cfg_match!` 宏 |
-| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect` 聚合启用全部四个探针特性：`protect-detect-dbg`（Linux/Android 反调试探针；macOS `sysctl_ptrace` / dyld `suspicious_dylibs` / 环境变量探针；Windows 独立反调试探针；其它目标不编译探针）、`protect-detect-sandbox`（时钟漂移、环境变量用户名/主机名与系统 API 不一致检测 `env_identity_mismatch`）、`protect-detect-vm`（按当前 OS/架构条件编译的 CPUID hypervisor/品牌/自洽性、`VBoxVBoxVBox`+`Hv#1`、环境变量用户名/主机名特征 `env_fingerprint`、x87/BT/SIMD/LSE 指令语义、DMI 云指纹/VirtualBox 扩展字段、PCI/SCSI/USB/存储设备描述符、ACPI FADT 与 OEM 原始表、Guest Additions 注册表/文件、Windows MAC OUI/共享卷/GA ISO 卷标、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器、Wine 特有导出检测）与 `protect-detect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd、Linux 序言/全可执行段/smaps/GOT、Windows ntdll/导出/固定调试 API/EAT/IAT/私有页/全 `.text`、macOS `__TEXT` 权限/dyld/csops、Android 命名页/maps/PLT-GOT）；各探针独立返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险；`false` 表示风险或核心截断/缺失，且 `verify(token)?.1.1` 为 `1..=255` 命中确定性评分；`None` 表示无法判定）；提供根入口 `detect()` 与四模块 `detect()` 分层聚合（L0→L4 固定层序、层内运行期随机、累计 230 分立即返回风险，高确定性探针可单项触发）；可选 `protect-runtime-lock` 提供双帧运行时锁/单向熔断状态机及基于 `detect()` 的全局门禁与周期调度（`RUNTIME_LOCK` / `advance_detect` / `fast_check` / `periodic_detect*`）；始终 `no_std` |
+| [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect` 聚合启用全部四个探针特性：`protect-detect-dbg`（Linux/Android 反调试探针；macOS `sysctl_ptrace` / dyld `suspicious_dylibs` / 环境变量探针；Windows 独立反调试探针；其它目标不编译探针）、`protect-detect-sandbox`（时钟漂移、环境变量用户名/主机名与系统 API 不一致检测 `env_identity_mismatch`）、`protect-detect-vm`（按当前 OS/架构条件编译的 CPUID hypervisor/品牌/自洽性、`VBoxVBoxVBox`+`Hv#1`、环境变量用户名/主机名特征 `env_fingerprint`、x87/BT/SIMD/LSE 指令语义、DMI 云指纹/VirtualBox 扩展字段、PCI/SCSI/USB/存储设备描述符、ACPI FADT 与 OEM 原始表、Guest Additions 注册表/文件、Windows MAC OUI/共享卷/GA ISO 卷标、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器、Wine 特有导出检测）与 `protect-detect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd、Linux 序言/全可执行段/smaps/GOT、Windows ntdll/导出/固定调试 API/EAT/IAT/私有页/全 `.text`、macOS `__TEXT` 权限/dyld/csops、Android 命名页/maps/PLT-GOT）；各探针独立返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险；`false` 表示风险或核心截断/缺失，且 `verify(token)?.1.1` 为 `1..=255` 命中确定性评分；`None` 表示无法判定）；提供根入口 `detect()` 与四模块 `detect()` 分层聚合（L0→L4 固定层序、层内运行期随机、累计 230 分立即返回风险，高确定性探针可单项触发）；`protect` 聚合默认包含 `protect-runtime-lock`，后者提供双帧运行时锁/单向熔断状态机及基于 `detect()` 的全局门禁与周期调度（`RUNTIME_LOCK` / `advance_detect` / `fast_check` / `periodic_detect*`，因此需 `target_has_atomic = "64"`）；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
 [`errors`]: https://docs.rs/lib-unknown-errors
@@ -195,7 +195,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`compiletest`]: https://docs.rs/lib-unknown-compiletest
 [`binfmt`]: https://docs.rs/lib-unknown-binfmt
 
-> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241`、`hash-hashmap`、`hash-hmix2612301` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认不启用额外特性（`default = []`），`protect` 默认启用 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 全部四个探针特性以及 `protect-runtime-lock`），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
+> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241`、`hash-hashmap`、`hash-hmix2612301` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认不启用额外特性（`default = []`），`protect` 默认启用 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 全部四个探针特性以及 `protect-runtime-lock`），`binfmt` 默认启用全部格式解析，`sys` 子 crate 的 `default = ["sys", "sys-auto-open", "io", "fs"]`（`sys` 聚合包含 `sys-win` / `sys-unix`；`io`、`fs` 与由 `fs` 传递启用的 `time` 同属默认集合）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
 ---
 
@@ -221,8 +221,8 @@ assert_eq!(&decoded[..m], b"hi");
 | Feature | 默认启用 | 依赖 | 说明 |
 |:---|:---:|:---|:---|
 | `default` | ✅ | `rand`, `sys`, `types`, `crypto`, `hash`, `lock`, `encoding` | 默认启用的标准特性集合 |
-| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，`lock` 同步原语切换为 `std::sync` 阻塞实现 |
-| `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-protect?/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
+| `std` | ❌ | `alloc`, `lib-unknown-lock?/std`, `lib-unknown-rand?/std` | 启用标准库；关闭 `no_std`，`lock` 同步原语切换为 `std::sync` 阻塞实现；同时启用 `rand-cwg` 时 `rand` 全局默认源切换为每线程 `Cwg128x64` |
+| `alloc` | ❌ | `lib-unknown-errors/alloc`, `lib-unknown-protect?/alloc`, `lib-unknown-rand?/alloc`, `lib-unknown-types?/alloc`, `lib-unknown-encoding?/alloc`, `lib-unknown-sys?/alloc`, `lib-unknown-binfmt?/alloc` | 为已启用的组件提供堆分配支持，不单独激活可选组件 |
 | `compiletest` | ❌ | `dep:lib-unknown-compiletest`, `std` | 动态编译运行代码片段（仅开发期） |
 
 ### 核心功能模块与子特性
@@ -231,31 +231,31 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---:|:---|:---|
 | `rand` | ✅ | `rand-default`, `rand-chacha`, `rand-xoshiro` | 全部随机数能力（`rand-cwg` 由 `rand-default` 启用） |
 | `rand-default` | ✅ | `rand-seed`, `rand-core`, `rand-cwg` | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG） |
-| `rand-seed` | ✅ | `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed` | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
-| `rand-core` | ✅ | `rand-splitmix64`, `crypto-core`, `lib-unknown-rand/rand-core` | `RngCore` / `Rng` 等核心 trait 与全局便捷接口 |
-| `rand-splitmix64` | ✅ | `crypto-core` | SplitMix64 生成器（含原子共享变体） |
-| `rand-cwg` | ✅ | `crypto-core` | CWG 64 / 128 位生成器 |
-| `rand-chacha` | ✅ | `crypto-core` | ChaCha 8 / 12 / 14 / 20 轮生成器 |
-| `rand-xoshiro` | ✅ | `crypto-core` | xoshiro256 / xoroshiro128 四种变体 |
+| `rand-seed` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed` | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
+| `rand-core` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-core`, `crypto-core` | `RngCore` / `Rng` 等核心 trait 与全局便捷接口 |
+| `rand-splitmix64` | ❌ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-splitmix64`, `crypto-core` | SplitMix64 生成器（含原子共享变体） |
+| `rand-cwg` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-cwg`, `crypto-core` | CWG 64 / 128 位及 `Cwg128x64` 生成器 |
+| `rand-chacha` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-chacha`, `crypto-core` | ChaCha 8 / 12 / 14 / 20 轮生成器 |
+| `rand-xoshiro` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-xoshiro`, `crypto-core` | xoshiro256 / xoroshiro128 四种变体 |
 | `sys` | ✅ | `sys-win`, `sys-unix` | 全部系统接口 |
-| `sys-syscall` | ✅ | `dep:lib-unknown-sys` | 兼容别名：裸 `syscall0`–`syscall6` 已随 crate 始终可用 |
+| `sys-syscall` | ❌ | `dep:lib-unknown-sys` | 兼容别名：等价于引入 `lib-unknown-sys`（裸 `syscall0`–`syscall6` 随该 crate 提供） |
 | `sys-win` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win` | Windows DLL 动态符号解析（仅 Windows 目标编译） |
 | `sys-unix` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix` | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装 |
-| `sys-auto-open` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-auto-open` | `resolve` 未命中时自动加载系统目录未加载库；关闭后直接转发 `resolve_now` |
+| `sys-auto-open` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-auto-open` | `resolve` 未命中时自动加载系统目录未加载库；关闭后直接转发 `resolve_now`（子 crate 默认启用，门面默认不启用） |
 | `sys-io` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/io` | 稳定、std 风格的高层 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`；Unix fd + Windows Win32 句柄） |
 | `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
 | `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
 | `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
-| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var`，拥有型 `String`） |
+| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var` 及 `unsafe` 的 `set_var` / `remove_var`；拥有型 `String`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
-| `types-str` | ✅ | `types-buffer` | UTF-8 安全字符串容器 |
-| `types-cstr` | ✅ | `types-buffer` | NUL 结尾 C 字符串容器 |
+| `types-str` | ✅ | `types-buffer`, `lib-unknown-types/types-str` | UTF-8 安全字符串容器 |
+| `types-cstr` | ✅ | `types-buffer`, `lib-unknown-types/types-cstr` | NUL 结尾 C 字符串容器 |
 | `crypto` | ✅ | `crypto-core`, `crypto-aac2612181`, `crypto-chacha20`, `crypto-aac2612182` | 全部密码与混淆能力 |
 | `crypto-core` | ✅ | `lock`, `dep:lib-unknown-crypto`, `lib-unknown-crypto/crypto-core` | S/P 盒、填充、置换与混合原语（`mix` / `mix2612183` 可逆置换族） |
-| `crypto-aac2612181` | ✅ | `crypto-core` | AAC2612181 第一代字节级混淆 |
-| `crypto-aac2612182` | ✅ | `crypto-core` | AAC2612182 64 字节分组混淆 |
-| `crypto-chacha20` | ✅ | `crypto-core` | RFC 8439 ChaCha20 |
+| `crypto-aac2612181` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-aac2612181` | AAC2612181 第一代字节级混淆 |
+| `crypto-aac2612182` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-aac2612182` | AAC2612182 64 字节分组混淆 |
+| `crypto-chacha20` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-chacha20` | RFC 8439 ChaCha20 |
 | `hash` | ✅ | `hash-core`, `hash-fh2612241`, `hash-hashmap`, `hash-hmix2612301`, `lib-unknown-hash/hash-seed` | 轻量哈希、模糊哈希、128 位雪崩混合与定容哈希表 |
 | `hash-core` | ✅ | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core` | `Hasher2612181` 轻量哈希与 `BuildHasher` 便捷接口 |
 | `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（5 字节滑窗/四分位量化，`fh2612241_calc` / `fh2612241_diff`） |
@@ -267,11 +267,11 @@ assert_eq!(&decoded[..m], b"hi");
 | `binfmt-macho` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
 | `lock` | ✅ | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
 | `encoding` | ✅ | `encoding-e2612181`, `encoding-hex`, `encoding-base64` | hex / base64 / E2612181 编解码 |
-| `encoding-hex` | ✅ | — | 十六进制编解码 |
-| `encoding-e2612181` | ✅ | `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
-| `encoding-base64` | ✅ | — | Base64 编解码（含 URL-safe 字母表） |
+| `encoding-hex` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-hex` | 十六进制编解码 |
+| `encoding-e2612181` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-e2612181`, `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
+| `encoding-base64` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-base64` | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
-| `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面映射子 crate 的 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 与 `protect-runtime-lock`）；只需部分探针时可直接依赖子 crate 并使用 `default-features = false` 显式启用对应 `protect-*` |
+| `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面映射子 crate 的 `protect` 聚合（默认包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 与 `protect-runtime-lock`，因此需要 `target_has_atomic = "64"`）；只需部分探针时可直接依赖子 crate 并使用 `default-features = false` 显式启用对应 `protect-*` |
 | `protect-runtime-lock` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-runtime-lock` | 双帧运行时锁与单向熔断状态机（`peek()` / `LockState` 区分瞬态竞争与终态、`try_is_primed()`、`checkpoint()` / `check_anchor()` 锚点校验、纯锁与熔断）；同时启用任一 `protect-detect-*` 探针特性时提供 `detect()` 驱动的全局门禁 `RUNTIME_LOCK` 与 `advance_detect` / `fast_check` / `periodic_detect*` 周期调度（`detect()` 返回 `None` 按 fail-closed 处理）；依赖 `crypto-core`、`lib-unknown-lock` 与 `lib-unknown-opaque`，要求 64 位原子操作 |
 
 ### 高级与平台专属特性
@@ -279,7 +279,7 @@ assert_eq!(&decoded[..m], b"hi");
 | Feature | 默认启用 | 依赖 | 说明 |
 |:---|:---:|:---|:---|
 | `sys-win-evasion-fsgsbase` | ❌ | `sys-win`, `lib-unknown-sys/sys-win-evasion-fsgsbase` | 仅 Windows x86_64：用 `RDGSBASE` 取代 `gs:[0x60]` 读取 PEB；需硬件与系统支持 FSGSBASE，无运行时回退 |
-| `sys-cache-{48,64,96,128}` | ❌ | — | 控制 `resolve` 的 LRU 缓存槽位大小 |
+| `sys-cache-{48,64,96,128}` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-cache-{48,64,96,128}` | 控制 `resolve` 的 LRU 缓存槽位大小（默认 48，多特性取最大值） |
 
 最小化构建示例：
 
@@ -349,14 +349,18 @@ cargo build --release --no-default-features --features rand,types
 
 欢迎提交 Issue 报告问题或发起 Pull Request 贡献代码！
 
-- 提交新功能 PR 前，请先阅读本项目的[设计哲学](#设计哲学-design-philosophy)与完整开发规范 [CONTRIBUTING.md](CONTRIBUTING.md)；与核心定位冲突的功能特性可能不会被合入，建议先通过 Issue 讨论。
-- 提交 PR 前请确保在本地（MSRV `1.92`）通过以下检查：
+- 提交新功能 PR 前，请先阅读本项目的[设计哲学](#设计哲学-design-philosophy)与完整开发规范 [CONTRIBUTING.md](https://github.com/AlbusPhos/lib-unknown/blob/main/CONTRIBUTING.md)；与核心定位冲突的功能特性可能不会被合入，建议先通过 Issue 讨论。
+- 提交 PR 前请确保在本地（MSRV `1.92`）通过以下检查（完整清单见 `CONTRIBUTING.md` §6）：
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-cargo doc --workspace --no-deps --all-features
+cargo +1.92 clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo test --workspace --doc --all-features --locked
+cargo test -p lib-unknown --no-default-features --locked
+RUSTDOCFLAGS="-D warnings -D rustdoc::broken_intra_doc_links" \
+  cargo doc --workspace --no-deps --all-features --locked
+cargo publish --workspace --dry-run --locked
 ```
 
 - 改动涉及 `feature` 或 `pub` API 时，请同时更新 README 与 CHANGELOG。
@@ -365,10 +369,10 @@ cargo doc --workspace --no-deps --all-features
 
 ## 变更日志 (Changelog)
 
-本项目遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/) 规范。各版本的详细变更记录请查阅 [CHANGELOG.md](CHANGELOG.md)。
+本项目遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/) 规范。各版本的详细变更记录请查阅 [CHANGELOG.md](https://github.com/AlbusPhos/lib-unknown/blob/main/CHANGELOG.md)。
 
 ---
 
 ## 开源协议 (License)
 
-本项目基于 [MPL-2.0](./LICENSE) 协议开源。除非另有明确声明，您提交的任何贡献默认按同等协议条款授权。
+本项目基于 [MPL-2.0](https://github.com/AlbusPhos/lib-unknown/blob/main/LICENSE) 协议开源。除非另有明确声明，您提交的任何贡献默认按同等协议条款授权。

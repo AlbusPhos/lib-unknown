@@ -4,7 +4,7 @@
 //! 内联汇编分发。
 //!
 //! 本模块直接触发内核陷入，不进行 errno 映射；需要 `SysResult` 包装与常用调用
-//! 封装时请使用 `unix::syscall`（需启用 `"sys-unix"`）。
+//! 封装时请使用 `crate::os::unix`（需启用 `"sys-unix"`）。
 //!
 //! Linux / Android / macOS 目标还提供 ABI 稳定的系统调用号（`constants`）、
 //! 纯数值标志位（`flags`）与 `ptrace` 请求号（`ptrace_req`）；Windows NT 的

@@ -235,7 +235,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 | `periodic_detect_with(cycle, input, tf, ff) -> Result<RT, RF>` | 按同一周期调度分发显式回调：通过时调用 `tf(input)` 返回 `Ok`，未通过时调用 `ff(input)` 返回 `Err` |
 | `periodic_detect_with_crash(cycle, input, tf) -> R` | 按同一周期调度；通过时调用 `tf(input)` 并返回，未通过时进入内部崩溃路径（不返回），用于以进程终止作为拒绝策略的场景 |
 
-> 旧全局接口 `refresh()` / `is_active()` 已废弃，不再提供；请使用上述 `periodic_detect*` 系列接口（或 `advance_detect()` / `fast_check()`）驱动 `RUNTIME_LOCK`。
+> 请使用上述 `periodic_detect*` 系列接口（或 `advance_detect()` / `fast_check()`）驱动 `RUNTIME_LOCK`。
 
 - 生命周期 `Unprimed → Active → Fused` 写入 `cur` / `rec` 双帧，`prev_hash` 链接相邻帧并参与结构校验（同时校验 phase 与令牌布尔值一致性）：初始 `Unprimed` 默认 fail-closed；**首次 `advance` 无论真假都会离开 `Unprimed`**，为真进入 `Active`，为假或被篡改直接 `Fused`；`Active` 后当前令牌纳入每次聚合，任一探针为假或被篡改即熔断。
 - 写者由自旋互斥标志串行化，发布阶段以单个 `seq` 保护双帧（`cur` / `rec`）；`SeqWrite` 异常 Drop 或写者 unwind 时先置 `Poisoned` 再恢复偶数 `seq`，避免奇数 `seq` 卡死。`no_std` 下写者锁为自旋锁；持有者被抢占时其他推进/读取调用会忙等。

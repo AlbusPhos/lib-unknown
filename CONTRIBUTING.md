@@ -7,7 +7,7 @@
 ## 1. 核心架构与依赖红线
 
 1. **`no_std` 优先与零默认第三方依赖**：
-   - 除 `lib-unknown-polymorphism`（过程宏 crate，仅在编译期依赖 `proc-macro2` / `quote` / `syn`）及 WASM 目标熵源（`lib-unknown-seed` 按 target 条件引入 `wasm-bindgen` / `wasi`）外，运行时 crate 默认保持 **`#![no_std]`、零 `crates.io` 依赖、不链接 `libc`**。
+   - 除 `lib-unknown-polymorphism`（过程宏 crate，仅在编译期依赖 `proc-macro2` / `quote` / `syn`）、仅开发期使用且依赖 `std` 的 `lib-unknown-compiletest` 及 WASM 目标熵源（`lib-unknown-seed` 按 target 条件引入 `wasm-bindgen` / `wasi`）外，运行时 crate 默认保持 **`#![no_std]`、零 `crates.io` 依赖、不链接 `libc`**。
    - 堆分配能力必须通过显式的 `alloc` feature 隔离，标准库能力通过 `std` feature 隔离（`std` 传递启用 `alloc`）。
 2. **Workspace 分层原则**：
    - 新功能先放入对应职责的独立子 crate，再由门面 crate [`lib-unknown`](crates/lib-unknown) 按细粒度 feature 重导出；
@@ -50,6 +50,7 @@
    - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
    - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
    - **例外（`lib-unknown-protect`）**：`default = ["protect"]`，聚合 `protect = ["protect-detect-dbg", "protect-detect-sandbox", "protect-detect-vm", "protect-detect-hook", "protect-runtime-lock"]`，默认启用全部四类探针与运行时锁（含 `protect-detect-sandbox` / `protect-detect-vm` / `protect-detect-hook` 高危对抗探针）。门面 `lib-unknown` 的 `protect` 特性映射到 `lib-unknown-protect/protect`，同样包含全部四类探针；直接依赖子 crate 时若只需部分探针，应使用 `default-features = false` 并显式启用所需 `protect-*`。
+   - **例外（`lib-unknown-sys`）**：保留历史上直接以模块名命名的 `io` / `fs` / `time` / `thread` / `env` 与 `alloc` 特性，其 `default = ["sys", "sys-auto-open", "io", "fs"]`；`sys` 聚合仅包含 `sys-win` / `sys-unix`，`io` / `fs` / `time` 属于默认集合或由 `fs` 传递启用，不并入 `sys` 聚合。新增子功能应优先使用 `sys-<subfeature>` 前缀，既有名称保持兼容以避免破坏性变更。
    ```toml
    # 示例：crates/lib-unknown-encoding/Cargo.toml
    [features]

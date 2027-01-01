@@ -29,8 +29,7 @@
 - `lib-unknown-hide` 新增字节串混淆宏：`hide_bytes!(b"...")`（编译期 XOR 掩码，运行时经 `black_box` 还原为 `[u8; N]`；超过 255 字节时索引掩码按 256 回绕），门面根路径重导出；惰性变体 `hide_bytes_lazy!(b"...")` 需 `hide-lazy`，在门面 `lock` 特性下重导出，首次解引用时解密并缓存。与 `hide_array!` 同为混淆而非加密。
 - `lib-unknown-opaque` 新增 `token_not(r)`：校验令牌后翻转布尔值并重新签发，保留原 16 位摘要 `(fold8, low8)`；输入被篡改返回 `ErrType::DataTampered`。
 - `lib-unknown-protect::runtime_lock`（原 `lib-unknown-opaque::runtime_lock`）新增带外锚点 `Anchor` 与 `RuntimeLock::checkpoint()` / `check_anchor()`（在可信位置保存推进步数与帧 hash，检测整对历史帧回滚或同一步数分叉，触发后永久熔断并返回 `Tampered`），以及 `peek()` 状态查询与 `try_is_primed()` 精确查询接口。
-- `lib-unknown-protect::runtime_lock` 新增与 `detect()` 组合的全局门禁与周期调度（同时启用 `protect-runtime-lock` 与任一 `protect-detect-*` 探针特性时可用）：`RUNTIME_LOCK`（首次访问创建并推进的全局 `LazyLock<RuntimeLock>`，`detect()` 命中风险或返回 `None` 时均按 fail-closed 注入假令牌进入 `Fused`）、`advance_detect()`、`fast_check()`（仅 `Active` 返回 `true`），以及以均值为 `cycle` 次调用的随机间隔在完整检测与快速门禁间切换的 `periodic_detect()` / `periodic_detect_with()` / `periodic_detect_with_crash()`（`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用；`periodic_detect_with_crash` 未通过时进入内部 `crash` 崩溃处置路径）。旧全局接口 `refresh()` / `is_active()` 已废弃，不提供。
-- `lib-unknown-sys` 的 `fs::PathBuf`（`alloc`，Unix/Windows）实现 `core::str::FromStr`（错误类型 `io::Error`），可用 `str::parse` 构造路径。
+- `lib-unknown-protect::runtime_lock` 新增与 `detect()` 组合的全局门禁与周期调度（同时启用 `protect-runtime-lock` 与任一 `protect-detect-*` 探针特性时可用）：`RUNTIME_LOCK`（首次访问创建并推进的全局 `LazyLock<RuntimeLock>`，`detect()` 命中风险或返回 `None` 时均按 fail-closed 注入假令牌进入 `Fused`）、`advance_detect()`、`fast_check()`（仅 `Active` 返回 `true`），以及以均值为 `cycle` 次调用的随机间隔在完整检测与快速门禁间切换的 `periodic_detect()` / `periodic_detect_with()` / `periodic_detect_with_crash()`（`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用；`periodic_detect_with_crash` 未通过时进入内部 `crash` 崩溃处置路径）。- `lib-unknown-sys` 的 `fs::PathBuf`（`alloc`，Unix/Windows）实现 `core::str::FromStr`（错误类型 `io::Error`），可用 `str::parse` 构造路径。
 - `lib-unknown-sys` 扩展 `os::unix` 平台薄封装（均带 `#[poly]`、零分配、保留原始 errno）：`fd` 增加 `dup2` / `dup3` / `pipe` / `pipe2` / `fcntl` / `ioctl` / `pread` / `pwrite`；`process` 增加 `kill` / `getppid` / `getuid` / `geteuid` / `getgid` / `getegid` / `sched_yield`；`signal` 增加 `sigprocmask`、平台 `SIG_BLOCK` / `SIG_UNBLOCK` / `SIG_SETMASK` 与 `SigSet` 的 `empty` / `full` / `add` / `remove` / `contains`；`net` 增加 `sendto` / `recvfrom` / `setsockopt` / `getsockopt` / `shutdown` / `socketpair` / `getsockname` / `getpeername` / `accept4`（Linux/Android）；新增 `os::unix::poll`（`PollFd` / `poll`，asm-generic 架构经 `ppoll` 实现）；`fs` 增加 `getcwd` / `chdir` / `access` / `faccessat` / `mkdir` / `unlink` / `rmdir` / `rename`；`mm` 增加 `madvise` / `mlock` / `munlock` / `msync`。
 - `lib-unknown-sys` 扩展平台专属 `os` 薄封装：Linux/Android 新增 `os::linux::epoll`（`EpollEvent` 按架构匹配 x86_64 packed 与其余架构自然对齐布局，`epoll_create1` / `epoll_ctl` / `epoll_wait` 在 asm-generic 架构经 `epoll_pwait` 实现）与 `os::linux::process::{tgkill, prctl, consts}`；macOS 新增 `os::macos::{sysctl, dyld}` 并公开/扩展 `os::macos::mach`（`task_info` / `mach_vm_region` / `mach_vm_protect`）与 `os::macos::process::csops`；Windows 新增 `os::win::{module, process, memory, mapping, device}`（显式模块加载与按模块导出解析、进程/线程 ID 与等待、`Virtual*` 虚拟内存、文件映射视图、`DeviceIoControl`）及 `os::win::handle::set_last_error`。同步补充 `syscall::constants` / `syscall::flags` 中对应的 Linux/macOS 调用号与 `fcntl`/`poll`/`shutdown`/`madvise`/`msync`/网络等常量，并新增各平台集成测试（Windows 测试已在 Wine 与 Win11 VM 验证）。
 - `lib-unknown-sys` 新增 `os::unix::module`（`sys-unix`）：提供 `DlHandle` 不透明加载句柄、`dlopen` / `dlsym` / `dlclose`（`dlopen(None, ...)` 返回主程序句柄，失败时附带 `dlerror` 文本上下文），并从 `os::unix::abi` 补充/重导出 `RTLD_LAZY` / `RTLD_NOW` / `RTLD_LOCAL` / `RTLD_GLOBAL` / `RTLD_NODELETE` / `RTLD_NOLOAD` 标志；全部经 `resolve_now` 解析 libc/libSystem，不链接符号、不触发自动加载，并新增 Unix 集成测试。
@@ -42,7 +41,7 @@
 - **[BREAKING]** `lib-unknown-compiletest` 的 `Runner::new` 新增第三个参数 `name: Option<&str>`：仅保留 ASCII 大小写字母、数字与连字符 `-`，过滤后非空时工程名变为 `dyn_test_{name}_{id}`，否则保持 `dyn_test_{id}`；`BatchRunner` 传入任务标签，`run` 传 `None`。
 - **[BREAKING]** 移除 `lib-unknown-sys` 的 `signal` / `veh` / `mach-exception` Cargo 特性及 `lib-unknown` 门面的 `sys-signal` / `sys-veh` / `sys-mach-exception` 转发特性；对应原语改为随 OS 层在支持目标固有提供：`os::unix::signal` / `os::macos::mach_exc` 随 `sys-unix`，`os::win::veh` 随 `sys-win`（默认已由 `sys` 启用），仍受目标平台与架构约束；原先单独启用上述特性的调用方改用 `sys-unix` / `sys-win` / `sys`。
 - **[BREAKING]** 移除全 workspace 的 `reproducible` Cargo 特性及各 crate 的转发；可复现构建统一通过 `POLY_SEED` 环境变量固定全部编译期决策（其值变化会自动触发相关 crate 重编译）。
-- **[BREAKING]** 将 `runtime_lock` 模块从 `lib-unknown-opaque` 迁移至 `lib-unknown-protect`：移除 `lib-unknown-opaque/runtime-lock` 特性（`opaque` 同时移除 `lib-unknown-crypto` 依赖与默认特性，改为 `default = []`，不再要求 64 位原子操作）及门面 `opaque-runtime-lock` 特性；改由 `lib-unknown-protect/protect-runtime-lock`（默认由 `protect` 聚合包含，因此默认 `protect` 构建须支持 `target_has_atomic = "64"`）与门面同名特性 `protect-runtime-lock` 提供（依赖 `crypto-core`、`lib-unknown-lock`（仅用于全局门禁 `RUNTIME_LOCK` 的 `LazyLock`）与 `lib-unknown-opaque`，要求目标支持 `target_has_atomic = "64"`，不支持时编译期报错）。同时改写为单个 `seq` seqlock 保护的双帧（`cur` / `rec`）+ 自旋写者互斥，移除原 `std` / `runtime-lock-std` 特性；移除 `RuntimeLock::status()`、`new_random()` 与 `is_primed()`，改由 `peek()`（`LockState`，仅 `Contended` 可重试）、`try_is_primed()`、`advance_verify()` 查询，并保留仅 `Active` 放行的 `fast_check()`；检测到结构篡改或锚点回滚后首次查询返回 `Tampered`、随后永久 `Poisoned`；`Fused` 终态推进无副作用。
+- **[BREAKING]** 将 `runtime_lock` 模块从 `lib-unknown-opaque` 迁移至 `lib-unknown-protect`：移除 `lib-unknown-opaque/runtime-lock`、`std`、`runtime-lock-std` 特性及 `lib-unknown-crypto` / `lib-unknown-lock` 可选依赖（`opaque` 保持 `default = []`，不再要求 64 位原子操作）及门面 `opaque-runtime-lock` 特性；改由 `lib-unknown-protect/protect-runtime-lock`（默认由 `protect` 聚合包含，因此默认 `protect` 构建须支持 `target_has_atomic = "64"`）与门面同名特性 `protect-runtime-lock` 提供（依赖 `crypto-core`、`lib-unknown-lock`（仅用于全局门禁 `RUNTIME_LOCK` 的 `LazyLock`）与 `lib-unknown-opaque`，要求目标支持 `target_has_atomic = "64"`，不支持时编译期报错）。同时改写为单个 `seq` seqlock 保护的双帧（`cur` / `rec`）+ 自旋写者互斥；移除 `RuntimeLock::status()`、`new_random()` 与 `is_primed()`，并将 `advance_checked()` 重命名为 `advance_verify()`（推进并校验，返回布尔结果），改由 `peek()`（`LockState`，仅 `Contended` 可重试）、`try_is_primed()` 查询状态，并保留仅 `Active` 放行的 `fast_check()`；检测到结构篡改或锚点回滚后首次查询返回 `Tampered`、随后永久 `Poisoned`；`Fused` 终态推进无副作用。
 - `lib-unknown` 门面 `std` 特性不再转发已移除的 `lib-unknown-opaque/std`，`std` 仅将 `lock` 同步原语切换为 `std::sync` 阻塞实现。
 - **[BREAKING]** `lib-unknown` 门面的 `lib_unknown::lazy` 模块重命名为 `lib_unknown::lock`（与 `"lock"` feature 对齐）；`lib-unknown-lock` 文档与门面架构表链接同步更新。
 
@@ -137,7 +136,7 @@
 - **[BREAKING]** `os` 层改为强类型：`fd` 参数由 `usize` 改为 `RawFd`（`c_int`），`open` / `openat` / `mmap` 增加 `Mode` / `Off` 类型，`getpid` / `gettid` / `fork` / `wait4` 返回 `Pid`，`read` / `write` 返回字节数，`close` / `bind` / `listen` / `connect` / `munmap` / `mprotect` 返回 `()`，`mmap` 返回映射起始指针；`SysResult` 的默认泛型由 `usize` 改为 `()`。
 - **[BREAKING]** `os` 层中会改变进程地址空间、进程状态或读取裸指针的函数改为 `unsafe fn`：`mmap`、`munmap`、`mprotect`、`fork`、`os::linux::process::fork_via_clone`、`wait4`、`execve`、`ptrace`。
 - `lib-unknown-sys` 的 `syscall` 架构实现移入私有 `syscall/arch/`，公开接口与常量表不变；`syscall` 不再导出 Mach trap，改为经 `os::macos::mach`（crate 内部）提供。
-- 修正 `resolve` 文档中遗留的“32 槽位 LRU 缓存”描述，与实际默认 48 槽位（`sys-cache-{48,64,96,128}`）保持一致。
+- 修正 `resolve` 文档中遗留的“32 槽位 LRU 缓存”描述，与实际默认 48 槽位保持一致。
 
 ---
 
@@ -146,6 +145,10 @@
 ### Added
 - `lib-unknown-sys` 新增 `sys-auto-open` 特性并默认启用：`resolve` 未命中已加载模块时，仅枚举系统库目录（Linux/Android `/lib*`、`/usr/lib*`、Multiarch、Android 分区/APEX；Windows System32/SysWOW64；macOS `/usr/lib` 与 Apple 系统目录），先对候选文件做 ELF `.dynsym` / Mach-O Export Trie / PE 导出表只读预筛选，只有确实导出目标名称的库才 `dlopen` / `LoadLibraryW`。失败 `dlclose`/`FreeLibrary`，成功保持加载；不读取 `LD_LIBRARY_PATH`、`DYLD_*`、`PATH` 或工作目录。
 - `lib-unknown-sys` 新增公开 `resolve_now`：与旧 `resolve` 语义一致，仅查已加载模块；关闭 `sys-auto-open` 时 `resolve` 直接转发到它。
+- `lib-unknown-sys` 新增 `sys-cache-{48,64,96,128}` 特性，并将 `resolve` 的 LRU 缓存默认槽位从 32 提升至 48（多特性共存时取最大值）。
+
+### Changed
+- **[BREAKING]** `lib-unknown-sys` 将 `sys-auto-open` 设为默认启用：`resolve` 在已加载模块未命中时默认扫描系统目录并自动 `dlopen` / `LoadLibraryW`，行为从“仅查已加载模块”变为“可能加载新库”；需要旧只读语义的调用方应关闭该特性或改用 `resolve_now`。
 
 ### Fixed
 - `lib-unknown-sys` 的 `resolve` 热路径不再生成 `strlen` / `memmove` / `bcmp` / `memcmp` 等隐式 libc 外部调用：改用有界字节扫描、显式字节比较与 volatile 搬运，并新增 CI 脚本检查编译产物中的未定义内存/字符串符号，保证可在真正 freestanding 的 `no_std` 产物中链接并运行。
@@ -226,8 +229,8 @@
 
 ### Added
 - 新增仓库根目录 `CONTRIBUTING.md`，统一定义 `no_std` 架构边界、`unsafe`/`// SAFETY:` 契约、Rustdoc API 模板、Rust 1.92+ `doc_cfg` 用法及双层 README 规范。
-- 根 `Cargo.toml` 新增 `[workspace.lints]` 并在全部 14 个子 crate 中启用 `workspace = true`，强制检查 `missing_docs`、`broken_intra_doc_links`、`undocumented_unsafe_blocks`、`missing_safety_doc`、`missing_errors_doc` 与 `missing_panics_doc`。
-- 为全部 13 个子 crate 补齐并统一了独立 `README.md`、Cargo 元数据（`readme` / `documentation`）与 `#![doc = include_str!("../README.md")]` + `#![cfg_attr(docsrs, feature(doc_cfg))]` 绑定。
+- 根 `Cargo.toml` 新增 `[workspace.lints]` 并在全部 14 个 workspace 包（门面与 13 个子 crate）中启用 `workspace = true`，强制检查 `missing_docs`、`broken_intra_doc_links`、`undocumented_unsafe_blocks`、`missing_safety_doc`、`missing_errors_doc` 与 `missing_panics_doc`。
+- 为全部 14 个 workspace 包（13 个子 crate 与门面）补齐并统一了独立 `README.md`、Cargo 元数据（`readme` / `documentation`）与 `#![doc = include_str!("../README.md")]` + `#![cfg_attr(docsrs, feature(doc_cfg))]` 绑定。
 - 新增 `lib-unknown-opaque` crate（`no_std`）：基于 `const_random!` / `poly_branch!` 的
   编译期随机不透明谓词，提供 `opaque_true_fast!` / `opaque_false_fast!`、
   `opaque_true_medium!` / `opaque_false_medium!`、`opaque_true_heavy!` /
@@ -452,7 +455,7 @@
 
 ---
 
-## [0.4.0] - 2026-11-12
+## [0.4.0] - 2026-11-13
 
 ### Added
 - 新增 `encoding::hb2`（`encoding-hb2`）与 `encoding::hb3`（`encoding-hb3`）：面向空白字符
@@ -482,8 +485,6 @@
 ### Changed
 - **[BREAKING]** `crypto::core::inv_mul8` 迁移至 `crypto::core::inv_mul::inv_mul8`，并扩展为
   8 / 16 / 32 / 64 / 128 位五种宽度；`mse` / `mse2` 的调用点已同步。
-- **[BREAKING]** `SplitMix64::next` 不再是 `const fn`（改用共享的 `mix64` 实现），
-  依赖 const 求值的下游代码需调整。
 - **[BREAKING]** `Buffer` trait 新增必需方法 `truncate` / `pop` / `resize`，`Str` trait 新增
   必需方法 `capacity` / `ct_eq` / `wipe_data`；外部实现者需补齐实现。
 - `StackCStr` / `HeapCStr` 内部改为封装 `StackBytes<N>` / `HeapBytes<N>`，清零职责统一委托
@@ -500,7 +501,7 @@
 
 ### Removed
 - **[BREAKING]** 移除旧路径 `crypto::core::inv_mul8`（改用 `crypto::core::inv_mul::inv_mul8`）。
-- **[BREAKING]** 移除 `SplitMix64::next` 的 `const` 能力。
+- **[BREAKING]** 移除 `SplitMix64::next` 的 `const` 能力（改用共享的 `mix64` 实现，不再是 `const fn`）。
 - **[BREAKING]** 移除 `StackCStr` / `HeapCStr` 旧的自有 `len` + `data` 字段表示（字段原本私有）。
 - 移除 `mse2` 内部重复的私有 `inv_mul64` 实现。
 
@@ -531,12 +532,6 @@
 - `description` 元数据移除反引号；`homepage` 指向维护者主页。
 - `rand::Seed128` 文档明确整数种子扩展规则（无符号零扩展、有符号符号扩展）。
 
-### Deprecated
--
-
-### Removed
--
-
 ### Fixed
 - 修复 `wasm32-wasip1` + `rand-seed` 构建失败（`wasi 0.14` 已移除
   `clock_time_get` / `CLOCKID_MONOTONIC`）。
@@ -544,9 +539,6 @@
 - 修复 rustdoc 文档构建告警：统一 `errors` / `types` / `sys::unix::syscall`
   的 intra-doc 链接在 stable 与 nightly 下的解析方式，并避免关闭 `alloc` 时
   `String` 链接失效。
-
-### Security
--
 
 ---
 
@@ -607,7 +599,7 @@
 [0.9.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.8.0
-[0.7.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.2...v0.7.2
+[0.7.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.6.2...v0.6.3

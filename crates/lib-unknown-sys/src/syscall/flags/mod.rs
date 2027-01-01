@@ -3,7 +3,7 @@
 //! Linux / Android / macOS 的 open、mmap、socket、seek、ptrace 纯数值常量。
 //!
 //! 本模块不依赖 `lib-unknown-errors`；需要 errno 映射的高层封装请使用
-//! `unix::syscall`。
+//! `crate::os::unix`。
 //!
 //! # Examples
 //!
