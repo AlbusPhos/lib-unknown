@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #![doc = include_str!("../README.md")]
 #![allow(clippy::needless_doctest_main)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

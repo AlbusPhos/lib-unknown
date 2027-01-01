@@ -106,7 +106,7 @@ fn main() {}
 
 std 风格的文件系统接口（需启用 `"fs"`；路径为平台原生借用类型，Unix 上就是 `&CStr`）：
 
-```rust,no_run
+```rust ,no_run
 #[cfg(all(feature = "fs", unix))]
 fn main() {
     use lib_unknown_sys::fs;

@@ -10,7 +10,7 @@ homepage.workspace = true
 description = "Compile-time polymorphism and reproducible randomness proc-macros for lib-unknown."
 documentation = "https://docs.rs/lib-unknown-polymorphism"
 readme = "README.md"
-keywords = ["proc-macro", "polymorphism", "obfuscation", "reproducible"]
+keywords = ["proc-macro", "polymorphism", "obfuscation", "no-std"]
 categories = ["development-tools::procedural-macro-helpers"]
 
 [lib]
