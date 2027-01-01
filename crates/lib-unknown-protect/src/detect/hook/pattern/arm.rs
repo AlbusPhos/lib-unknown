@@ -202,7 +202,8 @@ pub(super) fn decode_thumb_at(bytes: &[u8], addr: usize) -> Option<PatchInfo> {
         let hw1 = read_u16_le_at(bytes, 2)?;
         if (hw0 & 0xFF7F) == 0xF85F && (hw1 & 0xF000) == 0xF000 {
             let add = (hw0 >> 7) & 1 == 1;
-            let imm = i64::from((hw1 & 0x0FFF) as u32) << 2;
+            // Thumb-2 T2 编码 `LDR.W PC,[PC,#imm12]` 的 imm12 为零扩展字节偏移（未缩放）。
+            let imm = i64::from((hw1 & 0x0FFF) as u32);
             let base = addr.wrapping_add(4) & !0x3;
             let literal_addr = if add {
                 add_signed(base, imm)

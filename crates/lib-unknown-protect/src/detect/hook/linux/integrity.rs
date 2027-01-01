@@ -504,7 +504,9 @@ mod imp {
         if overflow {
             return Some(encode_pass(false, TRUNCATED_SCORE));
         }
-        let mem = ProcMem::open_self()?;
+        let Some(mem) = ProcMem::open_self() else {
+            return Some(encode_pass(false, FAIL_CLOSED_SCORE));
+        };
         let mut inconclusive = false;
         let mut compared_any = false;
         let mut total_compared = 0usize;

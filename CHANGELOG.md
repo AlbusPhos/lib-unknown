@@ -39,6 +39,7 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-protect`：修复 x86 跳转模式在仅含前缀、body 为空时 `bytes[0]` 越界 panic；修正 Thumb-2 `LDR.W PC,[PC,#imm12]` 将 imm12 误左移 2 的解码；修复 Windows WMF 探针成功路径丢弃结尾 NUL 导致 `Drop` 永远无法删除临时目录；32 位 Linux/Android 的 `/proc/self/mem` 读取改用 `pread64` 以支持 ≥2 GiB 地址；修复 `arm64_dt` 重复 `#[poly]` 与错位文档注释；`integrity::text_integrity_linux` 打开 `/proc/self/mem` 失败时按 fail-closed 返回令牌；`firmware::linux::dmi_fingerprint` 的 `board_vendor` 读取失败按文档忽略。
 - `lib-unknown-lock`：重做 `blocking::OnceLock` 的等待机制（`phase: Mutex + Condvar`），修复初始化 panic 时并发 `wait()` 永久阻塞的问题；`wait()` 在 `try_call_once` 返回 `Err` 后仍继续阻塞，直到某次成功初始化或中毒 panic。
 - `lib-unknown-seed`：aarch64 TRNG 改为仅在编译期 `target_feature = "rand"` 时启用，移除无 `HWCAP_CPUID` 校验的 EL0 `ID_AA64ISAR0_EL1` 运行时探测（未启用 `+rand` 时 `trng()` 返回 `None`，避免旧内核/裸机 SIGILL）。
 - `lib-unknown-rand`：`RngCore::next_u32` 默认改取 `next_u64` 高 32 位、`Random for bool` 使用高位；浮点区间采样对非有限边界断言并对舍入越界重采样/夹取，修复边界偏置与 NaN。

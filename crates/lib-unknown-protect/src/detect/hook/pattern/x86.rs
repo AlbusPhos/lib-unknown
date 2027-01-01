@@ -47,6 +47,9 @@ pub(super) fn classify_x86_at(bytes: &[u8], arch: Arch, addr: usize) -> Decoded 
 
 #[poly]
 fn classify_x86_body(bytes: &[u8], arch: Arch, addr: usize) -> Decoded {
+    if bytes.is_empty() {
+        return unknown_x86(bytes);
+    }
     if arch != Arch::X86
         && let Some(decoded) = match_unique_templates(bytes)
     {

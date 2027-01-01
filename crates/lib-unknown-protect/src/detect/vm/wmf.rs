@@ -607,10 +607,9 @@ impl ProbeFile {
                 Ok(file) => {
                     // 立即关闭：Media Foundation 随后以自己的共享模式打开同一路径。
                     drop(file);
-                    let mut dir_trimmed = dir_path;
-                    dir_trimmed.pop();
+                    // 保留结尾 NUL，Drop 时 `from_slice_with_nul` 才能正确清理目录。
                     return Some(Self {
-                        dir: dir_trimmed,
+                        dir: dir_path,
                         path,
                     });
                 }

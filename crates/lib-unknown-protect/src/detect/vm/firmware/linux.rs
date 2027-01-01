@@ -233,7 +233,8 @@ pub(super) fn dmi_fingerprint() -> Option<u64> {
     ) {
         FieldRead::Value(value) => value,
         FieldRead::Empty => &[],
-        FieldRead::Error => return None,
+        // 辅助字段读取失败时按空值处理（见函数文档）。
+        FieldRead::Error => &[],
     };
 
     // 关键字段全部不可读/为空时无法判定；仅读到非关键字段也不足以下结论。

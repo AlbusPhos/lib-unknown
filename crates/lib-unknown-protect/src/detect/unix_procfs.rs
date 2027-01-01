@@ -119,7 +119,9 @@ mod imp {
     use lib_unknown_errors::ErrType;
     use lib_unknown_polymorphism::poly;
     use lib_unknown_sys::os::unix::abi::AT_FDCWD;
-    use lib_unknown_sys::os::unix::fd::{close, lseek, read};
+    use lib_unknown_sys::os::unix::fd::close;
+    #[cfg(not(all(any(target_os = "linux", target_os = "android"), target_arch = "x86")))]
+    use lib_unknown_sys::os::unix::fd::{lseek, read};
     use lib_unknown_sys::os::unix::fs::{open, readlinkat};
     use lib_unknown_sys::syscall::flags;
 
@@ -306,27 +308,69 @@ mod imp {
         if out.is_empty() {
             return Some(());
         }
-        let offset = isize::try_from(addr).ok()?;
-        lseek(fd, offset, flags::SEEK_SET).ok()?;
-        let mut filled = 0usize;
-        while filled < out.len() {
-            let mut retries = 0usize;
-            let count = loop {
-                match read(fd, &mut out[filled..]) {
-                    Ok(count) => break count,
-                    Err(error) if is_eintr(&error) && retries < MAX_EINTR_RETRIES => {
+
+        // 32 位 x86 的 `lseek` 偏移受 `isize`（i32）限制，无法读取 >= 2 GiB 地址；
+        // 改用 `pread64`（5 个寄存器参数，偏移低/高 32 位）直接读取。
+        #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86"))]
+        {
+            let mut filled = 0usize;
+            while filled < out.len() {
+                let offset = addr.checked_add(filled)?;
+                let mut retries = 0usize;
+                let count = loop {
+                    // SAFETY: `PREAD64` 为合法调用号；缓冲区与长度有效；i386 ABI
+                    // 将 64 位偏移拆为低/高 32 位参数。
+                    let ret = unsafe {
+                        lib_unknown_sys::syscall::syscall5(
+                            lib_unknown_sys::syscall::constants::PREAD64,
+                            fd as usize,
+                            out[filled..].as_mut_ptr() as usize,
+                            out.len() - filled,
+                            offset,
+                            0usize,
+                        )
+                    };
+                    if ret >= 0 {
+                        break ret as usize;
+                    }
+                    if ret == -EINTR && retries < MAX_EINTR_RETRIES {
                         retries += 1;
                         continue;
                     }
-                    Err(_) => return None,
+                    return None;
+                };
+                if count == 0 {
+                    return None;
                 }
-            };
-            if count == 0 {
-                return None;
+                filled = filled.checked_add(count)?;
             }
-            filled = filled.checked_add(count)?;
+            Some(())
         }
-        Some(())
+
+        #[cfg(not(all(any(target_os = "linux", target_os = "android"), target_arch = "x86")))]
+        {
+            let offset = isize::try_from(addr).ok()?;
+            lseek(fd, offset, flags::SEEK_SET).ok()?;
+            let mut filled = 0usize;
+            while filled < out.len() {
+                let mut retries = 0usize;
+                let count = loop {
+                    match read(fd, &mut out[filled..]) {
+                        Ok(count) => break count,
+                        Err(error) if is_eintr(&error) && retries < MAX_EINTR_RETRIES => {
+                            retries += 1;
+                            continue;
+                        }
+                        Err(_) => return None,
+                    }
+                };
+                if count == 0 {
+                    return None;
+                }
+                filled = filled.checked_add(count)?;
+            }
+            Some(())
+        }
     }
 
     /// 通过 `/proc/self/mem` 读取当前进程内存（避免裸指针解引用在并发 munmap 时崩溃）。

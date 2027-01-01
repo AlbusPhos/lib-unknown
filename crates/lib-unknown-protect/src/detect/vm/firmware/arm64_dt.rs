@@ -57,8 +57,6 @@ mod support {
         Error,
     }
 
-    /// 去除字节串尾部的 NUL 与 ASCII 空白。
-    #[poly]
     /// 判断 hypervisor 节点的 `compatible` 文件是否包含有效内容。
     ///
     /// 去除尾部 NUL 与 ASCII 空白后仍有内容时返回 `true`，表示内核对

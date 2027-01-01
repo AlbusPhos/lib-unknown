@@ -182,6 +182,17 @@ fn x86_prefix_recursion_and_push_ret_sign_are_bounded() {
     assert_eq!(info.shape, PatchShape::Unknown);
     assert_eq!(info.patch_len, 0);
 
+    // 仅由前缀组成、body 为空的输入必须安全归类为 Unknown（不得 panic）。
+    for count in 1..=4 {
+        let mut prefix_only = Vec::new();
+        for _ in 0..count {
+            prefix_only.extend_from_slice(&[0x4C, 0x8B, 0xD1]);
+        }
+        let info = classify_patch(&prefix_only, Arch::X86_64);
+        assert_eq!(info.shape, PatchShape::Unknown);
+        assert_eq!(info.patch_len, 0);
+    }
+
     let push_negative = [0x68, 0x00, 0x00, 0x00, 0x80, 0xC3];
     let x86_64 = classify_patch(&push_negative, Arch::X86_64);
     assert_eq!(x86_64.shape, PatchShape::PushRet);
@@ -553,6 +564,15 @@ fn arm_and_thumb_patterns() {
         classify_patch(&[0x00, 0xB5], Arch::Thumb).shape,
         PatchShape::Unknown
     );
+
+    // 非零 imm12（未缩放字节偏移）：`LDR.W PC,[PC,#4]` 的字面量位于调用点 + 4 + 4。
+    let mut thumb_ldr_imm4 = vec![0xDF, 0xF8, 0x04, 0xF0];
+    thumb_ldr_imm4.extend_from_slice(&[0u8; 4]);
+    push_u32(&mut thumb_ldr_imm4, 0x5566_7788);
+    let info = classify_patch(&thumb_ldr_imm4, Arch::Thumb);
+    assert_eq!(info.shape, PatchShape::RipIndirectJump);
+    assert_eq!(info.patch_len, 12);
+    assert_eq!(info.target, Some(0x5566_7788));
 
     // 4 字节输入没有字面量池目标：target 为 None，patch_len 保持指令长度 4。
     let short_thumb = [0xDF, 0xF8, 0x00, 0xF0];
