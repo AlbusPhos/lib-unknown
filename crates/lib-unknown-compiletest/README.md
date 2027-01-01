@@ -40,8 +40,9 @@ fn main() {
 | 导出项 | 职责说明 |
 |:-------|:---------|
 | `Task` | 描述单个待测代码片段任务（名称、源码、特征集合与超时设置） |
-| `BatchRunner` | 批量任务执行器，支持共享或独立临时工程与并发运行 |
+| `BatchRunner` | 批量任务执行器，支持共享或独立临时工程、并发运行与 `on_result` 回调（返回 `ControlFlow<()>` 可提前终止批次） |
 | `Runner` | 底层单任务/持久工作区运行器与工程生成控制 |
+| `ResultCallback` | `on_result` 与批量入口使用的回调类型别名，返回 `ControlFlow<()>` 控制是否提前结束批次 |
 | `RunnerResult` | 包含 `stdout`、`stderr`、`exit_code`、`build_duration`、`run_duration`、`ok` 与 `system_err` 的执行结果 |
 | `run` / `run_batch` / `run_batch_use_cache` | 快捷单次运行、批量运行与缓存复用运行入口 |
 | `TestLock` | 防止同工作区多测试并发争抢临时工程目录的跨线程锁 |

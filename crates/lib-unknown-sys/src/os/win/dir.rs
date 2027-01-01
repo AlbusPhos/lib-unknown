@@ -37,7 +37,10 @@ impl Finder {
     pub(crate) fn open(dir: &WideStr) -> SysResult<Self> {
         let units = dir.as_path_slice();
         if units.is_empty() || units.len() > DIR_BUF {
-            return Err(Error::new("os::win::dir", ErrType::InvalidArg));
+            return Err(Error::new(
+                lib_unknown_errors::enc_str!("os::win::dir"),
+                ErrType::InvalidArg,
+            ));
         }
         let mut stored = [0u16; DIR_BUF];
         stored[..units.len()].copy_from_slice(units);

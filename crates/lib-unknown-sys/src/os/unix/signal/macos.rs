@@ -12,7 +12,7 @@ type SigactionFn =
     unsafe extern "C" fn(signo: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
 type SigaltstackFn = unsafe extern "C" fn(ss: *const StackT, old: *mut StackT) -> c_int;
 
-const MODULE: &str = "os::unix::signal";
+const MODULE: &[u8] = lib_unknown_errors::enc_str!("os::unix::signal");
 
 fn missing(name: &'static str) -> Error {
     Error::new(MODULE, ErrType::Other).with_fmt_context(core::format_args!(

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::{Command, Output, Stdio};
@@ -284,6 +285,10 @@ impl From<(String, String, Option<String>)> for Task {
     }
 }
 
+/// 结果回调类型：参数为任务标识与结果，返回 [`ControlFlow::Continue`] 继续后续任务，
+/// 返回 [`ControlFlow::Break`] 在当前任务结束后提前终止批次。
+pub type ResultCallback = Box<dyn FnMut(String, RunnerResult) -> ControlFlow<()>>;
+
 /// 批量运行器：串行执行多个 [`Task`]，可选超时、仅编译、依赖缓存与逐任务回调。
 ///
 /// # Examples
@@ -299,7 +304,7 @@ pub struct BatchRunner {
     timeout: Option<Duration>,
     only_build: bool,
     use_cache: bool,
-    on_result: Option<Box<dyn FnMut(String, RunnerResult)>>,
+    on_result: Option<ResultCallback>,
 }
 
 impl Default for BatchRunner {
@@ -338,18 +343,36 @@ impl BatchRunner {
     }
 
     /// 设置每个任务完成后的回调（参数为任务标识与结果）。
+    ///
+    /// 回调返回 [`ControlFlow::Continue`] 时继续后续任务；返回 [`ControlFlow::Break`] 时
+    /// 在当前任务结束后提前终止批次，当前任务结果仍保留在返回列表中。
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// use std::ops::ControlFlow;
+    /// use lib_unknown_compiletest::{BatchRunner, Task};
+    ///
+    /// let results = BatchRunner::new()
+    ///     .on_result(|_tag, res| {
+    ///         if res.ok {
+    ///             ControlFlow::Continue(())
+    ///         } else {
+    ///             ControlFlow::Break(())
+    ///         }
+    ///     })
+    ///     .run([Task::new("a", "fn main() {}")]);
+    /// assert_eq!(results.len(), 1);
+    /// ```
     pub fn on_result<F>(mut self, f: F) -> Self
     where
-        F: FnMut(String, RunnerResult) + 'static,
+        F: FnMut(String, RunnerResult) -> ControlFlow<()> + 'static,
     {
         self.on_result = Some(Box::new(f));
         self
     }
 
-    pub(crate) fn with_boxed_callback(
-        mut self,
-        cb: Option<Box<dyn FnMut(String, RunnerResult)>>,
-    ) -> Self {
+    pub(crate) fn with_boxed_callback(mut self, cb: Option<ResultCallback>) -> Self {
         self.on_result = cb;
         self
     }
@@ -401,39 +424,49 @@ impl BatchRunner {
         results: &mut Vec<(String, RunnerResult)>,
         tag: String,
         res: RunnerResult,
-    ) {
+    ) -> ControlFlow<()> {
+        results.push((tag.clone(), res.clone()));
         if let Some(ref mut callback) = self.on_result {
-            callback(tag.clone(), res.clone());
+            callback(tag, res)
+        } else {
+            ControlFlow::Continue(())
         }
-        results.push((tag, res));
     }
 
     fn run_standard(&mut self, tasks: Vec<Task>) -> Vec<(String, RunnerResult)> {
         let mut results = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
             let tag = Self::resolve_tag(task.tag, index);
-            let mut runner = Runner::new(&task.main_code, &task.deps);
+            let mut runner = Runner::new(&task.main_code, &task.deps, Some(&tag));
             runner.envs(task.envs);
             runner.release(task.is_release);
             if let Some(config) = task.cargo_config {
                 runner.cargo_config(config);
             }
             let res = self.execute_with_runner(&runner);
-            self.record_result(&mut results, tag, res);
+            if self.record_result(&mut results, tag, res).is_break() {
+                break;
+            }
         }
         results
     }
 
     fn run_with_cache(&mut self, tasks: Vec<Task>) -> Vec<(String, RunnerResult)> {
         let mut results = Vec::with_capacity(tasks.len() + 1);
+        let first_tag = Self::resolve_tag(tasks[0].tag.clone(), 0);
         let first_deps = &tasks[0].deps;
-        let mut runner = Runner::new("fn main() {}", first_deps);
+        let mut runner = Runner::new("fn main() {}", first_deps, Some(&first_tag));
         runner.release(tasks[0].is_release);
         if let Some(config) = &tasks[0].cargo_config {
             runner.cargo_config(config.clone());
         }
         let init_res = runner.build(self.timeout);
-        self.record_result(&mut results, "init_cache".to_string(), init_res);
+        if self
+            .record_result(&mut results, "init_cache".to_string(), init_res)
+            .is_break()
+        {
+            return results;
+        }
 
         for (index, task) in tasks.into_iter().enumerate() {
             let tag = Self::resolve_tag(task.tag, index);
@@ -448,7 +481,9 @@ impl BatchRunner {
                 runner.clear_cargo_config();
             }
             let res = self.execute_with_runner(&runner);
-            self.record_result(&mut results, tag, res);
+            if self.record_result(&mut results, tag, res).is_break() {
+                break;
+            }
         }
         results
     }
@@ -470,7 +505,7 @@ pub fn run(
     timeout: Option<Duration>,
     only_build: bool,
 ) -> RunnerResult {
-    let mut runner = Runner::new(main_code, deps);
+    let mut runner = Runner::new(main_code, deps, None);
     runner.release(true);
     if only_build {
         runner.build(timeout)
@@ -493,7 +528,7 @@ pub fn run_batch<I, T>(
     task: I,
     task_timeout: Option<Duration>,
     only_build: Option<bool>,
-    on_result: Option<Box<dyn FnMut(String, RunnerResult)>>,
+    on_result: Option<ResultCallback>,
 ) -> Vec<(String, RunnerResult)>
 where
     I: IntoIterator<Item = T>,
@@ -523,7 +558,7 @@ pub fn run_batch_use_cache<I, T>(
     task: I,
     task_timeout: Option<Duration>,
     only_build: Option<bool>,
-    on_result: Option<Box<dyn FnMut(String, RunnerResult)>>,
+    on_result: Option<ResultCallback>,
 ) -> Vec<(String, RunnerResult)>
 where
     I: IntoIterator<Item = T>,
@@ -556,14 +591,27 @@ pub struct Runner {
 }
 
 impl Runner {
+    /// 过滤工程名片段：仅保留 ASCII 大小写字母、数字与连字符 `-`，结果为空时返回 `None`。
+    fn sanitize_project_name(name: Option<&str>) -> Option<String> {
+        name.map(|raw| {
+            raw.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect::<String>()
+        })
+        .filter(|filtered| !filtered.is_empty())
+    }
+
     /// 在 `target/dyn_tests` 下创建以纳秒时间戳 + 随机数命名的临时工程并同步文件。
+    ///
+    /// `name` 经过滤后写入工程名：仅保留 ASCII 大小写字母、数字与连字符 `-`；
+    /// 过滤后为空或传入 `None` 时工程名为 `dyn_test_{id}`，否则为 `dyn_test_{name}_{id}`。
     ///
     /// # Examples
     ///
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let runner = Runner::new("fn main() {}", "");
+    /// let runner = Runner::new("fn main() {}", "", None);
     /// let res = runner.build(None);
     /// assert!(res.ok);
     /// ```
@@ -571,7 +619,7 @@ impl Runner {
     /// # Panics
     ///
     /// - 系统时钟早于 UNIX 纪元、无法获取当前目录或工程目录/文件创建失败时 panic。
-    pub fn new(main_code: &str, deps: &str) -> Self {
+    pub fn new(main_code: &str, deps: &str, name: Option<&str>) -> Self {
         static C: AtomicUsize = AtomicUsize::new(0);
         let c = C.fetch_add(1, Ordering::Relaxed);
         let id = format!(
@@ -583,7 +631,10 @@ impl Runner {
             std::process::id(),
             c
         );
-        let project_name = format!("dyn_test_{}", id);
+        let project_name = match Self::sanitize_project_name(name) {
+            Some(filtered) => format!("dyn_test_{}_{}", filtered, id),
+            None => format!("dyn_test_{}", id),
+        };
         let dir = base_dyn_tests_dir().join(format!("test_{}", id));
         let src_dir = dir.join("src");
         fs::create_dir_all(&src_dir).expect("无法创建共享测试目录");
@@ -851,7 +902,7 @@ edition = "2021"
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let res = Runner::new("fn main() {}", "").build(None);
+    /// let res = Runner::new("fn main() {}", "", None).build(None);
     /// assert!(res.ok);
     /// ```
     pub fn build(&self, timeout: Option<Duration>) -> RunnerResult {
@@ -877,7 +928,7 @@ edition = "2021"
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let res = Runner::new(r#"fn main() { println!("hi"); }"#, "").run(None);
+    /// let res = Runner::new(r#"fn main() { println!("hi"); }"#, "", None).run(None);
     /// assert!(res.ok);
     /// ```
     pub fn run(&self, timeout: Option<Duration>) -> RunnerResult {
@@ -907,7 +958,7 @@ edition = "2021"
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let runner = Runner::new("fn main() {}", "");
+    /// let runner = Runner::new("fn main() {}", "", None);
     /// let build_res = runner.build(None);
     /// assert!(build_res.ok);
     ///
@@ -996,7 +1047,7 @@ edition = "2021"
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let runner = Runner::new("fn main() {}", "");
+    /// let runner = Runner::new("fn main() {}", "", None);
     /// let build_res = runner.build(None);
     /// assert!(build_res.ok);
     ///
@@ -1059,7 +1110,7 @@ edition = "2021"
     /// ```rust,no_run
     /// use lib_unknown_compiletest::Runner;
     ///
-    /// let runner = Runner::new("fn main() {}", "");
+    /// let runner = Runner::new("fn main() {}", "", None);
     /// let res = runner.cargo(&["check"], None);
     /// assert!(res.ok);
     ///
@@ -1257,5 +1308,39 @@ fn kill_process_tree(child: &mut Child) {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::ControlFlow;
+
+    use super::{BatchRunner, Runner, RunnerResult};
+
+    #[test]
+    fn sanitize_project_name_keeps_allowed_chars_only() {
+        assert_eq!(
+            Runner::sanitize_project_name(Some("Abc-123_x y/中文")),
+            Some("Abc-123xy".to_string())
+        );
+        assert_eq!(Runner::sanitize_project_name(Some("中文/测试")), None);
+        assert_eq!(Runner::sanitize_project_name(Some("")), None);
+        assert_eq!(Runner::sanitize_project_name(None), None);
+    }
+
+    #[test]
+    fn record_result_break_keeps_result_and_stops_callback_chain() {
+        let mut runner = BatchRunner::new().on_result(|_, _| ControlFlow::Break(()));
+        let mut results = Vec::new();
+        let flow = runner.record_result(&mut results, "t".to_string(), RunnerResult::default());
+        assert_eq!(flow, ControlFlow::Break(()));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, "t");
+
+        let mut runner = BatchRunner::new().on_result(|_, _| ControlFlow::Continue(()));
+        let mut results = Vec::new();
+        let flow = runner.record_result(&mut results, "t".to_string(), RunnerResult::default());
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(results.len(), 1);
     }
 }

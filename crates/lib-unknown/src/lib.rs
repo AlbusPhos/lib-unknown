@@ -9,7 +9,7 @@
 extern crate alloc;
 
 pub use lib_unknown_errors as errors;
-pub use lib_unknown_errors::{bail, ensure, err};
+pub use lib_unknown_errors::{bail, enc_str, ensure, err};
 pub use lib_unknown_hide as hide;
 pub use lib_unknown_hide::{const_random, hide_array, hide_bytes};
 pub use lib_unknown_polymorphism as polymorphism;

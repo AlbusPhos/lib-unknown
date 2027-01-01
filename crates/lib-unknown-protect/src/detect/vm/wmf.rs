@@ -92,7 +92,7 @@ impl HRESULT {
 
 #[poly]
 fn hresult_error(code: i32) -> Error {
-    Error::new(module_path!(), ErrType::Other)
+    Error::new(lib_unknown_errors::enc_str!(module_path!()), ErrType::Other)
         .with_fmt_context(format_args!("HRESULT 0x{:08X}", code as u32))
 }
 

@@ -317,10 +317,13 @@ pub struct Context {
 }
 
 fn resolve_error(name: &'static str) -> lib_unknown_errors::Error {
-    lib_unknown_errors::Error::new("os::win::veh", lib_unknown_errors::ErrType::Other)
-        .with_fmt_context(core::format_args!(
-            "failed to resolve Win32 export `{name}`"
-        ))
+    lib_unknown_errors::Error::new(
+        lib_unknown_errors::enc_str!("os::win::veh"),
+        lib_unknown_errors::ErrType::Other,
+    )
+    .with_fmt_context(core::format_args!(
+        "failed to resolve Win32 export `{name}`"
+    ))
 }
 
 /// 注册一个向量异常处理器，返回系统分配的不透明句柄。

@@ -119,6 +119,9 @@ pub(crate) fn command_line() -> SysResult<&'static WideStr> {
     // SAFETY: `pointer..pointer+len+1` 为进程级有效内存，含结尾 NUL。
     let units = unsafe { core::slice::from_raw_parts(pointer, len + 1) };
     WideStr::from_slice_with_nul(units).ok_or_else(|| {
-        lib_unknown_errors::Error::new("os::win::env", lib_unknown_errors::ErrType::Other)
+        lib_unknown_errors::Error::new(
+            lib_unknown_errors::enc_str!("os::win::env"),
+            lib_unknown_errors::ErrType::Other,
+        )
     })
 }

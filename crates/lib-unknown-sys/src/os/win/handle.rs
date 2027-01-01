@@ -22,8 +22,8 @@ use crate::resolve::resolve_now;
 use core::ffi::CStr;
 use lib_unknown_errors::{ErrType, Error};
 
-/// 错误来源模块名，写入 [`lib_unknown_errors::Error`]。
-const MODULE: &str = "os::win::handle";
+/// 错误来源模块名（编译期编码），写入 [`lib_unknown_errors::Error`]。
+const MODULE: &[u8] = lib_unknown_errors::enc_str!("os::win::handle");
 
 /// Windows 内核对象句柄（`HANDLE`）的不透明包装。
 ///

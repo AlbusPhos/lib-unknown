@@ -368,7 +368,9 @@ pub(crate) fn realpath_into(path: &CStr, buf: &mut [u8]) -> SysResult<usize> {
         // SAFETY: `realpath` 的真实签名为 `char *realpath(const char *, char *)`。
         unsafe { crate::resolve::resolve_now::<RealpathFn>(c"realpath") }
     }
-    .ok_or_else(|| lib_unknown_errors::Error::new("os::unix::fs", ErrType::Other))?;
+    .ok_or_else(|| {
+        lib_unknown_errors::Error::new(lib_unknown_errors::enc_str!("os::unix::fs"), ErrType::Other)
+    })?;
 
     // SAFETY: `path` 为合法 NUL 结尾字符串；`buf` 在调用期间有效且可写，长度如实
     // 传递；成功时返回指向 `buf` 的指针。
@@ -376,7 +378,7 @@ pub(crate) fn realpath_into(path: &CStr, buf: &mut [u8]) -> SysResult<usize> {
     if result.is_null() {
         let code = crate::os::unix::errno::current_errno();
         return Err(lib_unknown_errors::Error::new(
-            "os::unix::fs",
+            lib_unknown_errors::enc_str!("os::unix::fs"),
             ErrType::SysCallRet(code as isize),
         ));
     }

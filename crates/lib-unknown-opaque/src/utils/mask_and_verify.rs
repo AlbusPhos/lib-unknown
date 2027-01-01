@@ -24,11 +24,11 @@ fn fold_o_u8(o: u64) -> u8 {
     (x & 0xFF) as u8
 }
 
-/// 将布尔谓词结果 `b`、原始 `o` 的 16 位摘要及 30 位滚动 nonce 混洗为带 18 位校验头的 `u64` 令牌。
+/// 使用显式种子 `s` 将布尔谓词结果 `b`、原始 `o` 的 16 位摘要及 30 位滚动 nonce
+/// 混洗为带 18 位校验头的 `u64` 令牌。
 #[poly(inline = 0.05)]
-pub fn mask(o: u64, b: bool) -> u64 {
+pub fn mask_use_seed(o: u64, b: bool, s: u64) -> u64 {
     let cnt = NONCE.fetch_add(1, Ordering::Relaxed);
-    let s = black_box(SEED);
 
     // 1. 提取原始 o 的 16 位摘要：高 8 位为全字折叠，低 8 位为原始低字节
     let fold8 = fold_o_u8(o) as u64;
@@ -62,21 +62,22 @@ pub fn mask(o: u64, b: bool) -> u64 {
     m = m.rotate_left(17);
     m.wrapping_add(k0).wrapping_mul(k)
 }
+/// 将布尔谓词结果 `b`、原始 `o` 的 16 位摘要及 30 位滚动 nonce 混洗为带 18 位校验头的 `u64` 令牌。
+#[poly(inline = 0.05)]
+pub fn mask(o: u64, b: bool) -> u64 {
+    let s = black_box(SEED);
+    mask_use_seed(o, b, s)
+}
 
-/// 解码并校验由 [`mask`] 生成的不透明谓词令牌，还原 `(布尔值, (o折叠高8位, o原始低8位))`。
-///
-/// 第二项是 [`mask`] 输入 `o` 的 16 位有损摘要（首字节为全 64 位折叠值、
-/// 次字节为原始低字节），仅供 [`token_and`] / [`token_or`] 聚合多个令牌时
-/// 组合使用，并非 `o` 的完整还原；不同 `o` 可能共享同一摘要。
-/// 只关心布尔结果时可用 `.0` 取首项。
+/// 使用显式种子 `s` 解码并校验由 [`mask_use_seed`] 生成的不透明谓词令牌，
+/// 还原 `(布尔值, (o折叠高8位, o原始低8位))`。
 ///
 /// # Errors
 ///
-/// - 当 18 位令牌校验头与当前进程内 `SEED` 期望标签不匹配时，返回 [`ErrType::DataTampered`]。
+/// - 当 18 位令牌校验头与种子 `s` 的期望标签不匹配时，返回 [`ErrType::DataTampered`]。
 #[poly(inline = 0.8)]
-pub fn verify(r: u64) -> lib_unknown_errors::Result<(bool, (u8, u8))> {
+pub fn verify_use_seed(r: u64, s: u64) -> lib_unknown_errors::Result<(bool, (u8, u8))> {
     let r = black_box(r);
-    let s = black_box(SEED);
     let k = s | 3;
 
     // 1. 逆仿射变换还原内部布局 m
@@ -103,6 +104,21 @@ pub fn verify(r: u64) -> lib_unknown_errors::Result<(bool, (u8, u8))> {
         h if *h == expect_t => Ok((true, digest)),
         _ => bail!(ErrType::DataTampered),
     })
+}
+/// 解码并校验由 [`mask`] 生成的不透明谓词令牌，还原 `(布尔值, (o折叠高8位, o原始低8位))`。
+///
+/// 第二项是 [`mask`] 输入 `o` 的 16 位有损摘要（首字节为全 64 位折叠值、
+/// 次字节为原始低字节），仅供 [`token_and`] / [`token_or`] 聚合多个令牌时
+/// 组合使用，并非 `o` 的完整还原；不同 `o` 可能共享同一摘要。
+/// 只关心布尔结果时可用 `.0` 取首项。
+///
+/// # Errors
+///
+/// - 当 18 位令牌校验头与当前进程内 `SEED` 期望标签不匹配时，返回 [`ErrType::DataTampered`]。
+#[poly(inline = 0.8)]
+pub fn verify(r: u64) -> lib_unknown_errors::Result<(bool, (u8, u8))> {
+    let s = black_box(SEED);
+    verify_use_seed(r, s)
 }
 
 /// 单分支校验分发（true 生效）

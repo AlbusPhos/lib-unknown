@@ -47,7 +47,7 @@ pub type ExceptionBehavior = i32;
 /// 线程状态 flavor（`thread_state_flavor_t`）。
 pub type ThreadStateFlavor = i32;
 
-const MODULE: &str = "os::macos::mach_exc";
+const MODULE: &[u8] = lib_unknown_errors::enc_str!("os::macos::mach_exc");
 
 fn resolve_error(name: &'static str) -> Error {
     Error::new(MODULE, ErrType::Other).with_fmt_context(core::format_args!(

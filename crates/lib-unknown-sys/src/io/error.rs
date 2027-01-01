@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn converts_syscall_errors_from_os_layer() {
         let err = lib_unknown_errors::Error::new(
-            "test",
+            lib_unknown_errors::enc_str!("test"),
             lib_unknown_errors::ErrType::SysCallRet(codes::PERMISSION_DENIED as isize),
         );
         let error = Error::from(err);
