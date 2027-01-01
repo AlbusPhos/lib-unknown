@@ -168,6 +168,23 @@ compile_error!(
 ))]
 pub use detect::run as detect;
 
+/// 与 [`detect`] 组合的全局运行时锁。
+///
+/// 这是 [`runtime_lock::RUNTIME_LOCK`] 的 crate 根便捷重导出，
+/// 仅在启用 `protect-runtime-lock`、目标支持 64 位原子操作且启用任一
+/// `protect-detect-*` 探针特性时可用。
+#[cfg(all(
+    feature = "protect-runtime-lock",
+    target_has_atomic = "64",
+    any(
+        feature = "protect-detect-dbg",
+        feature = "protect-detect-sandbox",
+        feature = "protect-detect-vm",
+        feature = "protect-detect-hook"
+    )
+))]
+pub use runtime_lock::RUNTIME_LOCK;
+
 #[cfg(all(
     test,
     any(
@@ -186,6 +203,16 @@ mod tests {
         let root_detect: fn() -> Option<u64> = detect;
         let module_detect: fn() -> Option<u64> = detect::run;
         let _ = (root_detect, module_detect);
+    }
+
+    #[cfg(all(feature = "protect-runtime-lock", target_has_atomic = "64"))]
+    #[test]
+    fn runtime_lock_is_reexported_at_root() {
+        let root_lock: &'static lib_unknown_lock::LazyLock<runtime_lock::RuntimeLock> =
+            &crate::RUNTIME_LOCK;
+        let module_lock: &'static lib_unknown_lock::LazyLock<runtime_lock::RuntimeLock> =
+            &runtime_lock::RUNTIME_LOCK;
+        assert!(core::ptr::eq(root_lock, module_lock));
     }
 
     #[test]

@@ -456,6 +456,7 @@ impl BatchRunner {
         let first_tag = Self::resolve_tag(tasks[0].tag.clone(), 0);
         let first_deps = &tasks[0].deps;
         let mut runner = Runner::new("fn main() {}", first_deps, Some(&first_tag));
+        runner.envs(tasks[0].envs.clone());
         runner.release(tasks[0].is_release);
         if let Some(config) = &tasks[0].cargo_config {
             runner.cargo_config(config.clone());
@@ -575,6 +576,8 @@ where
 }
 
 /// 单个临时 Cargo 工程的句柄：在 `target/dyn_tests/test_<id>/` 下生成工程并编译执行，`Drop` 时释放心跳锁。
+///
+/// 默认不会在 `Drop` 时删除临时工程目录；如需自动删除，请调用 [`Runner::auto_cleanup`]。
 pub struct Runner {
     /// 待编译运行的 `main.rs` 源码。
     pub main_code: String,
@@ -588,6 +591,8 @@ pub struct Runner {
     cargo_config: Option<String>,
     /// 是否以 `--release` 编译运行。
     pub is_release: bool,
+    /// 是否在 `Drop` 时自动删除临时工程目录（默认 `false`）。
+    auto_cleanup: bool,
 }
 
 impl Runner {
@@ -647,6 +652,7 @@ impl Runner {
             envs: HashMap::new(),
             cargo_config: None,
             is_release: false,
+            auto_cleanup: false,
         };
         instance.sync_files();
         instance
@@ -655,6 +661,24 @@ impl Runner {
     /// 设置是否以 `--release` 编译运行。
     pub fn release(&mut self, release: bool) -> &mut Self {
         self.is_release = release;
+        self
+    }
+
+    /// 设置是否在 `Runner` 被 `Drop` 时自动删除其临时工程目录。
+    ///
+    /// 默认为 `false`，即保留临时工程目录以便排查；传入 `true` 后 `Drop` 时删除
+    /// 本 `Runner` 独占的临时工程目录（删除失败静默忽略）。
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// use lib_unknown_compiletest::Runner;
+    ///
+    /// let mut runner = Runner::new("fn main() {}", "", None);
+    /// runner.auto_cleanup(true);
+    /// ```
+    pub fn auto_cleanup(&mut self, auto_cleanup: bool) -> &mut Self {
+        self.auto_cleanup = auto_cleanup;
         self
     }
 
@@ -1197,8 +1221,10 @@ edition = "2021"
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        // 删除本 Runner 独占的临时工程目录（失败静默忽略）。
-        let _ = fs::remove_dir_all(&self.dir);
+        if self.auto_cleanup {
+            // 仅在显式启用自动清理时删除本 Runner 独占的临时工程目录（失败静默忽略）。
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -1397,6 +1423,21 @@ mod tests {
             text.contains("cfg-target/x86_64-unknown-linux-gnu/debug/"),
             "unexpected bin_path: {text}"
         );
+    }
+
+    #[test]
+    fn runner_drop_cleans_only_when_auto_cleanup_enabled() {
+        let kept = Runner::new("fn main() {}", "", Some("keep"));
+        let kept_dir = kept.dir.clone();
+        drop(kept);
+        assert!(kept_dir.exists());
+        let _ = std::fs::remove_dir_all(&kept_dir);
+
+        let mut cleaned = Runner::new("fn main() {}", "", Some("clean"));
+        let cleaned_dir = cleaned.dir.clone();
+        cleaned.auto_cleanup(true);
+        drop(cleaned);
+        assert!(!cleaned_dir.exists());
     }
 
     #[test]

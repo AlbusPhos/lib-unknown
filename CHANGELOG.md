@@ -12,6 +12,12 @@
 ---
 ## [Unreleased]
 
+### Added
+- `lib-unknown-protect` 在 crate 根重导出 `RUNTIME_LOCK`：与 `runtime_lock::RUNTIME_LOCK` 为同一静态实例，仅当同时启用 `protect-runtime-lock`、任一 `protect-detect-*` 探针特性且目标支持 64 位原子操作时可用；门面路径 `lib_unknown::protect::RUNTIME_LOCK` 同步可用。
+
+### Changed
+- **[BREAKING]** `lib-unknown-compiletest`：`Runner` 的 `Drop` 默认不再删除临时工程目录（仅释放 `TestLock` 心跳锁并保留工程以便排查），新增 `Runner::auto_cleanup(bool)` 方法；仅在显式调用 `auto_cleanup(true)` 后，`Runner` 才会在 `Drop` 时删除其独占的临时工程目录（删除失败静默忽略），历史工程仍可通过 `clear_project` 清理。
+
 ## [0.10.0] - 2027-01-01
 
 ### Added
