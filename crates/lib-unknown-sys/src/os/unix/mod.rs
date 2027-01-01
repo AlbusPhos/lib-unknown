@@ -10,6 +10,7 @@
 //! - [`fs`]：路径打开；
 //! - [`mm`]：内存映射；
 //! - [`net`]：套接字；
+//! - [`poll`]：`poll` 事件轮询；
 //! - [`process`]：进程、线程与调试操作；
 //! - `signal`：POSIX 信号安装、备用栈与原始上下文 ABI（Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS）。
 //!
@@ -31,6 +32,7 @@ pub mod fs;
 pub(crate) mod meta;
 pub mod mm;
 pub mod net;
+pub mod poll;
 pub mod process;
 #[cfg(any(
     target_os = "macos",

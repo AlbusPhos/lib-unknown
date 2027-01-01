@@ -277,3 +277,62 @@ pub type FreeEnvironmentStringsWFn = unsafe extern "system" fn(block: *mut u16) 
 
 /// `GetCommandLineW` 的函数指针类型。
 pub type GetCommandLineWFn = unsafe extern "system" fn() -> *const u16;
+
+/// `LoadLibraryExW` 的函数指针类型。
+pub type LoadLibraryExWFn =
+    unsafe extern "system" fn(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+
+/// `GetModuleHandleW` 的函数指针类型。
+pub type GetModuleHandleWFn = unsafe extern "system" fn(name: *const u16) -> *mut c_void;
+
+/// `GetProcAddress` 的函数指针类型。
+pub type GetProcAddressFn =
+    unsafe extern "system" fn(module: *mut c_void, name: *const u8) -> *mut c_void;
+
+/// `GetCurrentThread` 的函数指针类型（返回伪句柄）。
+pub type GetCurrentThreadFn = unsafe extern "system" fn() -> RawHandle;
+
+/// `GetCurrentProcessId` 的函数指针类型。
+pub type GetCurrentProcessIdFn = unsafe extern "system" fn() -> u32;
+
+/// `OpenProcess` 的函数指针类型。
+pub type OpenProcessFn =
+    unsafe extern "system" fn(access: u32, inherit: i32, pid: u32) -> RawHandle;
+
+/// `TerminateProcess` 的函数指针类型。
+pub type TerminateProcessFn = unsafe extern "system" fn(process: RawHandle, exit_code: u32) -> i32;
+
+/// `ExitProcess` 的函数指针类型。
+pub type ExitProcessFn = unsafe extern "system" fn(exit_code: u32) -> !;
+
+/// `WaitForSingleObject` 的函数指针类型。
+pub type WaitForSingleObjectFn =
+    unsafe extern "system" fn(handle: RawHandle, milliseconds: u32) -> u32;
+
+/// `VirtualAlloc` 的函数指针类型。
+pub type VirtualAllocFn = unsafe extern "system" fn(
+    address: *mut c_void,
+    size: usize,
+    allocation_type: u32,
+    protect: u32,
+) -> *mut c_void;
+
+/// `VirtualFree` 的函数指针类型。
+pub type VirtualFreeFn =
+    unsafe extern "system" fn(address: *mut c_void, size: usize, free_type: u32) -> i32;
+
+/// `VirtualProtect` 的函数指针类型。
+pub type VirtualProtectFn = unsafe extern "system" fn(
+    address: *mut c_void,
+    size: usize,
+    new_protect: u32,
+    old_protect: *mut u32,
+) -> i32;
+
+/// `VirtualQuery` 的函数指针类型。
+pub type VirtualQueryFn =
+    unsafe extern "system" fn(address: *const c_void, buffer: *mut c_void, length: usize) -> usize;
+
+/// `FlushInstructionCache` 的函数指针类型。
+pub type FlushInstructionCacheFn =
+    unsafe extern "system" fn(process: RawHandle, base: *const c_void, size: usize) -> i32;

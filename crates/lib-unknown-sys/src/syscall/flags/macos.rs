@@ -27,6 +27,7 @@ pub const SEEK_SET: usize = 0;
 pub const SEEK_CUR: usize = 1;
 pub const SEEK_END: usize = 2;
 
+pub const AF_UNIX: usize = 1;
 pub const AF_INET: usize = 2;
 pub const AF_INET6: usize = 30;
 pub const SOCK_STREAM: usize = 1;
@@ -74,3 +75,36 @@ pub const O_DIRECTORY: usize = 0x100000;
 
 pub const AT_SYMLINK_NOFOLLOW: usize = 0x0020;
 pub const AT_REMOVEDIR: usize = 0x0080;
+
+pub const F_DUPFD: usize = 0;
+pub const F_GETFD: usize = 1;
+pub const F_SETFD: usize = 2;
+pub const F_GETFL: usize = 3;
+pub const F_SETFL: usize = 4;
+pub const F_DUPFD_CLOEXEC: usize = 67;
+pub const FD_CLOEXEC: usize = 1;
+
+pub const SHUT_RD: usize = 0;
+pub const SHUT_WR: usize = 1;
+pub const SHUT_RDWR: usize = 2;
+
+pub const F_OK: usize = 0;
+pub const X_OK: usize = 1;
+pub const W_OK: usize = 2;
+pub const R_OK: usize = 4;
+pub const AT_EACCESS: usize = 0x0010;
+
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+pub const POLLERR: i16 = 0x008;
+pub const POLLHUP: i16 = 0x010;
+pub const POLLNVAL: i16 = 0x020;
+
+pub const MADV_DONTNEED: usize = 4;
+pub const MADV_FREE: usize = 5;
+pub const MADV_FREE_REUSABLE: usize = 7;
+pub const MADV_FREE_REUSE: usize = 8;
+
+pub const MS_ASYNC: usize = 0x0001;
+pub const MS_INVALIDATE: usize = 0x0002;
+pub const MS_SYNC: usize = 0x0010;

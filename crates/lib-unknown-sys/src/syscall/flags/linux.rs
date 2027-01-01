@@ -38,6 +38,7 @@ pub const EPOLLIN: u32 = 0x001;
 pub const EPOLLOUT: u32 = 0x004;
 pub const EPOLLET: u32 = 1 << 31;
 
+pub const AF_UNIX: usize = 1;
 pub const AF_INET: usize = 2;
 pub const AF_INET6: usize = 10;
 pub const SOCK_STREAM: usize = 1;
@@ -87,3 +88,48 @@ pub const O_NOFOLLOW: usize = 0o400000;
 pub const AT_SYMLINK_NOFOLLOW: usize = 0x100;
 pub const AT_REMOVEDIR: usize = 0x200;
 pub const AT_EMPTY_PATH: usize = 0x1000;
+
+pub const F_DUPFD: usize = 0;
+pub const F_GETFD: usize = 1;
+pub const F_SETFD: usize = 2;
+pub const F_GETFL: usize = 3;
+pub const F_SETFL: usize = 4;
+pub const F_DUPFD_CLOEXEC: usize = 1030;
+pub const FD_CLOEXEC: usize = 1;
+
+pub const SOCK_CLOEXEC: usize = O_CLOEXEC;
+pub const SOCK_NONBLOCK: usize = O_NONBLOCK;
+pub const SHUT_RD: usize = 0;
+pub const SHUT_WR: usize = 1;
+pub const SHUT_RDWR: usize = 2;
+
+pub const F_OK: usize = 0;
+pub const X_OK: usize = 1;
+pub const W_OK: usize = 2;
+pub const R_OK: usize = 4;
+pub const AT_EACCESS: usize = 0x200;
+
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+pub const POLLERR: i16 = 0x008;
+pub const POLLHUP: i16 = 0x010;
+pub const POLLNVAL: i16 = 0x020;
+
+pub const MADV_DONTNEED: usize = 4;
+pub const MADV_FREE: usize = 8;
+pub const MADV_DONTFORK: usize = 10;
+pub const MADV_DOFORK: usize = 11;
+pub const MADV_MERGEABLE: usize = 12;
+pub const MADV_UNMERGEABLE: usize = 13;
+pub const MADV_HUGEPAGE: usize = 14;
+pub const MADV_NOHUGEPAGE: usize = 15;
+pub const MADV_DONTDUMP: usize = 16;
+pub const MADV_DODUMP: usize = 17;
+pub const MADV_WIPEONFORK: usize = 18;
+pub const MADV_KEEPONFORK: usize = 19;
+
+pub const MS_ASYNC: usize = 0x0001;
+pub const MS_INVALIDATE: usize = 0x0002;
+pub const MS_SYNC: usize = 0x0004;
+
+pub const EPOLL_CLOEXEC: usize = O_CLOEXEC;
