@@ -521,8 +521,13 @@ impl DirIter {
 
     fn next(&mut self) -> Option<&[u8]> {
         loop {
-            if self.pos + 19 > self.len && !self.fill() {
-                return None;
+            if self.pos + 19 > self.len {
+                if !self.fill() {
+                    return None;
+                }
+                if self.pos + 19 > self.len {
+                    return None;
+                }
             }
             let base = self.buf.as_ptr() as *const u8;
             let pos = self.pos;
@@ -620,19 +625,24 @@ impl DirIter {
             if entry.is_null() {
                 return None;
             }
-            let (reclen, namlen_off, name_off) = if self.inode64 {
-                (16usize, 18usize, 21usize)
+            let (reclen_off, name_off) = if self.inode64 {
+                (16usize, 21usize)
             } else {
-                (4usize, 6usize, 8usize)
+                (4usize, 8usize)
             };
             // SAFETY: `entry` 指向当前目录项；字段偏移由 ABI 变体决定。
-            let name_len = unsafe {
-                crate::resolve::utils::read_unaligned::<u16>(entry.wrapping_add(namlen_off) as usize)
-            } as usize;
-            // SAFETY: 同上，`reclen` 用于边界校验。
             let record_len = unsafe {
-                crate::resolve::utils::read_unaligned::<u16>(entry.wrapping_add(reclen) as usize)
+                crate::resolve::utils::read_unaligned::<u16>(entry.wrapping_add(reclen_off) as usize)
             } as usize;
+            // SAFETY: 同上；旧式布局 `d_namlen` 为偏移 7 的 `u8`（偏移 6 是 `d_type`）。
+            let name_len = unsafe {
+                if self.inode64 {
+                    crate::resolve::utils::read_unaligned::<u16>(entry.wrapping_add(18) as usize)
+                        as usize
+                } else {
+                    *entry.add(7) as usize
+                }
+            };
             if name_len > 1024 || record_len < name_off + name_len {
                 return None;
             }

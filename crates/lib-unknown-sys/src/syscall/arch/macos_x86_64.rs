@@ -25,6 +25,7 @@ pub unsafe fn syscall0(n: usize) -> isize {
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
+            lateout("rdx") _,
             options(nostack)
         );
     }
@@ -50,6 +51,7 @@ pub unsafe fn syscall1(n: usize, a1: usize) -> isize {
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
+            lateout("rdx") _,
             options(nostack)
         );
     }
@@ -76,6 +78,7 @@ pub unsafe fn syscall2(n: usize, a1: usize, a2: usize) -> isize {
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
+            lateout("rdx") _,
             options(nostack)
         );
     }
@@ -99,7 +102,7 @@ pub unsafe fn syscall3(n: usize, a1: usize, a2: usize, a3: usize) -> isize {
             in("rax") sys_num,
             in("rdi") a1,
             in("rsi") a2,
-            in("rdx") a3,
+            inout("rdx") a3 => _,
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
@@ -126,7 +129,7 @@ pub unsafe fn syscall4(n: usize, a1: usize, a2: usize, a3: usize, a4: usize) -> 
             in("rax") sys_num,
             in("rdi") a1,
             in("rsi") a2,
-            in("rdx") a3,
+            inout("rdx") a3 => _,
             in("r10") a4,
             lateout("rax") ret,
             lateout("rcx") _,
@@ -154,7 +157,7 @@ pub unsafe fn syscall5(n: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5:
             in("rax") sys_num,
             in("rdi") a1,
             in("rsi") a2,
-            in("rdx") a3,
+            inout("rdx") a3 => _,
             in("r10") a4,
             in("r8") a5,
             lateout("rax") ret,
@@ -191,7 +194,7 @@ pub unsafe fn syscall6(
             in("rax") sys_num,
             in("rdi") a1,
             in("rsi") a2,
-            in("rdx") a3,
+            inout("rdx") a3 => _,
             in("r10") a4,
             in("r8") a5,
             in("r9") a6,
@@ -228,6 +231,7 @@ pub(crate) unsafe fn mach_trap0(n: usize) -> usize {
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
+            lateout("rdx") _,
             options(nostack)
         );
     }
@@ -255,6 +259,7 @@ pub(crate) unsafe fn mach_trap2(n: usize, a1: usize, a2: usize) -> isize {
             lateout("rax") ret,
             lateout("rcx") _,
             lateout("r11") _,
+            lateout("rdx") _,
             options(nostack)
         );
     }
@@ -279,7 +284,7 @@ pub(crate) unsafe fn mach_trap4(n: usize, a1: usize, a2: usize, a3: usize, a4: u
             in("rax") 0x1000000usize | n,
             in("rdi") a1,
             in("rsi") a2,
-            in("rdx") a3,
+            inout("rdx") a3 => _,
             in("r10") a4,
             lateout("rax") ret,
             lateout("rcx") _,
@@ -323,7 +328,7 @@ pub(crate) unsafe fn mach_msg2_trap(
             in("rax") 0x1000000usize | 47,
             in("rdi") data,
             in("rsi") options,
-            in("rdx") msgh_bits_and_send_size,
+            inout("rdx") msgh_bits_and_send_size => _,
             in("r10") msgh_remote_and_local_port,
             in("r8") msgh_voucher_and_id,
             in("r9") desc_count_and_rcv_name,

@@ -22,6 +22,7 @@ pub unsafe fn syscall0(n: usize) -> isize {
             "1:",
             in("x16") n,
             lateout("x0") ret,
+            lateout("x1") _,
             options(nostack)
         );
     }
@@ -43,6 +44,7 @@ pub unsafe fn syscall1(n: usize, a1: usize) -> isize {
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
+            lateout("x1") _,
             options(nostack)
         );
     }
@@ -64,7 +66,7 @@ pub unsafe fn syscall2(n: usize, a1: usize, a2: usize) -> isize {
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             options(nostack)
         );
     }
@@ -86,7 +88,7 @@ pub unsafe fn syscall3(n: usize, a1: usize, a2: usize, a3: usize) -> isize {
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             in("x2") a3,
             options(nostack)
         );
@@ -109,7 +111,7 @@ pub unsafe fn syscall4(n: usize, a1: usize, a2: usize, a3: usize, a4: usize) -> 
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             in("x2") a3,
             in("x3") a4,
             options(nostack)
@@ -133,7 +135,7 @@ pub unsafe fn syscall5(n: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5:
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             in("x2") a3,
             in("x3") a4,
             in("x4") a5,
@@ -166,7 +168,7 @@ pub unsafe fn syscall6(
             "1:",
             in("x16") n,
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             in("x2") a3,
             in("x3") a4,
             in("x4") a5,
@@ -199,6 +201,7 @@ pub(crate) unsafe fn mach_trap0(n: usize) -> usize {
             "svc #0x80",
             in("x16") n.wrapping_neg(),
             lateout("x0") ret,
+            lateout("x1") _,
             options(nostack)
         );
     }
@@ -222,7 +225,7 @@ pub(crate) unsafe fn mach_trap2(n: usize, a1: usize, a2: usize) -> isize {
             "svc #0x80",
             in("x16") n.wrapping_neg(),
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             options(nostack)
         );
     }
@@ -246,7 +249,7 @@ pub(crate) unsafe fn mach_trap4(n: usize, a1: usize, a2: usize, a3: usize, a4: u
             "svc #0x80",
             in("x16") n.wrapping_neg(),
             inlateout("x0") a1 => ret,
-            in("x1") a2,
+            inout("x1") a2 => _,
             in("x2") a3,
             in("x3") a4,
             options(nostack)
@@ -282,7 +285,7 @@ pub(crate) unsafe fn mach_msg2_trap(
             "svc #0x80",
             in("x16") 47usize.wrapping_neg(),
             inlateout("x0") data => ret,
-            in("x1") options,
+            inout("x1") options => _,
             in("x2") msgh_bits_and_send_size,
             in("x3") msgh_remote_and_local_port,
             in("x4") msgh_voucher_and_id,

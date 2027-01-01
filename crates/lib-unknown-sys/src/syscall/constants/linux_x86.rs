@@ -50,7 +50,6 @@ pub const SOCKET: usize = 359;
 pub const BIND: usize = 361;
 pub const CONNECT: usize = 362;
 pub const LISTEN: usize = 363;
-pub const ACCEPT: usize = 364;
 pub const GETSOCKOPT: usize = 365;
 pub const SETSOCKOPT: usize = 366;
 pub const STATX: usize = 383;

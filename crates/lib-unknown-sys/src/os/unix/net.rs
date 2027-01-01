@@ -115,15 +115,30 @@ pub fn listen(fd: RawFd, backlog: usize) -> SysResult {
 /// - 当 `fd` 未监听或无待处理连接时返回 [`ErrType::SysCallRet`]（内核 errno）。
 pub fn accept(fd: RawFd, addr_buf: &mut [u8]) -> SysResult<(RawFd, usize)> {
     let mut addrlen: u32 = addr_buf.len() as u32;
-    // SAFETY: `ACCEPT` 为合法调用号；`addr_buf` 在调用期间有效且可写，
+    // SAFETY: 调用号为平台合法的接受连接调用；`addr_buf` 在调用期间有效且可写，
     // `addrlen` 指向调用栈上的 `u32`，调用期间有效且可读写。
     let ret = unsafe {
-        syscall3(
-            constants::ACCEPT,
-            fd as usize,
-            addr_buf.as_mut_ptr() as usize,
-            &mut addrlen as *mut u32 as usize,
-        )
+        #[cfg(target_arch = "x86")]
+        {
+            // 32 位 x86 Linux/Android 没有独立的 `accept` 调用号（364 为 `accept4`），
+            // 以 `accept4(..., flags = 0)` 实现等价语义。
+            syscall4(
+                constants::ACCEPT4,
+                fd as usize,
+                addr_buf.as_mut_ptr() as usize,
+                &mut addrlen as *mut u32 as usize,
+                0,
+            )
+        }
+        #[cfg(not(target_arch = "x86"))]
+        {
+            syscall3(
+                constants::ACCEPT,
+                fd as usize,
+                addr_buf.as_mut_ptr() as usize,
+                &mut addrlen as *mut u32 as usize,
+            )
+        }
     };
     let new_fd = as_fd(ret)?;
     Ok((new_fd, addrlen as usize))
