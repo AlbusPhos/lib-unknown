@@ -546,7 +546,13 @@ impl<'a> PeFile<'a> {
     #[must_use]
     #[poly]
     pub fn rva_to_file_span(&self, rva: u32) -> Option<(u64, usize)> {
-        self.headers.rva_to_file_span(rva)
+        let (offset, available) = self.headers.rva_to_file_span(rva)?;
+        let file_offset = usize::try_from(offset).ok()?;
+        let in_file = self.raw.len().checked_sub(file_offset)?;
+        if in_file == 0 {
+            return None;
+        }
+        Some((offset, available.min(in_file)))
     }
 
     /// 判断 RVA 是否落在可执行节区中。
@@ -913,6 +919,10 @@ impl<'a> Iterator for ImportScan<'a> {
                 } else {
                     first_thunk_rva
                 };
+                if thunk_rva == 0 {
+                    self.truncated = true;
+                    continue;
+                }
                 let Some(thunk_off) = self.file.rva_to_offset(thunk_rva) else {
                     self.truncated = true;
                     continue;

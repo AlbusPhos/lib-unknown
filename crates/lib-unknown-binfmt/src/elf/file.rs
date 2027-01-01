@@ -11,6 +11,13 @@ use lib_unknown_polymorphism::poly;
 use super::*;
 use crate::arch::Arch;
 
+/// `index_symbols` 允许收集的名称总字节数上限。
+const MAX_INDEX_NAME_BYTES: usize = 4 * 1024 * 1024;
+/// `index_symbols` 允许收集的名称条数上限。
+const MAX_INDEX_NAMES: usize = 262_144;
+/// 动态段按拥有型方式复制的名称总字节数上限。
+const MAX_DYNAMIC_NAME_BYTES: usize = 1024 * 1024;
+
 /// 解析后的动态段元数据。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DynamicInfo {
@@ -360,6 +367,8 @@ impl ElfImage {
     #[poly]
     pub fn index_symbols(&self) -> BTreeMap<Vec<u8>, Vec<ElfSymbol>> {
         let mut map: BTreeMap<Vec<u8>, Vec<ElfSymbol>> = BTreeMap::new();
+        let mut total_name_bytes = 0usize;
+        let mut indexed_names = 0usize;
         for index in 0..self.symbol_count() {
             let Some(symbol) = self.symbol_at(index) else {
                 continue;
@@ -373,6 +382,13 @@ impl ElfImage {
             if name.is_empty() {
                 continue;
             }
+            if indexed_names >= MAX_INDEX_NAMES
+                || total_name_bytes.saturating_add(name.len()) > MAX_INDEX_NAME_BYTES
+            {
+                break;
+            }
+            total_name_bytes += name.len();
+            indexed_names += 1;
             map.entry(name.to_vec()).or_default().push(symbol);
         }
         map
@@ -910,10 +926,15 @@ fn read_word(raw: &[u8], offset: usize, class: Class) -> Option<u64> {
 #[poly]
 fn cstr_bytes(raw: &[u8], offset: usize, size: usize) -> Option<&[u8]> {
     let slice = read_bytes(raw, offset, size)?;
-    let end = slice
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(slice.len());
+    let scan_len = slice.len().min(MAX_NAME_LEN + 1);
+    let end = match slice[..scan_len].iter().position(|&byte| byte == 0) {
+        Some(pos) => pos,
+        None if slice.len() <= MAX_NAME_LEN => slice.len(),
+        None => return None,
+    };
+    if end > MAX_NAME_LEN {
+        return None;
+    }
     Some(&slice[..end])
 }
 
@@ -1192,8 +1213,13 @@ fn parse_dynamic(image: &ElfImage) -> Option<DynamicInfo> {
     info.pltgot = (pltgot_val != 0).then_some(pltgot_val);
     info.bind_now = info.flags & 0x8 != 0 || info.flags_1 & 0x1 != 0;
     if let Some(strtab) = &info.strtab {
+        let mut needed_bytes = 0usize;
         for offset in needed_offsets {
             if let Some(name) = read_name_in_table(image, strtab, offset) {
+                if needed_bytes.saturating_add(name.len()) > MAX_DYNAMIC_NAME_BYTES {
+                    break;
+                }
+                needed_bytes += name.len();
                 info.needed.push(name);
             }
         }

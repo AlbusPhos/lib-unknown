@@ -39,6 +39,7 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-binfmt`：ELF 磁盘/借用视图名称读取统一受 `MAX_NAME_LEN`（4096）约束（不再对超长 strtab 区间无界扫描/复制）；`index_symbols` 与动态段名称复制、拥有型 PE 导入/导出名称增加总量预算（4 MiB / 1 MiB）避免恶意输入放大分配；`read_exact_at` 循环读取以容忍非 EOF 短读；PE `rva_to_file_span` 裁剪到实际文件长度；PE 导入惰性扫描中 `thunk_rva == 0` 记为截断，避免把 DOS 头当作 thunk 解析。
 - `lib-unknown-compiletest`：`bin_path` 在设置 `CARGO_TARGET_DIR` 时仍正确追加 `.cargo/config.toml` 的 `[build].target` 三元组；输出捕获上限 1 MiB（超出继续排空但丢弃，避免 OOM），子进程结束后以超时回收读取线程避免孙进程持管道永久挂起；`Runner` 实现 `Drop` 自动清理自身临时工程目录。
 - `lib-unknown-errors`：无 `alloc` 的 `DecodedStr::from_encoded` 将非法 UTF-8 统一按 `U+FFFD` 替换（与 `Display`/`alloc` 路径一致）并按 UTF-8 边界截断到 255 字节。
 - `lib-unknown-hide`：`hide_array!`/`hide_array_lazy!` 支持空数组 `[]` 形式并补充测试。

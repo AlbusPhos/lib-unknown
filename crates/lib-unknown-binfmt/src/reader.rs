@@ -95,12 +95,23 @@ impl ReadAt for SliceReader<'_> {
 /// 读取不足或失败时返回 [`ParseError::Truncated`]。
 #[poly]
 pub fn read_exact_at<R: ReadAt + ?Sized>(reader: &R, offset: u64, out: &mut [u8]) -> Result<()> {
-    let count = reader.read(offset, out).ok_or(ParseError::Truncated)?;
-    if count == out.len() {
-        Ok(())
-    } else {
-        Err(ParseError::Truncated)
+    let mut filled = 0usize;
+    while filled < out.len() {
+        let position = offset
+            .checked_add(u64::try_from(filled).map_err(|_| ParseError::Overflow)?)
+            .ok_or(ParseError::Overflow)?;
+        let count = reader
+            .read(position, &mut out[filled..])
+            .ok_or(ParseError::Truncated)?;
+        if count == 0 {
+            return Err(ParseError::Truncated);
+        }
+        if count > out.len() - filled {
+            return Err(ParseError::Truncated);
+        }
+        filled += count;
     }
+    Ok(())
 }
 
 /// 从 `offset` 读取一个小端 `u8`。

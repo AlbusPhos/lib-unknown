@@ -1576,10 +1576,15 @@ fn read_word(raw: &[u8], offset: usize, class: Class) -> Option<u64> {
 #[poly]
 fn cstr_bytes(raw: &[u8], offset: usize, size: usize) -> Option<&[u8]> {
     let slice = read_bytes(raw, offset, size)?;
-    let end = slice
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(slice.len());
+    let scan_len = slice.len().min(MAX_NAME_LEN + 1);
+    let end = match slice[..scan_len].iter().position(|&byte| byte == 0) {
+        Some(pos) => pos,
+        None if slice.len() <= MAX_NAME_LEN => slice.len(),
+        None => return None,
+    };
+    if end > MAX_NAME_LEN {
+        return None;
+    }
     Some(&slice[..end])
 }
 

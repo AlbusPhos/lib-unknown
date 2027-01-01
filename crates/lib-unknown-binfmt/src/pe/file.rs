@@ -22,6 +22,8 @@ const MAX_IMPORT_THUNKS: usize = 65_536;
 const MAX_TOTAL_IMPORTS: usize = 262_144;
 const MAX_RELOCATION_BLOCKS: usize = 65_536;
 const MAX_RELOCATIONS: usize = 262_144;
+/// 拥有型 PE 解析复制的名称总字节数预算。
+const MAX_OWNED_NAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// 轻量 PE 头与节表视图（用于内存中头部读取与版本闸门）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,7 +345,11 @@ fn parse_exports(image: &PeImage) -> Vec<ExportInfo> {
 
     let mut named_flags = vec![false; num_functions];
     let mut exports = Vec::new();
+    let mut export_name_bytes = 0usize;
     for index in 0..num_names {
+        if export_name_bytes >= MAX_OWNED_NAME_BYTES {
+            break;
+        }
         let Some(name_entry) = index.checked_mul(4) else {
             break;
         };
@@ -382,6 +388,7 @@ fn parse_exports(image: &PeImage) -> Vec<ExportInfo> {
             continue;
         };
         named_flags[ord_index] = true;
+        export_name_bytes = export_name_bytes.saturating_add(name.len());
         exports.push(ExportInfo {
             name,
             rva: func_rva,
@@ -438,6 +445,7 @@ fn parse_imports(image: &PeImage) -> (Vec<ImportInfo>, bool) {
     };
     let mut truncated = false;
     let mut terminated = false;
+    let mut total_name_bytes = 0usize;
     for desc_index in 0..MAX_IMPORT_DESCRIPTORS {
         let Some(desc_delta) = desc_index.checked_mul(20) else {
             truncated = true;
@@ -503,6 +511,12 @@ fn parse_imports(image: &PeImage) -> (Vec<ImportInfo>, bool) {
                 break;
             };
             if raw_thunk & ordinal_flag != 0 {
+                let cost = module.len();
+                if total_name_bytes.saturating_add(cost) > MAX_OWNED_NAME_BYTES {
+                    truncated = true;
+                    break;
+                }
+                total_name_bytes += cost;
                 imports.push(ImportInfo {
                     module: module.clone(),
                     name: None,
@@ -522,6 +536,12 @@ fn parse_imports(image: &PeImage) -> (Vec<ImportInfo>, bool) {
                     truncated = true;
                     break;
                 };
+                let cost = module.len().saturating_add(name.len());
+                if total_name_bytes.saturating_add(cost) > MAX_OWNED_NAME_BYTES {
+                    truncated = true;
+                    break;
+                }
+                total_name_bytes += cost;
                 imports.push(ImportInfo {
                     module: module.clone(),
                     name: Some(name),
