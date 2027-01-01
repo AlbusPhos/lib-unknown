@@ -90,8 +90,11 @@ fn core_var_and_vars_roundtrip() {
             .any(|(name, value)| name == &key && value == "value-core")
     );
 
+    // Windows 会按环境块中的每个条目转码，值长度取决于宿主环境（CI 的 PATH
+    // 等可能远超 128 字节），因此遍历全部变量时使用足够大的调用方缓冲。
+    let mut env_scratch = vec![0u8; 65536];
     let mut entries = Vec::new();
-    env::for_each_var_with_scratch(&mut scratch, |name, value| {
+    env::for_each_var_with_scratch(&mut env_scratch, |name, value| {
         entries.push((name.to_owned(), value.to_owned()));
         ControlFlow::Continue(())
     })
