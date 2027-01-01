@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
 
-use super::core::Key;
+use super::core::{Key, volatile_wipe_u8, volatile_wipe_u32};
 use crate::core::xor::f_xor_u8;
 use lib_unknown_errors::*;
 use lib_unknown_hide::hide_array_lazy;
@@ -124,9 +124,10 @@ fn bytes_to_u32_array_3(bytes: &[u8; 12]) -> [u32; 3] {
 ///
 /// # Errors
 ///
-/// - 仅当 `key`/`nonce` 转换为 `Key<32>` / `Key<12>` 失败时返回
-///   [`ErrType::InvalidKeyLength`]；
-///   本实现统一以宽松模式转换，实际不会触发。
+/// - `key` / `nonce` 字节长度与 `Key<32>` / `Key<12>` 不匹配时返回
+///   [`ErrType::InvalidKeyLength`]（严格模式，不再补零或截断）；
+/// - 输入所需块数加上 `initial_counter` 超过 `u32::MAX` 时返回
+///   [`ErrType::CounterOverflow`]（防止块计数器回绕导致密钥流重用）。
 #[poly(inline = 0.6)]
 pub fn chacha20<K: Key<32>, N: Key<12>>(
     input: &mut [u8],
@@ -135,20 +136,33 @@ pub fn chacha20<K: Key<32>, N: Key<12>>(
     initial_counter: u32,
     cipher: fn(&mut [u8], &[u8; 64]),
 ) -> Result<()> {
-    let k = key.into_key(true)?;
-    let n = nonce.into_key(true)?;
-    let key_words = bytes_to_u32_array_8(&k);
-    let nonce_words = bytes_to_u32_array_3(&n);
+    let mut k = key.into_key(false)?;
+    let mut n = nonce.into_key(false)?;
+    let mut key_words = bytes_to_u32_array_8(&k);
+    let mut nonce_words = bytes_to_u32_array_3(&n);
 
-    let mut block_counter = initial_counter;
+    let blocks = (input.len() / 64 + usize::from(input.len() % 64 != 0)) as u64;
+    ensure!(
+        blocks == 0 || u64::from(initial_counter) + (blocks - 1) <= u64::from(u32::MAX),
+        ErrType::CounterOverflow {
+            initial: initial_counter,
+            blocks,
+        }
+    );
 
-    for chunk in input.chunks_mut(64) {
+    for (index, chunk) in input.chunks_mut(64).enumerate() {
+        // 已在上方校验总块数不会溢出；`index < blocks <= u32::MAX`。
+        let block_counter = initial_counter + index as u32;
         let block_state = chacha20_block(&key_words, block_counter, &nonce_words);
-        let key_stream = serialize_block(&block_state);
+        let mut key_stream = serialize_block(&block_state);
         cipher(chunk, &key_stream);
-        block_counter = block_counter.wrapping_add(1);
+        volatile_wipe_u8(&mut key_stream);
     }
 
+    volatile_wipe_u8(&mut k);
+    volatile_wipe_u8(&mut n);
+    volatile_wipe_u32(&mut key_words);
+    volatile_wipe_u32(&mut nonce_words);
     Ok(())
 }
 
@@ -214,6 +228,51 @@ mod tests {
         ];
 
         assert_eq!(output, expected, "ChaCha20 block function 测试失败!");
+    }
+
+    #[test]
+    fn test_chacha20_strict_key_and_nonce_length() {
+        let mut buf = [0u8; 16];
+
+        let bad_key = chacha20_0(&mut buf, [0u8; 16], [0u8; 12]).unwrap_err();
+        assert!(matches!(
+            bad_key.err_type(),
+            ErrType::InvalidKeyLength {
+                expected: 32,
+                actual: 16
+            }
+        ));
+
+        let bad_nonce = chacha20_0(&mut buf, [0u8; 32], [0u8; 8]).unwrap_err();
+        assert!(matches!(
+            bad_nonce.err_type(),
+            ErrType::InvalidKeyLength {
+                expected: 12,
+                actual: 8
+            }
+        ));
+    }
+
+    #[test]
+    fn test_chacha20_counter_overflow_is_rejected() {
+        let mut buf = [0u8; 65];
+        let err = chacha20(&mut buf, [0u8; 32], [0u8; 12], u32::MAX, |c, k| {
+            for (byte, k) in c.iter_mut().zip(k.iter()) {
+                *byte ^= k;
+            }
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err.err_type(),
+            ErrType::CounterOverflow {
+                initial: u32::MAX,
+                blocks: 2
+            }
+        ));
+
+        // 恰好 1 块仍处于上限内。
+        let mut one = [0u8; 64];
+        assert!(chacha20_0(&mut one, [0u8; 32], [0u8; 12]).is_ok());
     }
 
     #[test]

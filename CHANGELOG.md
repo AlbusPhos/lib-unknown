@@ -39,6 +39,9 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-errors` 新增 `ErrType::CounterOverflow { initial, blocks }` 与 `ErrType::LimitExceeded { limit, actual }` 变体（枚举已 `#[non_exhaustive]`）。
+- `lib-unknown-crypto`：ChaCha20 与 AAC2612181/AAC2612182 改为严格密钥/nonce 长度校验（长度不符返回 `InvalidKeyLength`，不再静默补零或截断，属 **[BREAKING]**）；ChaCha20 预检查块计数器并返回 `CounterOverflow`（消除 `u32` 回绕导致的密钥流重用）；AAC2612182 nonce 相关算术改为 `u64` wrapping 运算修复 debug 溢出 panic；ChaCha20/AAC 临时密钥与状态缓冲改用 volatile 清零。
+- `lib-unknown-types`：`volatile_zero` 所有分支统一为 volatile 写入（原分支 1/5 使用非 volatile `write_bytes`，存在被 DSE 消除风险）；`StackCStr/HeapCStr::from_raw_parts_mut` 在 `N == 0` 时先清零源缓冲并返回 `CapacityExceeded` 而非 panic；`from_raw_parts_mut` 的 `# Safety` 补充 `len <= isize::MAX` 与初始化要求。
 - `lib-unknown-sys` 系统调用与解析：macOS x86_64/aarch64 `syscall0`–`syscall6` 及 Mach trap/Mach 消息汇编补齐内核实际写回的 `rdx`/`x1` clobber（原缺失会导致内联后调用方寄存器被静默破坏）；32 位 x86 Linux/Android 的 `net::accept` 改用 `accept4(fd, addr, len, 0)` 并移除错误的 `ACCEPT = 364` 常量；`resolve/unix/auto.rs` 修复 macOS 旧式 `readdir` 的 `d_namlen` 偏移（`u8@7`）并在 `fill()` 后重新校验记录头长度。
 - `lib-unknown-sys` 文件系统：`remove_dir_all` 对齐 std 语义——根或子项为符号链接时仅删除链接本身并返回 `Ok(())`，Unix 改为基于目录 fd + `O_NOFOLLOW` 的 fd 相对遍历（不跟随链接、消除路径拼接竞态）；`copy` 文档明确与 Rust 1.101 std 一致的同文件截断行为；`read_into`/`read`/`copy`/目录读取重试 `EINTR`；Unix `File::try_clone` 改用 `F_DUPFD_CLOEXEC` 保留 CLOEXEC；Windows `File::set_len` 改用 `SetFileInformationByHandle(FileEndOfFileInfo)` 不再移动共享文件指针。
 - `lib-unknown-sys` Windows 目录：`Finder::open` 修复 1024 UTF-16 单元路径 `pattern` 缓冲区越界 panic（缓冲区扩为 `MAX_PATH_UNITS + 3`），路径上限统一为 1024 个 UTF-16 单元（不含 NUL），`create_dir_all` 与 `join_child` 同步；`read_dir` 区分 `ERROR_PATH_NOT_FOUND`/`ERROR_DIRECTORY` 并在 `ERROR_FILE_NOT_FOUND` 时校验目标确为目录。

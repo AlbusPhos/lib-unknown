@@ -525,8 +525,9 @@ macro_rules! impl_secure_cstr_base {
             /// # Safety
             ///
             /// 调用此函数必须保证：
-            /// 1. `ptr` 非空且在 `len` 范围内可读写、正确对齐；
-            /// 2. 调用期间该内存不被其他线程并发访问。
+            /// 1. `ptr` 非空且在 `len` 范围内可读写、有效初始化、正确对齐；
+            /// 2. `len <= isize::MAX`（满足切片构造的长度约束）；
+            /// 3. 调用期间该内存不被其他线程并发访问。
             ///
             /// # Errors
             ///
@@ -545,6 +546,14 @@ macro_rules! impl_secure_cstr_base {
                 // SAFETY: `ptr` 非空已检查；有效性、对齐与独占性由本函数的 `# Safety` 约定保证。
                 let slice = unsafe { ::core::slice::from_raw_parts_mut(ptr, len) };
 
+                if N == 0 {
+                    // 容量连结尾 `\0` 都放不下：清零源缓冲并返回容量错误，而非 panic。
+                    volatile_zero(slice);
+                    bail!(ErrType::CapacityExceeded {
+                        requested: 1,
+                        max: 0,
+                    });
+                }
                 let mut out = Self::new();
                 safe_parse_cstr_and_wipe(slice, |p| out.try_push_bytes(p))?;
                 Ok(out)
@@ -1388,5 +1397,20 @@ mod tests {
 
         let s2 = h.into_stack::<4>().unwrap();
         assert_eq!(&*s2, c"hi");
+    }
+
+    #[test]
+    fn zero_capacity_cstr_wipes_source_and_returns_error() {
+        let mut src = [0xAAu8, 0, 0xBB];
+        let res = unsafe { StackCStr::<0>::from_raw_parts_mut(src.as_mut_ptr(), src.len()) };
+        let err = res.err().unwrap();
+        assert_eq!(
+            err.err_type(),
+            ErrType::CapacityExceeded {
+                requested: 1,
+                max: 0
+            }
+        );
+        assert_eq!(src, [0, 0, 0]);
     }
 }

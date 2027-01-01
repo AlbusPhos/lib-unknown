@@ -380,6 +380,20 @@ pub enum ErrType {
     ProcessSpawnFailed,
     /// 输入为空（如向聚合函数传入空切片）。
     EmptyInput,
+    /// 流密码块计数器在本次操作中会超出 32 位上限（继续执行会导致密钥流重用）。
+    CounterOverflow {
+        /// 起始块计数器。
+        initial: u32,
+        /// 本次输入需要的块数。
+        blocks: u64,
+    },
+    /// 解析或处理超出预算上限。
+    LimitExceeded {
+        /// 允许的上限。
+        limit: usize,
+        /// 实际需求或观测值。
+        actual: usize,
+    },
 }
 
 impl fmt::Display for ErrType {
@@ -436,6 +450,13 @@ impl fmt::Display for ErrType {
             ErrType::CargoFailed => f.write_str("cargo command failed"),
             ErrType::ProcessSpawnFailed => f.write_str("failed to spawn process"),
             ErrType::EmptyInput => f.write_str("empty input"),
+            ErrType::CounterOverflow { initial, blocks } => write!(
+                f,
+                "block counter overflow (initial: {initial}, blocks: {blocks})"
+            ),
+            ErrType::LimitExceeded { limit, actual } => {
+                write!(f, "limit exceeded (limit: {limit}, actual: {actual})")
+            }
         }
     }
 }
@@ -661,6 +682,14 @@ impl Hash for ErrType {
             }
             ErrType::Timeout(limit) => {
                 limit.hash(state);
+            }
+            ErrType::CounterOverflow { initial, blocks } => {
+                initial.hash(state);
+                blocks.hash(state);
+            }
+            ErrType::LimitExceeded { limit, actual } => {
+                limit.hash(state);
+                actual.hash(state);
             }
             ErrType::NullPointer
             | ErrType::MissingNul

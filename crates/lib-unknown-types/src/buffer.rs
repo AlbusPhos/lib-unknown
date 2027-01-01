@@ -145,9 +145,11 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
 
     black_box(lib_unknown_polymorphism::poly_branch! {
         weight(1) => {
-            // SAFETY: `ptr` 与 `len` 来自合法切片，`T` 全零位模式合法。
-            unsafe {
-                core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+            for i in 0..black_box(len) {
+                // SAFETY: `i < len`，指针在切片合法范围内且对齐。
+                unsafe {
+                    core::ptr::write_volatile(ptr.add(i), black_box(T::ZERO));
+                }
             }
             1
         },
@@ -190,11 +192,19 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
         },
         weight(1) => {
             let mask: u8 = lib_unknown_polymorphism::poly_select!(0xAAu8, 0x55u8);
-            // SAFETY: `ZeroablePrimitive` 契约保证任意位模式（如 0xAA / 0x55）与全零对 `T` 均为合法值。
+            // 先以 volatile 写入非零掩码、再以 volatile 覆盖为零，避免死存储消除。
+            // SAFETY: `ptr` 与 `len` 来自合法切片；`T` 为密封的原生整数类型，
+            // 任意位模式与全零均合法。
+            let byte_ptr = black_box(ptr) as *mut u8;
+            let byte_len = black_box(len) * core::mem::size_of::<T>();
             unsafe {
-                core::ptr::write_bytes(black_box(ptr), mask, black_box(len));
+                for i in 0..byte_len {
+                    core::ptr::write_volatile(byte_ptr.add(i), black_box(mask));
+                }
                 compiler_fence(Ordering::SeqCst);
-                core::ptr::write_bytes(black_box(ptr), 0, black_box(len));
+                for i in 0..byte_len {
+                    core::ptr::write_volatile(byte_ptr.add(i), 0);
+                }
             }
             5
         },

@@ -2,6 +2,8 @@
 // src/crypto/core.rs
 
 use lib_unknown_errors::{ErrType, Result, ensure};
+#[allow(unused_imports)]
+use lib_unknown_polymorphism::poly;
 /// S/P 置换盒：`DYB` 双向查表结构、静态盒常量与 `gen_p`/`gen_s` 随机盒生成。
 pub mod boxs;
 /// 定宽模乘逆元（Newton–Raphson 精度倍增），提供 `u8`–`u128` 五种宽度。
@@ -118,12 +120,43 @@ where
     table
 }
 
+/// 以 volatile 写入清零字节切片，避免编译器消除临时敏感数据。
+#[poly]
+pub(crate) fn volatile_wipe_u8(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` 指向切片内有效且对齐的内存。
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// 以 volatile 写入清零 `u32` 切片。
+#[poly]
+pub(crate) fn volatile_wipe_u32(buf: &mut [u32]) {
+    for word in buf.iter_mut() {
+        // SAFETY: `word` 指向切片内有效且对齐的内存。
+        unsafe { core::ptr::write_volatile(word, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// 以 volatile 写入清零 `u64` 切片。
+#[poly]
+pub(crate) fn volatile_wipe_u64(buf: &mut [u64]) {
+    for word in buf.iter_mut() {
+        // SAFETY: `word` 指向切片内有效且对齐的内存。
+        unsafe { core::ptr::write_volatile(word, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// 长度为 `N` 字节的密钥构造 trait：让整数、数组、切片等源类型能统一进入密码原语。
 pub trait Key<const N: usize>: Sized {
     /// 将输入转换为长度为 `N` 字节的密钥。
     ///
     /// - `lenient = false`（严格模式）：要求源类型的字节宽度必须严格等于 `N`，否则返回 [`ErrType::InvalidKeyLength`]。
     /// - `lenient = true`（宽松模式）：允许字节宽度不匹配；不足 `N` 字节时在高位补 `0`，超出 `N` 字节时截断。
+    ///   crate 内的 ChaCha20 与 AAC 封装均使用严格模式（`lenient = false`），长度不符会返回错误。
     ///
     /// 整数类型统一使用小端编码；其中 `usize` 固定零扩展为 `u64`、`isize`
     /// 固定符号扩展为 `i64` 后再编码，确保同一数值在 32/64 位平台产生一致密钥。

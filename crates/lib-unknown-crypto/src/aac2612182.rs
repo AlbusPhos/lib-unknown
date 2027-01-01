@@ -9,7 +9,7 @@ use super::core::mix::mix64;
 use super::core::padding::{pkcs7_pad, pkcs7_unpad};
 use super::core::rotate::{f_rotate_left_u64, f_rotate_right_u64};
 use super::core::rp2612181::{rp2612181_64, rpp2612181_64, rpp2612181_128};
-use super::core::{Key, shuffle_with};
+use super::core::{Key, shuffle_with, volatile_wipe_u8, volatile_wipe_u64};
 use crate::core::inv_mul::inv_mul64;
 use core::hint::black_box;
 
@@ -57,7 +57,8 @@ impl<const N: usize> Aac2612182<N> {
 
         for i in 0..32usize {
             let w = read_u64_le(k, (i & 3) * 8);
-            let box_mask = (S2[(i * 13 + (nonce as usize)) & 0xFF] as u64)
+            let box_mask = (S2[((i as u64).wrapping_mul(13).wrapping_add(nonce) & 0xFF) as usize]
+                as u64)
                 | ((P2[i & 7] as u64) << 8)
                 | ((i as u64) << 32);
             acc0 = rp2612181_64(acc0 ^ w.wrapping_add(box_mask));
@@ -329,15 +330,16 @@ impl<const N: usize> Aac2612182<N> {
 /// # Errors
 ///
 /// - 当 `pkcs7_pad` 的填充规则被违反或 `dest` 容量不足时，透传对应的错误变体；
-/// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
+/// - `key` 字节长度与 32 不匹配时返回 [`ErrType::InvalidKeyLength`]。
 #[poly(inline = 0.6)]
 pub fn aac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
 
-    let k = key.into_key(true)?;
+    let mut k = key.into_key(false)?;
     let total_len = pkcs7_pad(src, dest, BLK_SZ)?;
 
     let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
+    volatile_wipe_u8(&mut k);
 
     for chunk in dest[..total_len].as_chunks_mut::<BLK_SZ>().0 {
         let mut words = [0u64; 8];
@@ -365,7 +367,7 @@ pub fn aac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -
 ///   [`ErrType::UnalignedByteLength`]；
 /// - 当末块 PKCS#7 填充非法时返回 [`ErrType::InvalidEncoding`]；
 /// - 当 `dest` 容量不足时返回 [`ErrType::BufferTooSmall`]；
-/// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
+/// - `key` 字节长度与 32 不匹配时返回 [`ErrType::InvalidKeyLength`]。
 #[poly(inline = 0.2)]
 pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
@@ -397,8 +399,9 @@ pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) 
         }
     );
 
-    let k = key.into_key(true)?;
+    let mut k = key.into_key(false)?;
     let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
+    volatile_wipe_u8(&mut k);
 
     for (src_chunk, dst_chunk) in src[..prefix_len]
         .as_chunks::<BLK_SZ>()
@@ -444,6 +447,9 @@ pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) 
     );
 
     dest[prefix_len..out_len].copy_from_slice(&last_unpadded[..last_len]);
+    volatile_wipe_u8(&mut last_blk);
+    volatile_wipe_u8(&mut last_unpadded);
+    volatile_wipe_u64(&mut ct_words);
 
     Ok(out_len)
 }
@@ -469,7 +475,7 @@ mod tests {
 
     #[test]
     fn test_aac2612182_aligned_64b_blocks() {
-        let key = 0xDEADBEEF_CAFEBABE_01234567_89ABCDEF_u128;
+        let key = [0x11u8; 32];
         let nonce = 0x1122_3344_5566_7788_u64;
 
         let mut pt = [0u8; 256]; // 4 个完整 64 字节块
@@ -491,7 +497,7 @@ mod tests {
 
     #[test]
     fn test_aac2612182_unaligned() {
-        let key = [0x5Au8; 64];
+        let key = [0x5Au8; 32];
         let nonce = 0xA5A5_5A5A_F0F0_0F0F_u64;
 
         let mut pt = [0u8; 155];
@@ -513,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_aac2612182_intra_block_and_inter_block_avalanche() {
-        let key = 0x99887766_55443322_1100FFEE_DDCCBBAA_u128;
+        let key = [0x22u8; 32];
         let nonce = 42u64;
 
         for flipped_word in 0..8 {
@@ -543,6 +549,52 @@ mod tests {
     }
 
     #[test]
+    fn test_aac2612182_strict_key_length() {
+        let pt = [0x55u8; 64];
+        let mut ct = [0u8; 128];
+
+        let short = aac2612182(&pt, &mut ct, [0u8; 16], 1).unwrap_err();
+        assert!(matches!(
+            short.err_type(),
+            ErrType::InvalidKeyLength {
+                expected: 32,
+                actual: 16
+            }
+        ));
+
+        let long = aac2612182(&pt, &mut ct, [0u8; 64], 1).unwrap_err();
+        assert!(matches!(
+            long.err_type(),
+            ErrType::InvalidKeyLength {
+                expected: 32,
+                actual: 64
+            }
+        ));
+
+        let int_key = aac2612182(&pt, &mut ct, 0x1122_3344_5566_7788u64, 1).unwrap_err();
+        assert!(matches!(
+            int_key.err_type(),
+            ErrType::InvalidKeyLength {
+                expected: 32,
+                actual: 8
+            }
+        ));
+    }
+
+    #[test]
+    fn test_aac2612182_large_nonce_does_not_overflow() {
+        let key = [0x33u8; 32];
+        let pt = [0x77u8; 100];
+        let mut ct = [0u8; 192];
+        let mut dec = [0u8; 100];
+
+        let ct_len = aac2612182(&pt, &mut ct, key, u64::MAX).unwrap();
+        let pt_len = iaac2612182(&ct[..ct_len], &mut dec, key, u64::MAX).unwrap();
+        assert_eq!(pt_len, pt.len());
+        assert_eq!(dec, pt);
+    }
+
+    #[test]
     #[ignore = "performance benchmark"]
     fn test_bench() {
         use core::hint::black_box;
@@ -550,7 +602,7 @@ mod tests {
         const I: u64 = 30;
         let mb = SIZE as f64 / 1024.0 / 1024.0 * I as f64;
         let mut src = std::vec![0u8; SIZE];
-        let mut key = [0u8; 64];
+        let mut key = [0u8; 32];
         lib_unknown_rand::core::fill_bytes(src.as_mut_slice());
         lib_unknown_rand::core::fill_bytes(key.as_mut_slice());
 
