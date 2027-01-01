@@ -112,7 +112,7 @@ impl OpenOptions {
     ///
     /// # Feature Requirement
     ///
-    /// 需要启用 `"fs"` 特性。
+    /// 需要启用 `"sys-fs"` 特性。
     ///
     /// # Examples
     ///

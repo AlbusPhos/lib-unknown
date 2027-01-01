@@ -116,7 +116,7 @@ jobs:
             echo "::group::Checking $target each-feature"
             cargo hack -p lib-unknown check --each-feature --locked \
               --target "$target" \
-              --exclude-features default,sys,sys-syscall,sys-win,sys-unix,compiletest
+              --exclude-features default,sys,sys-win,sys-unix,compiletest
             echo "::endgroup::"
           done
 

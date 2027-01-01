@@ -1,7 +1,7 @@
 //! `os::unix::env` 底层环境变量修改封装测试。
 
 #![cfg(all(
-    feature = "env",
+    feature = "sys-env",
     any(
         all(
             any(target_os = "linux", target_os = "android"),

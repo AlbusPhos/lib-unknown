@@ -54,10 +54,21 @@ alloc = [
     "lib-unknown-binfmt?/alloc",
 ]
 
-lock = ["dep:lib-unknown-lock", "lib-unknown-hide/hide-lazy"]
+hide-lazy = ["lib-unknown-hide/hide-lazy"]
+lock = ["dep:lib-unknown-lock", "hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
-protect = ["dep:lib-unknown-protect", "lib-unknown-protect/protect"]
+protect-detect-dbg = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-dbg"]
+protect-detect-sandbox = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-sandbox"]
+protect-detect-vm = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-vm"]
+protect-detect-hook = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-hook"]
 protect-runtime-lock = ["dep:lib-unknown-protect", "lib-unknown-protect/protect-runtime-lock"]
+protect = [
+    "protect-detect-dbg",
+    "protect-detect-sandbox",
+    "protect-detect-vm",
+    "protect-detect-hook",
+    "protect-runtime-lock",
+]
 
 binfmt-elf = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-elf"]
 binfmt-pe = ["dep:lib-unknown-binfmt", "lib-unknown-binfmt/binfmt-pe"]
@@ -67,7 +78,6 @@ binfmt = ["binfmt-elf", "binfmt-pe", "binfmt-macho"]
 rand-seed = [
     "dep:lib-unknown-rand",
     "lib-unknown-rand/rand-seed",
-    "lib-unknown-hash?/hash-seed",
 ]
 rand-core = [
     "dep:lib-unknown-rand",
@@ -106,8 +116,6 @@ rand = [
     "rand-xoshiro",
 ]
 
-# 兼容别名：裸系统调用已随 crate 无条件提供，启用该 feature 等价于引入 `lib-unknown-sys`。
-sys-syscall = ["dep:lib-unknown-sys"]
 sys-win = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-win"]
 sys-unix = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-unix"]
 sys = [
@@ -117,17 +125,17 @@ sys = [
 sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]
 sys-auto-open = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-auto-open"]
 # 稳定、std 风格的 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`）。
-sys-io = ["dep:lib-unknown-sys", "lib-unknown-sys/io"]
+sys-io = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-io"]
 # 稳定、std 风格的 `fs` 层（File / OpenOptions、元数据、目录迭代与常用文件操作）。
-sys-fs = ["dep:lib-unknown-sys", "lib-unknown-sys/fs"]
+sys-fs = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-fs"]
 # 跨平台时钟（Instant / SystemTime / Duration）。
-sys-time = ["dep:lib-unknown-sys", "lib-unknown-sys/time"]
+sys-time = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-time"]
 # 线程原语（sleep / yield_now / current_id）。
-sys-thread = ["dep:lib-unknown-sys", "lib-unknown-sys/thread"]
+sys-thread = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-thread"]
 # 环境变量与命令行参数。
-sys-env = ["dep:lib-unknown-sys", "lib-unknown-sys/env"]
+sys-env = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-env"]
 # 全局分配器适配器（`GlobalAlloc`）与平台堆/页面分配原语。
-sys-heap = ["dep:lib-unknown-sys", "lib-unknown-sys/heap"]
+sys-heap = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-heap"]
 sys-cache-48 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-48"]
 sys-cache-64 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-64"]
 sys-cache-96 = ["dep:lib-unknown-sys", "lib-unknown-sys/sys-cache-96"]
@@ -157,12 +165,13 @@ hash-core = ["lock", "dep:lib-unknown-hash", "lib-unknown-hash/hash-core"]
 hash-fh2612241 = ["hash-core", "lib-unknown-hash/hash-fh2612241"]
 hash-hashmap = ["hash-core", "lib-unknown-hash/hash-hashmap"]
 hash-hmix2612301 = ["hash-core", "lib-unknown-hash/hash-hmix2612301"]
+hash-seed = ["dep:lib-unknown-hash", "lib-unknown-hash/hash-seed"]
 hash = [
     "hash-core",
     "hash-fh2612241",
     "hash-hashmap",
     "hash-hmix2612301",
-    "lib-unknown-hash/hash-seed",
+    "hash-seed",
 ]
 
 encoding-hex = ["dep:lib-unknown-encoding", "lib-unknown-encoding/encoding-hex"]

@@ -30,7 +30,7 @@
 //!
 //! # Feature flags
 //!
-//! 需要启用 `"env"` 特性（自动包含 `"io"`）。拥有型 `String` / `Vec` 接口需要额外
+//! 需要启用 `"sys-env"` 特性（自动包含 `"sys-io"`）。拥有型 `String` / `Vec` 接口需要额外
 //! 启用 `"alloc"`。
 //!
 //! # Examples

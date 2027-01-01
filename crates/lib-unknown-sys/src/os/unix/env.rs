@@ -7,7 +7,7 @@
 //! - 其余读取实现（`environ` / `_NSGetEnviron`、macOS 的 `_NSGetArgc` /
 //!   `_NSGetArgv`）为 crate 内部使用，同样不声明 `unsafe extern "C"` 符号。
 //!
-//! 需要启用 `"env"` 特性。
+//! 需要启用 `"sys-env"` 特性。
 
 use crate::resolve::resolve_now;
 use core::ffi::{CStr, c_char, c_int};
@@ -40,7 +40,7 @@ fn call_error() -> Error {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"env"` 特性。
+/// 需要启用 `"sys-env"` 特性。
 ///
 /// # Safety
 ///
@@ -88,7 +88,7 @@ pub unsafe fn setenv(name: &CStr, value: &CStr, overwrite: bool) -> crate::os::u
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"env"` 特性。
+/// 需要启用 `"sys-env"` 特性。
 ///
 /// # Safety
 ///

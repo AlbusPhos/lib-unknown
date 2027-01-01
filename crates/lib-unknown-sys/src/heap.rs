@@ -27,13 +27,13 @@
 //! # 与 `alloc` 特性的关系
 //!
 //! 本模块不依赖 `alloc` crate 或现有的 `"alloc"` 特性；`"alloc"` 特性仍只控制
-//! `Vec` / `String` 等拥有型便利接口。启用 `"heap"` 不会自动启用 `"alloc"`
+//! `Vec` / `String` 等拥有型便利接口。启用 `"sys-heap"` 不会自动启用 `"alloc"`
 //! 或 `"std"`，反之亦然。注册后，进程内所有使用 `alloc` crate 的类型都会通过该
 //! 全局分配器分配内存。
 //!
 //! # Feature flags
 //!
-//! 需要启用 `"heap"` 特性。
+//! 需要启用 `"sys-heap"` 特性。
 
 use core::alloc::{GlobalAlloc, Layout};
 use lib_unknown_polymorphism::poly;
@@ -159,7 +159,7 @@ fn resolve_libc_api() -> Option<LibcApi> {
 ///
 /// # Feature flags
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LibcAllocator;
@@ -430,7 +430,7 @@ unsafe fn mmap_realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8
 ///
 /// # Feature flags
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MmapAllocator;
@@ -523,7 +523,7 @@ fn resolve_win_heap_api() -> Option<WinHeapApi> {
 ///
 /// # Feature flags
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcessHeapAllocator;
@@ -760,7 +760,7 @@ fn unix_backend() -> &'static UnixBackend {
 ///
 /// # Feature flags
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OsAllocator;
 

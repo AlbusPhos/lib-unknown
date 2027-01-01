@@ -7,7 +7,7 @@
 //! - 动态编译用例（`lib-unknown-compiletest`）：在独立临时工程中把分配器注册为
 //!   `#[global_allocator]`，验证真实 `Vec` / `Box` / `format!` 分配行为。
 
-#![cfg(all(feature = "heap", any(unix, windows)))]
+#![cfg(all(feature = "sys-heap", any(unix, windows)))]
 
 use core::alloc::{GlobalAlloc, Layout};
 use std::time::Duration;
@@ -162,7 +162,7 @@ fn windows_global_allocators_roundtrip() {
 
 fn sys_deps() -> String {
     format!(
-        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["heap"] }}"#,
+        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["sys-heap"] }}"#,
         env!("CARGO_MANIFEST_DIR")
     )
 }

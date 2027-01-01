@@ -20,7 +20,7 @@
 //!
 //! # Feature flags
 //!
-//! 需要启用 `"fs"` 特性（自动包含 `"io"`）。核心 API 零分配；启用 `"alloc"` 后额外
+//! 需要启用 `"sys-fs"` 特性（自动包含 `"sys-io"`）。核心 API 零分配；启用 `"alloc"` 后额外
 //! 提供拥有型 `PathBuf`、`DirEntry::path`、`fs::read` / `read_to_string`、
 //! `read_link` / `canonicalize`。
 //!
@@ -99,7 +99,7 @@ use crate::os::win::{file as raw_file, ops as raw_ops};
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -130,7 +130,7 @@ pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -161,7 +161,7 @@ pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -184,7 +184,7 @@ pub fn exists<P: AsRef<Path>>(path: P) -> bool {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -218,7 +218,7 @@ pub fn read_into<P: AsRef<Path>>(path: P, buf: &mut [u8]) -> io::Result<usize> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -243,7 +243,7 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -274,7 +274,7 @@ pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -309,7 +309,7 @@ pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -340,7 +340,7 @@ pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -372,7 +372,7 @@ pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> 
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -408,7 +408,7 @@ pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -498,7 +498,7 @@ pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -651,7 +651,7 @@ fn is_already_exists(err: &lib_unknown_errors::Error) -> bool {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -756,7 +756,7 @@ fn join_child<'a>(
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///
@@ -799,7 +799,7 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"fs"` 特性。
+/// 需要启用 `"sys-fs"` 特性。
 ///
 /// # Examples
 ///

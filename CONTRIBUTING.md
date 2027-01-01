@@ -43,14 +43,14 @@
 
 ### 2.2 子 crate 功能划分与命名规范
 
-设子 crate 名称为 `lib-unknown-<name>`（去掉 `lib-unknown-` 前缀后的短名为 `<name>`）：
+设子 crate 名称为 `lib-unknown-<name>`（去掉 `lib-unknown-` 前缀后的短名为 `<name>`）。所有子 crate 与门面 `lib-unknown` 必须遵循同一套命名规则，不设历史例外或兼容别名：
 
-1. **功能较丰富、可正交拆分的子 crate**（如 `types`、`crypto`、`rand`、`encoding`、`hash`、`sys`）：
-   - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`encoding-e2612181`）。
-   - **子 crate 聚合特性**：必须定义一个与短名同名的聚合特性 **`<name>`**，包含该 crate 下的全部常规子功能特性。
-   - **默认启用**：子 crate 的 `default` 特性应包含 **`<name>`**（如 `default = ["crypto"]`, `default = ["sys"]`）。
-   - **例外（`lib-unknown-protect`）**：`default = ["protect"]`，聚合 `protect = ["protect-detect-dbg", "protect-detect-sandbox", "protect-detect-vm", "protect-detect-hook", "protect-runtime-lock"]`，默认启用全部四类探针与运行时锁（含 `protect-detect-sandbox` / `protect-detect-vm` / `protect-detect-hook` 高危对抗探针）。门面 `lib-unknown` 的 `protect` 特性映射到 `lib-unknown-protect/protect`，同样包含全部四类探针；直接依赖子 crate 时若只需部分探针，应使用 `default-features = false` 并显式启用所需 `protect-*`。
-   - **例外（`lib-unknown-sys`）**：保留历史上直接以模块名命名的 `io` / `fs` / `time` / `thread` / `env` 与 `alloc` 特性，其 `default = ["sys", "sys-auto-open", "io", "fs"]`；`sys` 聚合仅包含 `sys-win` / `sys-unix`，`io` / `fs` / `time` 属于默认集合或由 `fs` 传递启用，不并入 `sys` 聚合。新增子功能应优先使用 `sys-<subfeature>` 前缀，既有名称保持兼容以避免破坏性变更。
+1. **功能较丰富、可正交拆分的子 crate**（如 `types`、`crypto`、`rand`、`encoding`、`hash`、`sys`、`binfmt`、`protect`）：
+   - **子功能命名**：统一采用 **`<name>-<subfeature>`** 格式（全小写连字符命名，如 `types-buffer`、`crypto-chacha20`、`sys-io`、`sys-heap`、`protect-detect-vm`）。不得保留无前缀名称、历史遗留名称或兼容别名。
+   - **聚合特性**：必须定义与短名同名的聚合特性 **`<name>`**，汇总该 crate 的核心常规子功能特性。
+   - **门面转发**：门面 `lib-unknown` 必须为子 crate 的每个公开子功能提供**同名**转发特性（`<name>-<subfeature>` → `lib-unknown-<name>/<name>-<subfeature>`），并保持同名特性语义一致；聚合特性同样按同名转发或由同名子特性聚合得到。
+   - **默认启用**：子 crate 的 `default` 必须包含 `<name>`，可额外显式列出默认启用的独立层次特性（如 `lib-unknown-sys` 的 `sys-io` / `sys-fs`）；默认集合须在根 README 与子 crate README 中同步说明。
+   - **同步要求**：新增或重命名公开 Feature 时，必须同步修改子 crate、门面、根 `README.md`、对应子 crate `README.md`、CI Feature 组合与 `CHANGELOG.md`。
    ```toml
    # 示例：crates/lib-unknown-encoding/Cargo.toml
    [features]
@@ -63,15 +63,16 @@
    ```
 ### 2.3 独立 Flag 与特殊行为特性
 
-对于不属于常规功能模块划分的独立特性，必须按其行为语义进行命名与隔离，**严禁纳入 `default` 聚合特性中**（除非明确作为默认行为且无硬件/平台副作用）：
+对于不属于常规功能模块划分的独立特性，必须按其行为语义进行命名与隔离，**默认关闭，不得纳入 `<name>` 聚合特性**：
 
 > 统一格式： `<name>-<subfeature(可选)>-<flag(可含-)>`
 
-1. **硬件/架构扩展与高危对抗特性**：
-   - **适用场景**：依赖特定 CPU 指令集扩展、特定 OS 内核版本行为、或具有明显对抗性/侵入性副作用（如禁用运行时回退、直接读取架构特权寄存器）的特性；也包括默认关闭、显式 opt-in 才启用的高危对抗探针（除 2.2 节明确登记的聚合/默认例外）。
+1. **硬件/架构扩展与平台开关**：
+   - **适用场景**：依赖特定 CPU 指令集扩展、特定 OS 内核版本行为、或改变底层策略（如缓存容量、自动加载、禁用运行时回退、直接读取架构特权寄存器）的特性；
    - **隔离原则**：
-      - 必须保持 **Opt-in（默认关闭）**，绝不能被 `<name>` 聚合特性或 `default` 包含（2.2 节登记的例外除外）；
+      - 必须保持 **Opt-in（默认关闭）**，不得被 `<name>` 聚合特性包含；若文档明确将其定义为默认行为，只能在 `default` 中显式列出并在 README 说明；
       - 在 `Cargo.toml` 中必须显式声明其前置功能依赖（如 `sys-win-evasion-fsgsbase = ["sys-win", "lib-unknown-sys/sys-win-evasion-fsgsbase"]`），确保单独开启该 Flag 时也能正常编译；
+      - 门面转发特性与子 crate 特性必须同名，不得再引入额外的门面别名。
 
 2. **算法/后端实现切换（Backend & Strategy Flags）**：
    - **适用场景**：同一抽象接口下的底层实现替换。

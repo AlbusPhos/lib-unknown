@@ -20,12 +20,12 @@
 | L0 | `syscall` | 裸内联汇编 `syscall0`–`syscall6` 与纯数值常量，不做 errno 映射 |
 | L0 | `resolve` | 零导入动态符号解析（`unix` / `win` 平台实现与 `cache` 均为内部模块） |
 | L1 | `os` | 平台薄封装：`os::unix`（`abi` / `env` / `errno` / `fd` / `fs` / `mm` / `module` / `net` / `poll` / `process` / `signal`）、`os::linux`（`epoll` / `errno` / `mm`（仅 `x86`） / `process`）、`os::macos`（`dyld` / `errno` / `mach` / `mach_exc` / `process` / `sysctl`）、`os::win`（`abi` / `device` / `env` / `error` / `handle` / `mapping` / `memory` / `module` / `path` / `process` / `veh`），保留原始 OS 错误码、标量类型与函数指针类型 |
-| L2 | `io` | 跨平台、零分配、std 风格的高层接口：trait、错误模型、标准流句柄与 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API） |
-| L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
-| L2 | `time` | 跨平台时钟：`Instant`（单调）、`SystemTime`（墙钟）与 `Duration`，零分配 |
-| L2 | `thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
-| L2 | `env` | 环境变量与命令行参数：零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded`（含 `*_with_scratch` 变体）；启用 `alloc` 后额外提供拥有型 `String` 的 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var` |
-| L2 | `heap` | 全局分配器适配器（需启用 `"heap"`）：`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 实现 `core::alloc::GlobalAlloc`；不在库内自动注册 `#[global_allocator]`，由最终二进制自行声明 |
+| L2 | `io` | 跨平台、零分配、std 风格的高层接口（需启用 `"sys-io"`）：trait、错误模型、标准流句柄与 `print` / `eprint`（Unix 基于 fd，Windows 基于零导入解析的 Win32 句柄 API） |
+| L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口（需启用 `"sys-fs"`）：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
+| L2 | `time` | 跨平台时钟（需启用 `"sys-time"`）：`Instant`（单调）、`SystemTime`（墙钟）与 `Duration`，零分配 |
+| L2 | `thread` | 线程原语（需启用 `"sys-thread"`）：`sleep` / `yield_now` / `current_id` |
+| L2 | `env` | 环境变量与命令行参数（需启用 `"sys-env"`）：零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded`（含 `*_with_scratch` 变体）；启用 `alloc` 后额外提供拥有型 `String` 的 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var` |
+| L2 | `heap` | 全局分配器适配器（需启用 `"sys-heap"`）：`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 实现 `core::alloc::GlobalAlloc`；不在库内自动注册 `#[global_allocator]`，由最终二进制自行声明 |
 
 依赖方向固定为 `fs` → `io` → `os` → `syscall` / `resolve`；`resolve` 只引用 `os` 中不含逻辑的 ABI 类型定义。`os` 层中会改变进程地址空间、进程状态、信任内核修改裸指针内存或依赖调用方 ABI 契约的函数（`mmap` / `munmap` / `mprotect` / `fork` / `wait4` / `execve` / `ptrace`、`fcntl` / `ioctl`、`prctl`、`madvise` / `mlock` / `munlock` / `msync`、Mach `mach_vm_region` / `mach_vm_protect`、Windows `virtual_alloc` / `virtual_free` / `virtual_protect` / `virtual_query` / `map_view_of_file` / `unmap_view_of_file` / `device_io_control`）均为 `unsafe fn`，并以 `RawFd` / `Pid` / `Off` / `Mode` 等类型替代裸 `usize`。
 
@@ -36,7 +36,7 @@
 
 ```toml
 [dependencies]
-lib-unknown-sys = { version = "0.9", features = ["sys", "io"] }
+lib-unknown-sys = { version = "0.9", features = ["sys", "sys-io"] }
 ```
 
 基本用法（以 Linux 下调用 `getpid` 为例，需启用 `"sys-unix"`；裸系统调用本身无需 feature）：
@@ -88,10 +88,10 @@ fn main() {
 fn main() {}
 ```
 
-std 风格的稳定高层接口（需启用 `"io"`；`print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数，如 `str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]`；`CStr` 请传 `.to_bytes()`）：
+std 风格的稳定高层接口（需启用 `"sys-io"`；`print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数，如 `str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]`；`CStr` 请传 `.to_bytes()`）：
 
 ```rust
-#[cfg(all(feature = "io", any(unix, windows)))]
+#[cfg(all(feature = "sys-io", any(unix, windows)))]
 fn main() {
     use lib_unknown_sys::io::{eprint, print};
 
@@ -101,14 +101,14 @@ fn main() {
     eprint("oops\n");
 }
 
-#[cfg(not(all(feature = "io", any(unix, windows))))]
+#[cfg(not(all(feature = "sys-io", any(unix, windows))))]
 fn main() {}
 ```
 
-std 风格的文件系统接口（需启用 `"fs"`；路径为平台原生借用类型，Unix 上就是 `&CStr`）：
+std 风格的文件系统接口（需启用 `"sys-fs"`；路径为平台原生借用类型，Unix 上就是 `&CStr`）：
 
 ```rust ,no_run
-#[cfg(all(feature = "fs", unix))]
+#[cfg(all(feature = "sys-fs", unix))]
 fn main() {
     use lib_unknown_sys::fs;
     use lib_unknown_sys::io::Write;
@@ -123,17 +123,17 @@ fn main() {
     fs::remove_file(path).unwrap();
 }
 
-#[cfg(not(all(feature = "fs", unix)))]
+#[cfg(not(all(feature = "sys-fs", unix)))]
 fn main() {}
 ```
 
-全局分配器适配器（需启用 `"heap"`；库本身不会注册全局分配器，以下由最终二进制声明）：
+全局分配器适配器（需启用 `"sys-heap"`；库本身不会注册全局分配器，以下由最终二进制声明）：
 
 ```rust ,no_run
-#[cfg(all(feature = "heap", any(unix, windows)))]
+#[cfg(all(feature = "sys-heap", any(unix, windows)))]
 use lib_unknown_sys::heap::OsAllocator;
 
-#[cfg(all(feature = "heap", any(unix, windows)))]
+#[cfg(all(feature = "sys-heap", any(unix, windows)))]
 #[global_allocator]
 static ALLOC: OsAllocator = OsAllocator;
 
@@ -144,35 +144,35 @@ fn main() {}
 | 模块 / 导出项 | Feature / 平台要求                                       | 职责说明                                                                                                |
 |:--------------|:---------------------------------------------------------|:--------------------------------------------------------------------------------------------------------|
 | `syscall`     | 受支持目标始终可用                                       | 裸内联汇编 `syscall0`–`syscall6`；Linux/Android/macOS 下含 `constants`、`flags`、`ptrace_req`           |
-| `os`          | `sys-unix`（Unix）或 `sys-win`（Windows）                | 平台薄封装：`os::unix`（`abi` / `env` / `errno` / `fd` / `fs` / `heap`（`heap`） / `mm` / `module` / `net` / `poll` / `process` / `signal`）、`os::linux`（`epoll` / `errno` / `mm`（仅 `x86`） / `process`）、`os::macos`（`dyld` / `errno` / `mach` / `mach_exc` / `process` / `sysctl`）、`os::win`（`abi` / `device` / `env` / `error` / `handle` / `heap`（`heap`） / `mapping` / `memory` / `module` / `path` / `process` / `veh`）；保留原始 OS 错误码与平台 ABI |
+| `os`          | `sys-unix`（Unix）或 `sys-win`（Windows）                | 平台薄封装：`os::unix`（`abi` / `env` / `errno` / `fd` / `fs` / `heap`（`sys-heap`） / `mm` / `module` / `net` / `poll` / `process` / `signal`）、`os::linux`（`epoll` / `errno` / `mm`（仅 `x86`） / `process`）、`os::macos`（`dyld` / `errno` / `mach` / `mach_exc` / `process` / `sysctl`）、`os::win`（`abi` / `device` / `env` / `error` / `handle` / `heap`（`sys-heap`） / `mapping` / `memory` / `module` / `path` / `process` / `veh`）；保留原始 OS 错误码与平台 ABI |
 | `resolve`     | `sys-unix`（Linux/Android/macOS）或 `sys-win`（Windows） | `resolve::resolve`：跨平台统一入口；无需传入库名，内置无锁读 LRU 缓存（默认 48 槽位，始终缓存非零解析结果）；默认启用自动系统库加载；ELF 上优先默认版本、默认版本缺失时回退非默认（`VERSYM_HIDDEN`）版本；接受任何实现 `AsRef<core::ffi::CStr>` 的类型 |
 | `resolve_now` | 同上                                                     | `resolve::resolve_now`：仅查已加载模块的严格版本；永不 `dlopen` / `LoadLibraryW`；缓存与版本策略同 `resolve`                                                      |
 | `os::unix::signal` | `sys-unix`（Linux/Android x86_64/aarch64/riscv64/loongarch64、macOS x86_64/aarch64） | 低层 POSIX 信号原语：`sigaction` / `sigaltstack`、`SigAction`/`StackT`/`SigSet`、`SigInfo`/`UContext` 原始 ABI 与 `restorer_addr`；不做处理器注册表或自动分发 |
 | `os::win::veh` | `sys-win`（Windows x86_64/x86/aarch64） | 低层 VEH：`add_vectored_exception_handler` / `remove_vectored_exception_handler`、`ExceptionPointers`/`ExceptionRecord`/`Context` 原始 ABI 与异常码常量；不做异常分类或过滤 |
 | `os::macos::mach_exc` | `sys-unix`（macOS x86_64/aarch64） | 低层 Mach 异常端口与消息原语（`task_set_exception_ports` / `thread_set_exception_ports` / `mach_msg` 等）及线程状态 ABI；不提供服务线程或端口转发 |
-| `os::unix`（扩展封装） | `sys-unix` | `module`：`DlHandle` / `dlopen` / `dlsym` / `dlclose` 与 `RTLD_*` 标志（经 `resolve_now` 解析 libc/libSystem 动态加载器）；`env`（需 `env` 特性）：`setenv` / `unsetenv`；`fd`：`dup2` / `dup3`（Linux/Android） / `pipe` / `pipe2`（Linux/Android） / `fcntl` / `ioctl` / `pread` / `pwrite`；`process`：`kill` / `getppid` / `getuid` / `geteuid` / `getgid` / `getegid` / `sched_yield`；`signal`：`sigprocmask` 与 `SigSet` 位操作；`net`：`sendto` / `recvfrom` / `setsockopt` / `getsockopt` / `shutdown` / `socketpair` / `getsockname` / `getpeername` / `accept4`（Linux/Android）；`poll`：`poll` 与 `PollFd`；`fs`：`getcwd` / `chdir` / `access` / `faccessat` / `mkdir` / `unlink` / `rmdir` / `rename`；`heap`（需 `heap`）：`malloc` / `calloc` / `realloc` / `free` / `posix_memalign`（`resolve_now` 解析 libc/libSystem）；`mm`：`madvise` / `mlock` / `munlock` / `msync` |
+| `os::unix`（扩展封装） | `sys-unix` | `module`：`DlHandle` / `dlopen` / `dlsym` / `dlclose` 与 `RTLD_*` 标志（经 `resolve_now` 解析 libc/libSystem 动态加载器）；`env`（需 `sys-env` 特性）：`setenv` / `unsetenv`；`fd`：`dup2` / `dup3`（Linux/Android） / `pipe` / `pipe2`（Linux/Android） / `fcntl` / `ioctl` / `pread` / `pwrite`；`process`：`kill` / `getppid` / `getuid` / `geteuid` / `getgid` / `getegid` / `sched_yield`；`signal`：`sigprocmask` 与 `SigSet` 位操作；`net`：`sendto` / `recvfrom` / `setsockopt` / `getsockopt` / `shutdown` / `socketpair` / `getsockname` / `getpeername` / `accept4`（Linux/Android）；`poll`：`poll` 与 `PollFd`；`fs`：`getcwd` / `chdir` / `access` / `faccessat` / `mkdir` / `unlink` / `rmdir` / `rename`；`heap`（需 `sys-heap`）：`malloc` / `calloc` / `realloc` / `free` / `posix_memalign`（`resolve_now` 解析 libc/libSystem）；`mm`：`madvise` / `mlock` / `munlock` / `msync` |
 | `os::linux` | `sys-unix`（Linux/Android） | `epoll`：`epoll_create1` / `epoll_ctl` / `epoll_wait` 与 `EpollEvent`（x86_64 packed、其余架构自然对齐）；`process`：`tgkill` / `prctl` 与常用 `PR_*` 常量 |
 | `os::macos`（扩展封装） | `sys-unix`（macOS x86_64/aarch64） | `sysctl`：`sysctl` / `sysctlbyname`；`mach`：`task_info` / `mach_vm_region` / `mach_vm_protect`；`process`：`csops`；`dyld`：`image_count` / `image_header` / `image_name`；全部经 `resolve_now` 解析 libSystem，不触发自动加载 |
-| `os::win`（扩展封装） | `sys-win`（Windows x86_64/x86/aarch64） | `env`（需 `env` 特性）：`set_var` / `remove_var`（`SetEnvironmentVariableW`）；`error`：常用 Win32 / WinSock 错误码常量；`module`：`load_library_w` / `load_library_ex_w` / `get_module_handle_w` / `get_proc_address` / `free_library` / `get_system_directory_w`；`process`：`get_current_process` / `get_current_thread` / `get_current_process_id` / `get_current_thread_id` / `open_process` / `terminate_process` / `exit_process` / `wait_for_single_object`；`memory`：`virtual_alloc` / `virtual_free` / `virtual_protect` / `virtual_query` / `flush_instruction_cache` / `MemoryBasicInformation`；`heap`（需 `heap`）：`process_heap` / `heap_alloc` / `heap_realloc` / `heap_free` / `heap_size` 与 `HEAP_*` 常量；`mapping`：`create_file_mapping_w` / `map_view_of_file` / `unmap_view_of_file` / `get_file_size_ex`；`device`：`device_io_control`；`handle`：`set_last_error` |
-| `io`          | `io`（Unix / Windows 受支持目标）                        | `Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`、`stdin` / `stdout` / `stderr` 句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`；Unix 走 fd，Windows 走 `GetStdHandle` / `ReadFile` / `WriteFile` |
-| `fs`          | `fs`（Unix / Windows 受支持目标）                        | `File` / `OpenOptions`（实现 `Read` / `Write` / `Seek`，`Drop` 自动关闭，`try_clone`）、`Metadata` / `FileType` / `Permissions`、`ReadDir` / `DirEntry`（无分配，条目借用迭代器缓冲区）、`metadata` / `symlink_metadata` / `exists`、`read_into` / `write` / `copy`、`create_dir` / `create_dir_all` / `remove_dir` / `remove_dir_all` / `remove_file` / `rename` / `set_permissions` / `hard_link`，以及平台符号链接创建（`fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`）；Unix 走 `statx` / `getdents64` / `*at` 系统调用，Windows 走零导入解析的 Win32 文件 API。启用 `"alloc"` 后另有 `PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path` |
-| `heap`        | `heap`（Unix / Windows 受支持目标）                  | 实现 `core::alloc::GlobalAlloc` 的分配器类型：`LibcAllocator`（Unix libc 堆，经 `resolve_now`）、`MmapAllocator`（Unix `mmap`/`munmap` 页面分配，适合静态/freestanding）、`ProcessHeapAllocator`（Windows 进程堆）、`OsAllocator`（Unix 自动选择 libc/mmap，Windows 进程堆）；不在库内注册 `#[global_allocator]`；不依赖也不自动启用现有 `"alloc"` 特性 |
+| `os::win`（扩展封装） | `sys-win`（Windows x86_64/x86/aarch64） | `env`（需 `sys-env` 特性）：`set_var` / `remove_var`（`SetEnvironmentVariableW`）；`error`：常用 Win32 / WinSock 错误码常量；`module`：`load_library_w` / `load_library_ex_w` / `get_module_handle_w` / `get_proc_address` / `free_library` / `get_system_directory_w`；`process`：`get_current_process` / `get_current_thread` / `get_current_process_id` / `get_current_thread_id` / `open_process` / `terminate_process` / `exit_process` / `wait_for_single_object`；`memory`：`virtual_alloc` / `virtual_free` / `virtual_protect` / `virtual_query` / `flush_instruction_cache` / `MemoryBasicInformation`；`heap`（需 `sys-heap`）：`process_heap` / `heap_alloc` / `heap_realloc` / `heap_free` / `heap_size` 与 `HEAP_*` 常量；`mapping`：`create_file_mapping_w` / `map_view_of_file` / `unmap_view_of_file` / `get_file_size_ex`；`device`：`device_io_control`；`handle`：`set_last_error` |
+| `io`          | `sys-io`（Unix / Windows 受支持目标）                        | `Read` / `Write` / `Seek` / `SeekFrom`、`Error` / `ErrorKind` / `Result`、`stdin` / `stdout` / `stderr` 句柄，以及接受单个 `AsRef<[u8]>` 参数的 `print` / `eprint`；Unix 走 fd，Windows 走 `GetStdHandle` / `ReadFile` / `WriteFile` |
+| `fs`          | `sys-fs`（Unix / Windows 受支持目标）                        | `File` / `OpenOptions`（实现 `Read` / `Write` / `Seek`，`Drop` 自动关闭，`try_clone`）、`Metadata` / `FileType` / `Permissions`、`ReadDir` / `DirEntry`（无分配，条目借用迭代器缓冲区）、`metadata` / `symlink_metadata` / `exists`、`read_into` / `write` / `copy`、`create_dir` / `create_dir_all` / `remove_dir` / `remove_dir_all` / `remove_file` / `rename` / `set_permissions` / `hard_link`，以及平台符号链接创建（`fs::unix::symlink` / `fs::windows::{symlink_file, symlink_dir}`）；Unix 走 `statx` / `getdents64` / `*at` 系统调用，Windows 走零导入解析的 Win32 文件 API。启用 `"alloc"` 后另有 `PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path` |
+| `heap`        | `sys-heap`（Unix / Windows 受支持目标）                  | 实现 `core::alloc::GlobalAlloc` 的分配器类型：`LibcAllocator`（Unix libc 堆，经 `resolve_now`）、`MmapAllocator`（Unix `mmap`/`munmap` 页面分配，适合静态/freestanding）、`ProcessHeapAllocator`（Windows 进程堆）、`OsAllocator`（Unix 自动选择 libc/mmap，Windows 进程堆）；不在库内注册 `#[global_allocator]`；不依赖也不自动启用现有 `"alloc"` 特性 |
 
 ## 特性标志 (Feature Flags)
 
 | Feature                    | 默认启用 | 说明                                                                                                |
 |:---------------------------|:--------:|:----------------------------------------------------------------------------------------------------|
 | `sys`                      |    ✅    | 聚合启用 `sys-unix` 与 `sys-win`（默认）                                                            |
-| `sys-unix`                 |    ✅    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析（默认，经 `sys` / `io` / `time` / `fs` 传递启用） |
-| `sys-win`                  |    ✅    | 启用 Windows 零导入 PEB/PE 符号解析（默认，经 `sys` / `io` / `time` / `fs` 传递启用）               |
+| `sys-unix`                 |    ✅    | 启用 Unix 高层系统调用与 Linux/Android/macOS 零导入符号解析（默认，经 `sys` / `sys-io` / `sys-time` / `sys-fs` 传递启用） |
+| `sys-win`                  |    ✅    | 启用 Windows 零导入 PEB/PE 符号解析（默认，经 `sys` / `sys-io` / `sys-time` / `sys-fs` 传递启用）               |
 | `sys-auto-open`            |    ✅    | `resolve` 未命中时自动 `dlopen` / `LoadLibraryW` **系统目录**中的未加载库；关闭后直接转发 `resolve_now`（默认） |
-| `io`                       |    ✅    | 启用稳定、std 风格的 `io` 层（默认；自动包含 `sys-unix` 与 `sys-win`）                              |
-| `time`                     |    ✅    | 启用跨平台时钟 `Instant` / `SystemTime` / `Duration`（默认经 `fs` 传递启用）                          |
-| `thread`                   |    ❌    | 启用线程原语 `sleep` / `yield_now` / `current_id`                                                   |
-| `env`                      |    ❌    | 启用环境变量与命令行参数读写（自动包含 `io`；核心接口零分配，拥有型 `String` 接口需额外启用 `alloc`） |
-| `heap`                 |    ❌    | 启用高层全局分配器适配器 `heap`（`GlobalAlloc` 实现）与 `os::unix::heap` / `os::win::heap` 原始堆封装；不自动注册 `#[global_allocator]`，不自动启用 `alloc` / `std` |
-| `fs`                       |    ✅    | 启用稳定、std 风格的 `fs` 层（默认；自动包含 `io` 与 `time`，零分配，平台原生借用路径）              |
-| `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`），并为 `env` 补充拥有型 `String` 接口（`args` / `vars` / `var` / `set_var` / `remove_var`）；启用后最终产物必须提供全局分配器 |
+| `sys-io`                   |    ✅    | 启用稳定、std 风格的 `io` 层（默认；自动包含 `sys-unix` 与 `sys-win`）                              |
+| `sys-time`                 |    ✅    | 启用跨平台时钟 `Instant` / `SystemTime` / `Duration`（默认经 `sys-fs` 传递启用）                          |
+| `sys-thread`               |    ❌    | 启用线程原语 `sleep` / `yield_now` / `current_id`                                                   |
+| `sys-env`                  |    ❌    | 启用环境变量与命令行参数读写（自动包含 `sys-io`；核心接口零分配，拥有型 `String` 接口需额外启用 `alloc`） |
+| `sys-heap`                 |    ❌    | 启用高层全局分配器适配器（`GlobalAlloc` 实现）与 `os::unix::heap` / `os::win::heap` 原始堆封装；不自动注册 `#[global_allocator]`，不自动启用 `alloc` / `std` |
+| `sys-fs`                   |    ✅    | 启用稳定、std 风格的 `fs` 层（默认；自动包含 `sys-io` 与 `sys-time`，零分配，平台原生借用路径）              |
+| `alloc`                    |    ❌    | 为 `sys-fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`），并为 `sys-env` 补充拥有型 `String` 接口（`args` / `vars` / `var` / `set_var` / `remove_var`）；启用后最终产物必须提供全局分配器 |
 | `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
 | `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
 | `sys-cache-96`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `96`（多特性共存时取最大值）                                     |
@@ -191,10 +191,10 @@ fn main() {}
 - **`os::unix::signal` 支持目标**（随 `sys-unix` 固有提供，无独立 feature）：Linux / Android `x86_64`、`aarch64`、`riscv64`、`loongarch64` 与 macOS `x86_64`、`aarch64`；Linux 走裸 `rt_sigaction` / `sigaltstack`，macOS 经 `resolve_now` 调用 libSystem（不触发自动加载）；仅提供原始 `SigAction` / `SigInfo` / `UContext` ABI 与跳板地址，不提供处理器注册表、自动链式调用或指令长度解码。
 - **`os::win::veh` 支持目标**（随 `sys-win` 固有提供，无独立 feature）：Windows `x86_64`、`x86`、`aarch64`；通过 `resolve_now` 解析 `AddVectoredExceptionHandler` / `RemoveVectoredExceptionHandler`（不触发自动加载），不自动过滤异常码，回调在异常上下文执行。
 - **`os::macos::mach_exc` 支持目标**（随 `sys-unix` 固有提供，无独立 feature）：macOS `x86_64`、`aarch64`；经 `resolve_now` 调用 libSystem 的 Mach 端口/异常端口 API（不触发自动加载）并提供 `mach_msg` 原始收发封装，不创建服务线程、不自动转发或回复异常消息。
-- **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve_now` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
-- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Linux/Android 时钟、休眠与礼让走裸系统调用 `clock_gettime` / `nanosleep` / `sched_yield`；macOS 单调时钟走 `mach_absolute_time` + `mach_timebase_info`、墙钟 `gettimeofday`、休眠 `nanosleep`、礼让 `sched_yield`（均经 `resolve_now` 零导入解析 libSystem）；Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量读取走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API，写入走 libc/libSystem `setenv` / `unsetenv` 或 `SetEnvironmentVariableW`（均经 `resolve_now` 零导入解析）；`env` 核心接口零分配，默认栈缓冲尺寸与任意长度替代接口见模块文档。
-- **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve_now` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
-- **`heap` 支持目标**：与 `io` 相同的 Unix / Windows 目标。Unix 的 `LibcAllocator` 经 `resolve_now` 解析 libc/libSystem 的 `malloc` / `calloc` / `realloc` / `free` / `posix_memalign`，仅在动态加载 libc 的进程中可用；`MmapAllocator` 走裸 `mmap` / `munmap` 系统调用，适用于静态 / freestanding 场景但每个分配至少占用一页；`OsAllocator` 首次分配时在 libc 与 `mmap` 后端之间选定其一。Windows 的 `ProcessHeapAllocator` / `OsAllocator` 经 `resolve_now` 解析 `GetProcessHeap` / `HeapAlloc` / `HeapReAlloc` / `HeapFree`。使用 `"heap"` 不要求启用 `"alloc"` 或 `"std"`，但启用后不会代替调用方注册 `#[global_allocator]`。
+- **`sys-io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"sys-io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve_now` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
+- **`sys-time` / `sys-thread` / `sys-env` 支持目标**：与 `sys-io` / `sys-fs` 相同的 Unix / Windows 目标；Linux/Android 时钟、休眠与礼让走裸系统调用 `clock_gettime` / `nanosleep` / `sched_yield`；macOS 单调时钟走 `mach_absolute_time` + `mach_timebase_info`、墙钟 `gettimeofday`、休眠 `nanosleep`、礼让 `sched_yield`（均经 `resolve_now` 零导入解析 libSystem）；Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量读取走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API，写入走 libc/libSystem `setenv` / `unsetenv` 或 `SetEnvironmentVariableW`（均经 `resolve_now` 零导入解析）；`sys-env` 核心接口零分配，默认栈缓冲尺寸与任意长度替代接口见模块文档。
+- **`sys-fs` 支持目标**：与 `sys-io` 相同的 Unix / Windows 目标（启用 `"sys-fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve_now` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
+- **`sys-heap` 支持目标**：与 `sys-io` 相同的 Unix / Windows 目标。Unix 的 `LibcAllocator` 经 `resolve_now` 解析 libc/libSystem 的 `malloc` / `calloc` / `realloc` / `free` / `posix_memalign`，仅在动态加载 libc 的进程中可用；`MmapAllocator` 走裸 `mmap` / `munmap` 系统调用，适用于静态 / freestanding 场景但每个分配至少占用一页；`OsAllocator` 首次分配时在 libc 与 `mmap` 后端之间选定其一。Windows 的 `ProcessHeapAllocator` / `OsAllocator` 经 `resolve_now` 解析 `GetProcessHeap` / `HeapAlloc` / `HeapReAlloc` / `HeapFree`。使用 `"sys-heap"` 不要求启用 `"alloc"` 或 `"std"`，但启用后不会代替调用方注册 `#[global_allocator]`。
 
 ## 零导入自举的实现与约束
 
@@ -230,9 +230,9 @@ fn main() {}
 
 - `syscall0`–`syscall6` 为 `unsafe fn`：假定调用方已校验系统调用号、参数类型、指针有效性与内存生命周期；
 - `os` 层会改变进程地址空间、进程状态或读取裸指针的函数均为 `unsafe fn`：`mmap` / `munmap` / `mprotect` / `madvise` / `mlock` / `munlock` / `msync`（映射与内存驻留属性）、`fork` / `fork_via_clone`（多线程进程中的子进程约束）、`wait4` / `execve`（裸指针参数）、`ptrace`（读写目标进程）、`fcntl` / `ioctl` / `prctl`（变参或指针命令由调用方按命令解释）、macOS `mach_vm_region` / `mach_vm_protect`（任务端口与映射范围）、Windows `virtual_alloc` / `virtual_free` / `virtual_protect` / `virtual_query` / `map_view_of_file` / `unmap_view_of_file` / `device_io_control`（地址空间、映射视图与 IOCTL 缓冲区契约）；其余封装（`read` / `write` / `open` / `close` / `lseek` / 套接字调用 / `socketpair` / `poll` / `epoll` 等）在参数类型上保证内核只会访问传入切片范围内的内存，可安全调用；
-- `io` 层的 `print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数（`str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]` 及其引用），会写完整个参数，但写入失败时**静默忽略错误**（与 std 的 `print!` 会 panic 不同）；需要感知失败时请使用 `stdout()` / `stderr()` 配合 `Write::write_all`。`CStr` / `CString` / `Cow<str>` 不实现 `AsRef<[u8]>`，请改传 `.to_bytes()` / `.as_bytes()`；Windows 控制台句柄上字节按控制台代码页解释（未走 `WriteConsoleW`）；
-- `fs` 层的路径是平台原生的**借用**类型（Unix `CStr`、Windows `WideStr`），不会做 UTF-8 / 宽字符转换或 `..` 规范化；`File::from_raw_fd` / `from_raw_handle` 会接管描述符 / 句柄所有权，调用方不得再关闭它们；`ReadDir::next` 返回的 `DirEntry` 借用迭代器缓冲区，下次迭代后失效；Windows 上 `set_permissions` 只映射只读属性，符号链接检测基于重解析点（可能包含 junction）；
-- `lib-unknown-errors` 与 `lib-unknown-lock` 是**始终依赖**（不再随 `sys-unix` 变为可选依赖）；核心 crate（含 `io` 与 `fs` 的核心 API）零分配，不依赖任何分配器；启用 `"alloc"` 后最终产物必须提供 `#[global_allocator]`；
+- `sys-io` 层的 `print` / `eprint` 接受任何实现 `AsRef<[u8]>` 的参数（`str` / `String`、`[u8]` / `Vec<u8>` / `[u8; N]` 及其引用），会写完整个参数，但写入失败时**静默忽略错误**（与 std 的 `print!` 会 panic 不同）；需要感知失败时请使用 `stdout()` / `stderr()` 配合 `Write::write_all`。`CStr` / `CString` / `Cow<str>` 不实现 `AsRef<[u8]>`，请改传 `.to_bytes()` / `.as_bytes()`；Windows 控制台句柄上字节按控制台代码页解释（未走 `WriteConsoleW`）；
+- `sys-fs` 层的路径是平台原生的**借用**类型（Unix `CStr`、Windows `WideStr`），不会做 UTF-8 / 宽字符转换或 `..` 规范化；`File::from_raw_fd` / `from_raw_handle` 会接管描述符 / 句柄所有权，调用方不得再关闭它们；`ReadDir::next` 返回的 `DirEntry` 借用迭代器缓冲区，下次迭代后失效；Windows 上 `set_permissions` 只映射只读属性，符号链接检测基于重解析点（可能包含 junction）；
+- `lib-unknown-errors` 与 `lib-unknown-lock` 是**始终依赖**（不再随 `sys-unix` 变为可选依赖）；核心 crate（含 `sys-io` 与 `sys-fs` 的核心 API）零分配，不依赖任何分配器；启用 `"alloc"` 后最终产物必须提供 `#[global_allocator]`；
 - `heap` 模块只导出 `GlobalAlloc` 适配器类型，不会在库内声明 `#[global_allocator]`；最终二进制只能注册一个全局分配器。分配器路径不调用 `resolve`（不自动 `dlopen` / `LoadLibrary`）、不分配堆内存，理论上也不会 panic，分配失败统一返回空指针。`LibcAllocator` 依赖动态加载的 libc，静态 / static-pie 进程应使用 `MmapAllocator` 或 `OsAllocator`；`MmapAllocator` 每个分配至少映射一页，不适合大量小对象分配；`ProcessHeapAllocator` 使用线程安全的进程堆（不设置 `HEAP_NO_SERIALIZE` / `HEAP_GENERATE_EXCEPTIONS`）。全局分配器可能在进程中任意线程与较早启动阶段被调用，调用方不应在信号处理函数中触发分配；自定义分配器的对齐、清零与释放契约见各类型文档；
 - `os::unix::heap` / `os::win::heap` 为 `unsafe fn` 原始封装：指针必须来自匹配的堆分配函数且不得重复释放，`realloc` 失败时原指针仍有效；`posix_memalign` 的对齐必须是 2 的幂且为指针大小倍数；Win32 `HeapAlloc` / `HeapReAlloc` / `HeapFree` 的句柄、flags 与指针生命周期由调用方保证；
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。

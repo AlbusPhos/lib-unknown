@@ -7,7 +7,7 @@
 //! - 读取实现（`GetEnvironmentVariableW` / `GetEnvironmentStringsW` /
 //!   `GetCommandLineW`）为 crate 内部使用。
 //!
-//! 需要启用 `"env"` 特性。
+//! 需要启用 `"sys-env"` 特性。
 
 use super::SysResult;
 use super::abi::{
@@ -29,7 +29,7 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"env"` 特性。
+/// 需要启用 `"sys-env"` 特性。
 ///
 /// # Errors
 ///
@@ -70,7 +70,7 @@ pub fn set_var(name: &WideStr, value: Option<&WideStr>) -> SysResult<()> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"env"` 特性。
+/// 需要启用 `"sys-env"` 特性。
 ///
 /// # Errors
 ///

@@ -9,7 +9,7 @@
 //! 本模块是原始 Win32 堆封装：句柄与指针的生命周期、重复释放和 flags 组合由调用方
 //! 保证。需要 Rust `GlobalAlloc` 适配器时请使用 crate 根的 [`crate::heap`] 模块。
 //!
-//! 需要启用 `"heap"` 特性。
+//! 需要启用 `"sys-heap"` 特性。
 
 use super::SysResult;
 use super::abi::{GetProcessHeapFn, HeapAllocFn, HeapFreeFn, HeapReAllocFn, HeapSizeFn};
@@ -57,7 +57,7 @@ fn call_error(context: &'static str) -> lib_unknown_errors::Error {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Errors
 ///
@@ -83,7 +83,7 @@ pub fn process_heap() -> SysResult<Handle> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -115,7 +115,7 @@ pub unsafe fn heap_alloc(heap: Handle, flags: u32, bytes: usize) -> SysResult<*m
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -150,7 +150,7 @@ pub unsafe fn heap_realloc(
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -179,7 +179,7 @@ pub unsafe fn heap_free(heap: Handle, flags: u32, mem: *mut c_void) -> SysResult
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///

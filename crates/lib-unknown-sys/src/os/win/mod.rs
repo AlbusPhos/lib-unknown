@@ -7,12 +7,12 @@
 //!
 //! - `abi`：Win32 函数指针类型；
 //! - `device`：`DeviceIoControl` 原语；
-//! - `env`：环境变量读取与修改（需启用 `"env"` 特性）；
+//! - `env`：环境变量读取与修改（需启用 `"sys-env"` 特性）；
 //! - `error`：常用 Win32 / WinSock 错误码；
 //! - `handle`：句柄类型、标准句柄获取与 `ReadFile` / `WriteFile` /
 //!   `FlushFileBuffers` / `GetLastError` 封装；
 //! - `heap`：进程堆原语 `GetProcessHeap` / `HeapAlloc` / `HeapReAlloc` /
-//!   `HeapFree` / `HeapSize`（需启用 `"heap"` 特性）；
+//!   `HeapFree` / `HeapSize`（需启用 `"sys-heap"` 特性）；
 //! - `mapping`：文件映射视图原语；
 //! - `memory`：虚拟内存查询与保护原语；
 //! - `module`：动态库加载与按模块导出解析；
@@ -24,24 +24,24 @@
 
 pub mod abi;
 pub mod device;
-#[cfg(feature = "fs")]
+#[cfg(feature = "sys-fs")]
 pub(crate) mod dir;
-#[cfg(feature = "env")]
+#[cfg(feature = "sys-env")]
 pub mod env;
 pub mod error;
-#[cfg(feature = "fs")]
+#[cfg(feature = "sys-fs")]
 pub(crate) mod file;
 pub mod handle;
-#[cfg(feature = "heap")]
+#[cfg(feature = "sys-heap")]
 pub mod heap;
 pub mod mapping;
 pub mod memory;
 pub mod module;
-#[cfg(feature = "fs")]
+#[cfg(feature = "sys-fs")]
 pub(crate) mod ops;
 pub mod path;
 pub mod process;
-#[cfg(any(feature = "time", feature = "thread"))]
+#[cfg(any(feature = "sys-time", feature = "sys-thread"))]
 pub(crate) mod time;
 pub mod veh;
 

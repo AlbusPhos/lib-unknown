@@ -10,7 +10,7 @@
 //! 本模块是原始 C ABI 封装：指针所有权、生命周期、重复释放与对齐约束均由调用方
 //! 保证。需要 Rust `GlobalAlloc` 适配器时请使用 crate 根的 [`crate::heap`] 模块。
 //!
-//! 需要启用 `"heap"` 特性。
+//! 需要启用 `"sys-heap"` 特性。
 
 use super::abi::{CallocFn, FreeFn, MallocFn, PosixMemalignFn, ReallocFn};
 use super::errno::{SysResult, current_errno};
@@ -49,7 +49,7 @@ fn allocation_error(context: &'static str) -> Error {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -96,7 +96,7 @@ pub unsafe fn malloc(size: usize) -> SysResult<*mut c_void> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -129,7 +129,7 @@ pub unsafe fn calloc(count: usize, size: usize) -> SysResult<*mut c_void> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -165,7 +165,7 @@ pub unsafe fn realloc(ptr: *mut c_void, size: usize) -> SysResult<*mut c_void> {
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///
@@ -202,7 +202,7 @@ pub unsafe fn posix_memalign(alignment: usize, size: usize) -> SysResult<*mut c_
 ///
 /// # Feature Requirement
 ///
-/// 需要启用 `"heap"` 特性。
+/// 需要启用 `"sys-heap"` 特性。
 ///
 /// # Safety
 ///

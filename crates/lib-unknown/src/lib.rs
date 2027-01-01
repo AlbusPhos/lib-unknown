@@ -14,7 +14,7 @@ pub use lib_unknown_hide as hide;
 pub use lib_unknown_hide::{const_random, hide_array, hide_bytes};
 pub use lib_unknown_polymorphism as polymorphism;
 
-#[cfg(feature = "lock")]
+#[cfg(any(feature = "lock", feature = "hide-lazy"))]
 pub use lib_unknown_hide::{hide_array_lazy, hide_bytes_lazy};
 #[cfg(feature = "lock")]
 pub use lib_unknown_lock as lock;
@@ -25,7 +25,14 @@ pub use lib_unknown_opaque as opaque;
 #[cfg(feature = "opaque")]
 pub use lib_unknown_opaque::{cfg_if, cfg_match};
 
-#[cfg(any(feature = "protect", feature = "protect-runtime-lock"))]
+#[cfg(any(
+    feature = "protect",
+    feature = "protect-detect-dbg",
+    feature = "protect-detect-sandbox",
+    feature = "protect-detect-vm",
+    feature = "protect-detect-hook",
+    feature = "protect-runtime-lock"
+))]
 /// 运行时保护探针（反调试 / 沙箱检测 / 风险响应）与可选运行时锁。详见 [`protect`]。
 pub use lib_unknown_protect as protect;
 
@@ -52,7 +59,6 @@ pub use lib_unknown_rand as rand;
 
 #[cfg(any(
     feature = "sys",
-    feature = "sys-syscall",
     feature = "sys-win",
     feature = "sys-unix",
     feature = "sys-auto-open",
@@ -96,6 +102,7 @@ pub use lib_unknown_crypto as crypto;
     feature = "hash-fh2612241",
     feature = "hash-hashmap",
     feature = "hash-hmix2612301",
+    feature = "hash-seed",
 ))]
 /// 轻量多泳道乘法链哈希、定容哈希表、128 位模糊哈希与 128 位轻量雪崩混合。详见 [`hash`]。
 pub use lib_unknown_hash as hash;

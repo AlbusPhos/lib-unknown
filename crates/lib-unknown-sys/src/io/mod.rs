@@ -15,7 +15,7 @@
 //!
 //! # Feature flags
 //!
-//! 需要启用 `"io"` 特性（自动包含 `"sys-unix"` 与 `"sys-win"`）。本模块零分配，
+//! 需要启用 `"sys-io"` 特性（自动包含 `"sys-unix"` 与 `"sys-win"`）。本模块零分配，
 //! 不依赖任何分配器。Windows 上所有 Win32 入口都经 [`crate::resolve`] 零导入
 //! 解析，不使用 IAT 导入表。
 //!

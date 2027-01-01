@@ -626,7 +626,7 @@ pub fn rename(old: &CStr, new: &CStr) -> SysResult {
 /// # Errors
 ///
 /// - 路径不存在、无权限或 `buf` 不足时返回 [`ErrType::SysCallRet`]（内核 errno）。
-#[cfg(all(feature = "fs", feature = "alloc"))]
+#[cfg(all(feature = "sys-fs", feature = "alloc"))]
 pub(crate) fn realpath_into(path: &CStr, buf: &mut [u8]) -> SysResult<usize> {
     type RealpathFn = unsafe extern "C" fn(
         *const core::ffi::c_char,

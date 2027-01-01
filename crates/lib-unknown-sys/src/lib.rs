@@ -121,9 +121,9 @@ pub mod os;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "io"
+    feature = "sys-io"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "io")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-io")))]
 pub mod io;
 
 #[cfg(all(
@@ -147,9 +147,9 @@ pub mod io;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "fs"
+    feature = "sys-fs"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "fs")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-fs")))]
 pub mod fs;
 
 #[cfg(all(
@@ -173,9 +173,9 @@ pub mod fs;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "time"
+    feature = "sys-time"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "time")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-time")))]
 pub mod time;
 
 #[cfg(all(
@@ -199,9 +199,9 @@ pub mod time;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "thread"
+    feature = "sys-thread"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "thread")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-thread")))]
 pub mod thread;
 
 #[cfg(all(
@@ -225,9 +225,9 @@ pub mod thread;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "env"
+    feature = "sys-env"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "env")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-env")))]
 pub mod env;
 
 #[cfg(all(
@@ -251,9 +251,9 @@ pub mod env;
             any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
         )
     ),
-    feature = "heap"
+    feature = "sys-heap"
 ))]
-#[cfg_attr(docsrs, doc(cfg(feature = "heap")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "sys-heap")))]
 pub mod heap;
 
 // `lib-unknown-errors` / `lib-unknown-lock` 是始终依赖：部分目标 / 特性组合下没有

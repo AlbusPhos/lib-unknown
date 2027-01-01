@@ -1,6 +1,6 @@
 //! `os::win::env` 底层环境变量修改封装测试。
 
-#![cfg(all(windows, feature = "env"))]
+#![cfg(all(windows, feature = "sys-env"))]
 
 use lib_unknown_sys::os::win::env::{remove_var, set_var};
 use lib_unknown_sys::os::win::path::WideStr;

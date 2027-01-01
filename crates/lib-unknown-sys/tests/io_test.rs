@@ -5,7 +5,7 @@
 //!   真实编译并运行小程序，端到端校验 `print` / `eprint` 写到进程的标准输出 /
 //!   标准错误。
 
-#![cfg(all(feature = "io", any(unix, windows)))]
+#![cfg(all(feature = "sys-io", any(unix, windows)))]
 
 use std::time::Duration;
 
@@ -99,7 +99,7 @@ fn print_and_eprint_accept_as_ref_bytes() {
 /// 临时工程的依赖声明：指向当前 crate 的绝对路径，只启用 `"io"`。
 fn sys_deps() -> String {
     format!(
-        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["io"] }}"#,
+        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["sys-io"] }}"#,
         env!("CARGO_MANIFEST_DIR")
     )
 }

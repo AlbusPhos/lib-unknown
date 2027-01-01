@@ -6,7 +6,7 @@
 //!
 //! # Feature flags
 //!
-//! 需要启用 `"thread"` 特性。
+//! 需要启用 `"sys-thread"` 特性。
 
 use core::time::Duration;
 

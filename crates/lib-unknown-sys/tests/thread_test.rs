@@ -1,6 +1,6 @@
 //! `thread` 高层模块测试。
 
-#![cfg(all(feature = "thread", any(unix, windows)))]
+#![cfg(all(feature = "sys-thread", any(unix, windows)))]
 
 use core::time::Duration;
 use lib_unknown_sys::thread;

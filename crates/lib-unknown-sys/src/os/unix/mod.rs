@@ -5,10 +5,10 @@
 //! 本模块在 [`crate::syscall`] 的裸汇编接口之上补齐 errno 映射，并按语义拆分为：
 //!
 //! - [`abi`]：动态加载器 C ABI 的函数指针类型与标志位；
-//! - `env`：环境变量读取与修改（需启用 `"env"` 特性）；
+//! - `env`：环境变量读取与修改（需启用 `"sys-env"` 特性）；
 //! - [`errno`]：[`SysResult`] 与原始返回值映射；
 //! - `heap`：libc 堆函数原语 `malloc` / `calloc` / `realloc` / `free` /
-//!   `posix_memalign`（需启用 `"heap"` 特性）；
+//!   `posix_memalign`（需启用 `"sys-heap"` 特性）；
 //! - [`fd`]：文件描述符读写、关闭与定位；
 //! - [`fs`]：路径打开；
 //! - [`mm`]：内存映射；
@@ -25,16 +25,16 @@
 //! 需要启用 `"sys-unix"` 特性；仅在受 [`crate::syscall`] 支持的 Unix 目标上存在。
 
 pub mod abi;
-#[cfg(feature = "fs")]
+#[cfg(feature = "sys-fs")]
 pub(crate) mod dir;
-#[cfg(feature = "env")]
+#[cfg(feature = "sys-env")]
 pub mod env;
 pub mod errno;
 pub mod fd;
 pub mod fs;
-#[cfg(feature = "heap")]
+#[cfg(feature = "sys-heap")]
 pub mod heap;
-#[cfg(feature = "fs")]
+#[cfg(feature = "sys-fs")]
 pub(crate) mod meta;
 pub mod mm;
 pub mod module;
@@ -54,7 +54,7 @@ pub mod process;
     )
 ))]
 pub mod signal;
-#[cfg(any(feature = "time", feature = "thread"))]
+#[cfg(any(feature = "sys-time", feature = "sys-thread"))]
 pub(crate) mod time;
 
 pub use super::SysResult;

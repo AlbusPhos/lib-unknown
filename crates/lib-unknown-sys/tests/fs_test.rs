@@ -4,7 +4,7 @@
 //! - 动态编译用例（`lib-unknown-compiletest`）：在只启用 `"fs"` 的临时工程里
 //!   编译并运行一个读写文件的小程序，端到端校验 Unix 与 Windows 路径处理。
 
-#![cfg(all(feature = "fs", any(unix, windows)))]
+#![cfg(all(feature = "sys-fs", any(unix, windows)))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -581,7 +581,7 @@ fn windows_symlink_roundtrip() {
 /// 临时工程的依赖声明：指向当前 crate 的绝对路径，只启用 `"fs"`。
 fn sys_deps() -> String {
     format!(
-        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["fs"] }}"#,
+        r#"lib-unknown-sys = {{ path = {:?}, default-features = false, features = ["sys-fs"] }}"#,
         env!("CARGO_MANIFEST_DIR")
     )
 }

@@ -1,6 +1,6 @@
 //! `time` 高层模块测试：单调时钟、墙钟、算术与 fs 时间戳。
 
-#![cfg(all(feature = "time", any(unix, windows)))]
+#![cfg(all(feature = "sys-time", any(unix, windows)))]
 
 use lib_unknown_sys::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,7 +49,7 @@ fn system_time_epoch_and_arithmetic() {
     assert!(!error.to_string().is_empty());
 }
 
-#[cfg(all(feature = "fs", unix))]
+#[cfg(all(feature = "sys-fs", unix))]
 #[test]
 fn fs_metadata_timestamps() {
     use lib_unknown_sys::fs;
@@ -68,7 +68,7 @@ fn fs_metadata_timestamps() {
     fs::remove_file(&path).unwrap();
 }
 
-#[cfg(all(feature = "fs", windows))]
+#[cfg(all(feature = "sys-fs", windows))]
 #[test]
 fn fs_metadata_timestamps() {
     use lib_unknown_sys::fs;

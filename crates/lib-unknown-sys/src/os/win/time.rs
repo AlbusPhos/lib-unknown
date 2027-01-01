@@ -5,25 +5,25 @@
 use super::handle;
 
 // 带 `#[cfg]` 的导入单独成组：rustfmt 重排相邻导入时会把属性错移到同组首项。
-#[cfg(feature = "thread")]
+#[cfg(feature = "sys-thread")]
 use super::abi::{GetCurrentThreadIdFn, SleepFn, SwitchToThreadFn};
-#[cfg(feature = "thread")]
+#[cfg(feature = "sys-thread")]
 use core::time::Duration;
 
 // 带 `#[cfg]` 的导入单独成组：rustfmt 重排相邻导入时会把属性错移到同组首项。
-#[cfg(feature = "time")]
+#[cfg(feature = "sys-time")]
 use super::abi::{
     FileTime, GetSystemTimeAsFileTimeFn, GetSystemTimePreciseAsFileTimeFn,
     QueryPerformanceCounterFn, QueryPerformanceFrequencyFn,
 };
-#[cfg(feature = "time")]
+#[cfg(feature = "sys-time")]
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// 未初始化标记（QPC 频率在进程生命周期内固定）。
-#[cfg(feature = "time")]
+#[cfg(feature = "sys-time")]
 static QPC_FREQUENCY: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "time")]
+#[cfg(feature = "sys-time")]
 pub(crate) fn monotonic_nanos() -> u64 {
     let mut frequency = QPC_FREQUENCY.load(Ordering::Relaxed);
     if frequency == 0 {
@@ -56,7 +56,7 @@ pub(crate) fn monotonic_nanos() -> u64 {
         as u64
 }
 
-#[cfg(feature = "time")]
+#[cfg(feature = "sys-time")]
 pub(crate) fn realtime_filetime() -> Option<u64> {
     let mut time = FileTime { low: 0, high: 0 };
     if let Ok(get_time) =
@@ -81,7 +81,7 @@ pub(crate) fn realtime_filetime() -> Option<u64> {
     Some((u64::from(time.high) << 32) | u64::from(time.low))
 }
 
-#[cfg(feature = "thread")]
+#[cfg(feature = "sys-thread")]
 pub(crate) fn sleep(duration: Duration) {
     // `Sleep` 以毫秒为单位：不足 1ms 的部分向上取整，避免
     // `Duration::from_nanos(1)` 被截断成 `Sleep(0)` 而立即返回。
@@ -101,7 +101,7 @@ pub(crate) fn sleep(duration: Duration) {
     }
 }
 
-#[cfg(feature = "thread")]
+#[cfg(feature = "sys-thread")]
 pub(crate) fn yield_now() {
     let Ok(switch_to_thread) = handle::symbol::<SwitchToThreadFn>(c"SwitchToThread") else {
         return;
@@ -112,7 +112,7 @@ pub(crate) fn yield_now() {
     }
 }
 
-#[cfg(feature = "thread")]
+#[cfg(feature = "sys-thread")]
 pub(crate) fn thread_id() -> u64 {
     let Ok(get_current_thread_id) = handle::symbol::<GetCurrentThreadIdFn>(c"GetCurrentThreadId")
     else {

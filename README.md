@@ -169,7 +169,7 @@ assert_eq!(&decoded[..m], b"hi");
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 且启用 `rand-cwg` 时默认每线程 `Cwg128x64` 取数，否则回退原子 `SplitMix64`） |
-| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存/环境控制、Unix `dlopen`/`dlsym`/`dlclose`、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`、可选 `heap` 全局分配器适配器：`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 与 libc/Win32 堆原语） |
+| [`sys`] | [`lib-unknown-sys`](https://docs.rs/lib-unknown-sys) | ✅ | **系统接口**：多架构内联汇编裸系统调用 `syscall0`–`syscall6`、调用号/标志常量、零导入 ELF / Mach-O / Windows DLL 动态符号解析，以及低层信号/VEH/Mach 异常原语和 Unix/Linux/macOS/Windows `os` 薄封装（`poll`/`epoll`、FD/网络/文件/内存/环境控制、Unix `dlopen`/`dlsym`/`dlclose`、macOS `sysctl`/Mach VM/dyld、Windows 模块加载/进程/虚拟内存/文件映射/`DeviceIoControl`、可选 `sys-heap` 全局分配器适配器：`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 与 libc/Win32 堆原语） |
 | [`types`] | [`lib-unknown-types`](https://docs.rs/lib-unknown-types) | ✅ | **安全内存**：`StackBytes` / `StackStr` / `StackCStr` 等 `volatile` 擦除式定容容器，常量时间比较 `ct_eq`、零拷贝转换与跨位宽视图 |
 | [`crypto`] | [`lib-unknown-crypto`](https://docs.rs/lib-unknown-crypto) | ✅ | **密码与混淆**：RFC 8439 ChaCha20、AAC2612181 / AAC2612182 混淆密码、S/P 盒、常数时间 PKCS#7 / ISO-7816 填充与浮点替身原语 |
 | [`hash`] | [`lib-unknown-hash`](https://docs.rs/lib-unknown-hash) | ✅ | **轻量哈希**：32 字节分块多泳道乘法链 `Hasher2612181`、128 位模糊哈希 `fh2612241`（5 字节滑窗 + 四分位 2 位量化）、6 种 128 位轻量雪崩混合 `hmix2612301`（`h1`–`h6`）与无 `std` 定容开放寻址 `SHashMap` |
@@ -195,7 +195,7 @@ assert_eq!(&decoded[..m], b"hi");
 [`compiletest`]: https://docs.rs/lib-unknown-compiletest
 [`binfmt`]: https://docs.rs/lib-unknown-binfmt
 
-> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241`、`hash-hashmap`、`hash-hmix2612301` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认不启用额外特性（`default = []`），`protect` 默认启用 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 全部四个探针特性以及 `protect-runtime-lock`），`binfmt` 默认启用全部格式解析，`sys` 子 crate 的 `default = ["sys", "sys-auto-open", "io", "fs"]`（`sys` 聚合包含 `sys-win` / `sys-unix`；`io`、`fs` 与由 `fs` 传递启用的 `time` 同属默认集合）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
+> **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241`、`hash-hashmap`、`hash-hmix2612301` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认不启用额外特性（`default = []`），`protect` 默认启用 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 全部四个探针特性以及 `protect-runtime-lock`），`binfmt` 默认启用全部格式解析，`sys` 子 crate 的 `default = ["sys", "sys-auto-open", "sys-io", "sys-fs"]`（`sys` 聚合包含 `sys-win` / `sys-unix`；`sys-io`、`sys-fs` 与由 `sys-fs` 传递启用的 `sys-time` 同属默认集合）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 
 ---
 
@@ -231,23 +231,22 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---:|:---|:---|
 | `rand` | ✅ | `rand-default`, `rand-chacha`, `rand-xoshiro` | 全部随机数能力（`rand-cwg` 由 `rand-default` 启用） |
 | `rand-default` | ✅ | `rand-seed`, `rand-core`, `rand-cwg` | `rand` 的默认源组合（熵源 + 核心 trait + 线程级 CWG） |
-| `rand-seed` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-seed`, `lib-unknown-hash?/hash-seed` | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
+| `rand-seed` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-seed` | 微架构熵源（TSC / 寄存器签名 / 栈混合）；WASM 平台绑定在 `lib-unknown-seed` |
 | `rand-core` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-core`, `crypto-core` | `RngCore` / `Rng` 等核心 trait 与全局便捷接口 |
 | `rand-splitmix64` | ❌ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-splitmix64`, `crypto-core` | SplitMix64 生成器（含原子共享变体） |
 | `rand-cwg` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-cwg`, `crypto-core` | CWG 64 / 128 位及 `Cwg128x64` 生成器 |
 | `rand-chacha` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-chacha`, `crypto-core` | ChaCha 8 / 12 / 14 / 20 轮生成器 |
 | `rand-xoshiro` | ✅ | `dep:lib-unknown-rand`, `lib-unknown-rand/rand-xoshiro`, `crypto-core` | xoshiro256 / xoroshiro128 四种变体 |
 | `sys` | ✅ | `sys-win`, `sys-unix` | 全部系统接口 |
-| `sys-syscall` | ❌ | `dep:lib-unknown-sys` | 兼容别名：等价于引入 `lib-unknown-sys`（裸 `syscall0`–`syscall6` 随该 crate 提供） |
 | `sys-win` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-win` | Windows DLL 动态符号解析（仅 Windows 目标编译） |
 | `sys-unix` | ✅ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-unix` | Unix 动态解析（Linux/Android ELF、macOS Mach-O 零导入查找）与高层封装 |
 | `sys-auto-open` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-auto-open` | `resolve` 未命中时自动加载系统目录未加载库；关闭后直接转发 `resolve_now`（子 crate 默认启用，门面默认不启用） |
-| `sys-io` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/io` | 稳定、std 风格的高层 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`；Unix fd + Windows Win32 句柄） |
-| `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
-| `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
-| `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
-| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded` 及 `*_with_scratch` 变体；`alloc` 下额外提供拥有型 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var`） |
-| `sys-heap` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/heap` | 高层全局分配器适配器与平台堆原语（`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 实现 `GlobalAlloc`，以及 `os::unix::heap` / `os::win::heap` 原始封装）；不自动注册 `#[global_allocator]`，由最终二进制显式声明 |
+| `sys-io` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-io` | 稳定、std 风格的高层 `io` 层（`Read` / `Write` / `Seek`、`Error` / `ErrorKind`、`print` / `eprint`；Unix fd + Windows Win32 句柄） |
+| `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
+| `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
+| `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
+| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-env` | 环境变量与命令行参数（零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded` 及 `*_with_scratch` 变体；`alloc` 下额外提供拥有型 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var`） |
+| `sys-heap` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/sys-heap` | 高层全局分配器适配器与平台堆原语（`OsAllocator` / `LibcAllocator` / `MmapAllocator` / `ProcessHeapAllocator` 实现 `GlobalAlloc`，以及 `os::unix::heap` / `os::win::heap` 原始封装）；不自动注册 `#[global_allocator]`，由最终二进制显式声明 |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer`, `lib-unknown-types/types-str` | UTF-8 安全字符串容器 |
@@ -257,22 +256,28 @@ assert_eq!(&decoded[..m], b"hi");
 | `crypto-aac2612181` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-aac2612181` | AAC2612181 第一代字节级混淆 |
 | `crypto-aac2612182` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-aac2612182` | AAC2612182 64 字节分组混淆 |
 | `crypto-chacha20` | ✅ | `crypto-core`, `lib-unknown-crypto/crypto-chacha20` | RFC 8439 ChaCha20 |
-| `hash` | ✅ | `hash-core`, `hash-fh2612241`, `hash-hashmap`, `hash-hmix2612301`, `lib-unknown-hash/hash-seed` | 轻量哈希、模糊哈希、128 位雪崩混合与定容哈希表 |
+| `hash` | ✅ | `hash-core`, `hash-fh2612241`, `hash-hashmap`, `hash-hmix2612301`, `hash-seed` | 轻量哈希、模糊哈希、128 位雪崩混合与定容哈希表 |
 | `hash-core` | ✅ | `lock`, `dep:lib-unknown-hash`, `lib-unknown-hash/hash-core` | `Hasher2612181` 轻量哈希与 `BuildHasher` 便捷接口 |
 | `hash-fh2612241` | ✅ | `hash-core`, `lib-unknown-hash/hash-fh2612241` | 128 位轻量模糊哈希 `fh2612241`（5 字节滑窗/四分位量化，`fh2612241_calc` / `fh2612241_diff`） |
 | `hash-hashmap` | ✅ | `hash-core`, `lib-unknown-hash/hash-hashmap` | 无 `std` 定容 `SHashMap` |
 | `hash-hmix2612301` | ✅ | `hash-core`, `lib-unknown-hash/hash-hmix2612301` | 6 种 128 位轻量雪崩混合函数 `hmix2612301`（`h1`–`h6`，`u128 -> u128` 双射混合） |
+| `hash-seed` | ✅ | `dep:lib-unknown-hash`, `lib-unknown-hash/hash-seed` | 使 `SHashMap::new()` 使用 `lib-unknown-seed` 动态播种（蕴含 `hash-hashmap`） |
 | `binfmt` | ❌ | `binfmt-elf`, `binfmt-pe`, `binfmt-macho` | ELF / PE / Mach-O 二进制解析原语（子 crate 默认启用，门面默认不启用） |
 | `binfmt-elf` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-elf` | ELF32/ELF64 小端解析与运行时内存符号解析 |
 | `binfmt-pe` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-pe` | PE32/PE32+ 头、导出、导入与重定位解析 |
 | `binfmt-macho` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
-| `lock` | ✅ | `dep:lib-unknown-lock`, `lib-unknown-hide/hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
+| `hide-lazy` | ❌ | `lib-unknown-hide/hide-lazy` | 启用 `hide_array_lazy!` / `hide_bytes_lazy!` 惰性混淆宏（`lock` 自动包含本特性） |
+| `lock` | ✅ | `dep:lib-unknown-lock`, `hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
 | `encoding` | ✅ | `encoding-e2612181`, `encoding-hex`, `encoding-base64` | hex / base64 / E2612181 编解码 |
 | `encoding-hex` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-hex` | 十六进制编解码 |
 | `encoding-e2612181` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-e2612181`, `crypto-core` | E2612181 二值符号编码（每字节 8 符号 + 按索引扰动，空白隐写） |
 | `encoding-base64` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-base64` | Base64 编解码（含 URL-safe 字母表） |
 | `opaque` | ❌ | `dep:lib-unknown-opaque` | 编译期随机不透明谓词与 `verify` 校验分发 |
-| `protect` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect` | 运行时保护探针；门面映射子 crate 的 `protect` 聚合（默认包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 与 `protect-runtime-lock`，因此需要 `target_has_atomic = "64"`）；只需部分探针时可直接依赖子 crate 并使用 `default-features = false` 显式启用对应 `protect-*` |
+| `protect` | ❌ | `protect-detect-dbg`, `protect-detect-sandbox`, `protect-detect-vm`, `protect-detect-hook`, `protect-runtime-lock` | 运行时保护探针聚合（默认包含四类探针与运行时锁，因此需要 `target_has_atomic = "64"`）；只需部分探针时可在门面显式启用对应 `protect-*` 子特性或直接依赖子 crate |
+| `protect-detect-dbg` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-dbg` | 反调试探针 |
+| `protect-detect-sandbox` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-sandbox` | 沙箱探针：时钟漂移、用户名/主机名不一致检测 |
+| `protect-detect-vm` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-vm` | 虚拟化 / 模拟执行探针与 Windows WMF 硬件编码器探针 |
+| `protect-detect-hook` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-detect-hook` | 运行时 hook / 完整性探针 |
 | `protect-runtime-lock` | ❌ | `dep:lib-unknown-protect`, `lib-unknown-protect/protect-runtime-lock` | 双帧运行时锁与单向熔断状态机（`peek()` / `LockState` 区分瞬态竞争与终态、`try_is_primed()`、`checkpoint()` / `check_anchor()` 锚点校验、纯锁与熔断）；同时启用任一 `protect-detect-*` 探针特性时提供 `detect()` 驱动的全局门禁 `RUNTIME_LOCK` 与 `advance_detect` / `fast_check` / `periodic_detect*` 周期调度（`detect()` 返回 `None` 按 fail-closed 处理）；依赖 `crypto-core`、`lib-unknown-lock` 与 `lib-unknown-opaque`，要求 64 位原子操作 |
 
 ### 高级与平台专属特性

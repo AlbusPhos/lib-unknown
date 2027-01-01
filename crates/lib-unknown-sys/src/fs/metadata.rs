@@ -117,7 +117,7 @@ impl Metadata {
     ///
     /// # Feature flags
     ///
-    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    /// 需要启用 `"sys-time"` 特性（`"sys-fs"` 会自动启用）。
     ///
     /// # Errors
     ///
@@ -143,7 +143,7 @@ impl Metadata {
     ///
     /// # Feature flags
     ///
-    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    /// 需要启用 `"sys-time"` 特性（`"sys-fs"` 会自动启用）。
     ///
     /// # Errors
     ///
@@ -166,7 +166,7 @@ impl Metadata {
     ///
     /// # Feature flags
     ///
-    /// 需要启用 `"time"` 特性（`"fs"` 会自动启用）。
+    /// 需要启用 `"sys-time"` 特性（`"sys-fs"` 会自动启用）。
     ///
     /// # Errors
     ///
