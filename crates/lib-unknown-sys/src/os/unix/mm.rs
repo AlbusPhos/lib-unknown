@@ -150,3 +150,137 @@ pub unsafe fn mprotect(addr: *mut u8, len: usize, prot: usize) -> SysResult {
     // SAFETY: `MPROTECT` 为合法调用号；区间与保护属性语义由调用方保证。
     unsafe { as_unit(syscall3(constants::MPROTECT, addr as usize, len, prot)) }
 }
+
+/// 向内核提供内存区间使用建议（`madvise`）。
+///
+/// `advice` 常用值包括 [`flags::MADV_DONTNEED`]、[`flags::MADV_FREE`] 等；不同
+/// 平台/内核支持的取值集合不同。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Safety
+///
+/// - `addr..addr + len` 必须是已映射区间（或按内核规则为可接受的空洞）；
+///   调用方必须保证地址加法不溢出，且区间内的内存访问语义变化不会破坏仍在
+///   使用的 Rust 引用或分配器状态。
+/// - `MADV_DONTNEED` / `MADV_FREE` 等建议可能使区间内容被丢弃或延迟回收，
+///   调用方不得在区间内保留未初始化或依赖旧内容的引用。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::mm::madvise;
+/// use lib_unknown_sys::syscall::flags;
+///
+/// // SAFETY: 调用方保证该区间已映射且不再依赖其中旧内容。
+/// let _ = unsafe { madvise(core::ptr::null_mut(), 4096, flags::MADV_DONTNEED) };
+/// ```
+///
+/// # Errors
+///
+/// - 区间未映射、地址未按页对齐（如内核要求）、`advice` 非法或权限不足时返回
+///   [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.9)]
+pub unsafe fn madvise(addr: *mut u8, len: usize, advice: usize) -> SysResult {
+    // SAFETY: `MADVISE` 为合法调用号；区间有效性与建议语义由调用方保证，参数按值传递。
+    unsafe { as_unit(syscall3(constants::MADVISE, addr as usize, len, advice)) }
+}
+
+/// 锁定内存区间，防止对应物理页被换出（`mlock`）。
+///
+/// 锁定的页数受进程 / 系统资源限制约束，可能因 `EPERM`、`ENOMEM` 等原因失败。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Safety
+///
+/// - `addr..addr + len` 必须是已映射区间，调用方必须保证地址加法不溢出。
+/// - 锁定会改变内核资源占用与缺页行为；调用方需自行管理 [`munlock`] 配对与
+///   `RLIMIT_MEMLOCK` 等限制。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::mm::mlock;
+///
+/// // SAFETY: 调用方保证该区间已映射且地址加法不溢出。
+/// let _ = unsafe { mlock(core::ptr::null_mut(), 4096) };
+/// ```
+///
+/// # Errors
+///
+/// - 区间未映射、超出锁定上限或无权限时返回 [`ErrType::SysCallRet`]
+///   （内核 errno，如 `EPERM` / `ENOMEM` / `EAGAIN`）。
+#[poly(inline = 0.9)]
+pub unsafe fn mlock(addr: *mut u8, len: usize) -> SysResult {
+    // SAFETY: `MLOCK` 为合法调用号；区间有效性与限制语义由调用方保证，参数按值传递。
+    unsafe { as_unit(syscall2(constants::MLOCK, addr as usize, len)) }
+}
+
+/// 解除 [`mlock`] 对内存区间的锁定（`munlock`）。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Safety
+///
+/// `addr..addr + len` 必须是调用期间有效的映射区间（或按内核规则调用方保证
+/// 安全），且调用方必须保证地址加法不溢出。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::mm::munlock;
+///
+/// // SAFETY: 调用方保证该区间有效且地址加法不溢出。
+/// let _ = unsafe { munlock(core::ptr::null_mut(), 4096) };
+/// ```
+///
+/// # Errors
+///
+/// - 区间未映射或参数非法时返回 [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.9)]
+pub unsafe fn munlock(addr: *mut u8, len: usize) -> SysResult {
+    // SAFETY: `MUNLOCK` 为合法调用号；区间有效性由调用方保证，参数按值传递。
+    unsafe { as_unit(syscall2(constants::MUNLOCK, addr as usize, len)) }
+}
+
+/// 把映射区间中已修改的页写回底层存储（`msync`）。
+///
+/// `flags` 可取 [`flags::MS_ASYNC`]、[`flags::MS_SYNC`] 以及可选的
+/// [`flags::MS_INVALIDATE`]；平台取值差异由 `flags` 模块处理。
+///
+/// # Feature Requirement
+///
+/// 需要启用 `"sys-unix"` 特性。
+///
+/// # Safety
+///
+/// - `addr` 必须按页对齐，`addr..addr + len` 必须是此前建立的映射区间，
+///   且调用方必须保证地址加法不溢出。
+/// - 对共享映射写回会影响其他映射者可见的文件内容；并发访问与同步语义由调用方负责。
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use lib_unknown_sys::os::unix::mm::msync;
+/// use lib_unknown_sys::syscall::flags;
+///
+/// // SAFETY: 调用方保证该区间为按页对齐的有效映射。
+/// let _ = unsafe { msync(core::ptr::null_mut(), 4096, flags::MS_SYNC) };
+/// ```
+///
+/// # Errors
+///
+/// - 区间未映射、未按页对齐、`flags` 非法或写回失败时返回
+///   [`ErrType::SysCallRet`]（内核 errno）。
+#[poly(inline = 0.9)]
+pub unsafe fn msync(addr: *mut u8, len: usize, flags: usize) -> SysResult {
+    // SAFETY: `MSYNC` 为合法调用号；映射区间与标志语义由调用方保证，参数按值传递。
+    unsafe { as_unit(syscall3(constants::MSYNC, addr as usize, len, flags)) }
+}
