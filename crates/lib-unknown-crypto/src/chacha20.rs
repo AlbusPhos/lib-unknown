@@ -141,7 +141,7 @@ pub fn chacha20<K: Key<32>, N: Key<12>>(
     let mut key_words = bytes_to_u32_array_8(&k);
     let mut nonce_words = bytes_to_u32_array_3(&n);
 
-    let blocks = (input.len() / 64 + usize::from(input.len() % 64 != 0)) as u64;
+    let blocks = input.len().div_ceil(64) as u64;
     ensure!(
         blocks == 0 || u64::from(initial_counter) + (blocks - 1) <= u64::from(u32::MAX),
         ErrType::CounterOverflow {

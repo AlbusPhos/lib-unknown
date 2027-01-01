@@ -9,7 +9,7 @@
 //! `true` 表示检查通过、无风险，`false` 表示命中风险；`None` 表示无法判定。
 //!
 //! [`ptrace_traceme`] 会 fork 子进程并要求单线程启动阶段，需单独调用。
-//! 模块聚合入口见父模块 [`detect()`](super::detect)，调用方不应把 `None` 当作「检查通过」。
+//! 模块聚合入口见父模块 `detect()`，调用方不应把 `None` 当作「检查通过」。
 
 use alloc::string::String;
 use alloc::vec::Vec;

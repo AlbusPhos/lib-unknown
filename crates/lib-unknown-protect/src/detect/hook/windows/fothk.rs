@@ -311,7 +311,8 @@ mod tests {
             section_for_rva(&sections, 0x2_0100).expect("fothk")
         ));
         assert!(section_for_rva(&sections, 0x2_0010).is_some());
-        assert!(section_for_rva(&sections, 0x1100).is_none());
+        // `.text` 覆盖 [0x1000, 0x1_1000)，末尾之后不在任何节区内。
+        assert!(section_for_rva(&sections, 0x1_1000).is_none());
     }
 
     #[test]

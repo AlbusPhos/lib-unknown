@@ -121,6 +121,7 @@ where
 }
 
 /// 以 volatile 写入清零字节切片，避免编译器消除临时敏感数据。
+#[cfg(any(feature = "crypto-chacha20", feature = "crypto-aac2612182"))]
 #[poly]
 pub(crate) fn volatile_wipe_u8(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
@@ -131,6 +132,7 @@ pub(crate) fn volatile_wipe_u8(buf: &mut [u8]) {
 }
 
 /// 以 volatile 写入清零 `u32` 切片。
+#[cfg(feature = "crypto-chacha20")]
 #[poly]
 pub(crate) fn volatile_wipe_u32(buf: &mut [u32]) {
     for word in buf.iter_mut() {
@@ -141,6 +143,7 @@ pub(crate) fn volatile_wipe_u32(buf: &mut [u32]) {
 }
 
 /// 以 volatile 写入清零 `u64` 切片。
+#[cfg(feature = "crypto-aac2612182")]
 #[poly]
 pub(crate) fn volatile_wipe_u64(buf: &mut [u64]) {
     for word in buf.iter_mut() {

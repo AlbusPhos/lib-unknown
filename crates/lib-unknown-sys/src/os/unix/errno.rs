@@ -55,6 +55,7 @@ pub(crate) fn as_ptr(ret: isize) -> SysResult<*mut u8> {
 }
 
 /// 判断错误是否为 `EINTR`（系统调用被信号打断）。
+#[cfg(feature = "sys-fs")]
 #[poly]
 pub(crate) fn is_eintr(err: &lib_unknown_errors::Error) -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
