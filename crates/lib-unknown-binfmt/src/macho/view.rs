@@ -197,8 +197,8 @@ pub fn segment_permissions_ok(name: &[u8], initprot: u32) -> bool {
 
 /// 由 Mach-O 头前缀计算完整“头 + load commands”所需的字节长度。
 ///
-/// 仅接受 32/64 位小端 Mach-O；fat/universal 与其它魔数返回 `None`。
-/// 前缀至少需包含完整头（28/32 字节）；`ncmds` 或 `sizeofcmds` 超限返回 `None`。
+/// 仅接受 64 位小端 Mach-O；32 位、fat/universal 与其它魔数返回 `None`。
+/// 前缀至少需包含完整头（32 字节）；`ncmds` 或 `sizeofcmds` 超限返回 `None`。
 #[must_use]
 #[poly]
 pub fn image_len(prefix: &[u8]) -> Option<usize> {

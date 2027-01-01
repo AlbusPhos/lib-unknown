@@ -119,7 +119,7 @@ fn bytes_to_u32_array_3(bytes: &[u8; 12]) -> [u32; 3] {
     result
 }
 
-/// 通用 ChaCha20：对 `in_place` 中的数据以 `initial_counter` 为起始块计数做流加密/解密，
+/// 通用 ChaCha20：对 `input` 中的数据以 `initial_counter` 为起始块计数做流加密/解密，
 /// 由调用方传入具体异或实现 `cipher`（用于编译期多态轮转选择）。
 ///
 /// # Errors

@@ -47,14 +47,14 @@ fn main() {}
 | 模块 | Feature 要求 | 职责说明 |
 |:-----|:-------------|:---------|
 | `hex` | `encoding-hex` | 十六进制大小写编解码与长度计算（解码自动跳过非十六进制空白/分隔符） |
-| `base64` | `encoding-base64` | RFC 4648 标准与 URL-safe Base64 编解码（支持定容切片与 `alloc` `Vec` 接口） |
+| `base64` | `encoding-base64` | RFC 4648 标准与 URL-safe Base64 编解码（URL-safe 变体省略 `=` 填充；解码为宽松模式，混合接受两套字母表且把 `=` 当非法字符跳过；支持定容切片与 `alloc` `Vec` 接口） |
 | `e2612181` | `encoding-e2612181` | 将每个字节按大端序展开为 8 个二值符号并叠加索引扰动与 `mix8_2612183` 双射置换（默认符号表 `\0\n`） |
 
 ## 特性标志 (Feature Flags)
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
-| `alloc` | ❌ | 为各模块启用返回 `Vec<u8>` / `String` 的堆分配便捷接口 |
+| `alloc` | ❌ | 为各模块启用返回 `Vec<u8>` 的堆分配便捷接口 |
 | `encoding` | ✅ | 聚合启用 `encoding-hex`、`encoding-base64` 与 `encoding-e2612181` |
 | `encoding-hex` | ✅ | 启用 `hex` 模块 |
 | `encoding-base64` | ✅ | 启用 `base64` 模块 |

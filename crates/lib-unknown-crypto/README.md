@@ -47,7 +47,7 @@ fn main() {}
 |:-----|:-------------|:---------|
 | `core` | `crypto-core` | `boxs`（S/P 置换盒与 `DYB`）、`inv_mul`、`mix` / `mix2612183` 可逆混合族、`padding`（PKCS#7 / ISO 7816-4）、`rotate` / `xor` 浮点替身算子、`rp2612181` 伪随机置换、`shuffle_with` |
 | `chacha20` | `crypto-chacha20` | RFC 8439 ChaCha20 流加密（标准形态 + 编译期多态替身形态） |
-| `aac2612181` | `crypto-aac2612181` | AAC2612181 第一代字节级 CFB 链式混淆密码（无盒 / 动态盒 / 完整版及逆变换） |
+| `aac2612181` | `crypto-aac2612181` | AAC2612181 第一代字节级 CFB 链式混淆密码：`aac2612181` / `iaac2612181`（完整版，动态 P/S 盒）、`aac2612181_no_s` / `iaac2612181_no_s`（无 S 盒，保留动态 P 盒）、`aac2612181_no_ps` / `iaac2612181_no_ps`（无 P/S 盒）及对应逆变换 |
 | `aac2612182` | `crypto-aac2612182` | AAC2612182 64 字节分组混淆密码（32 字节密钥、64 位 nonce、PKCS#7 对齐） |
 
 ## 特性标志 (Feature Flags)

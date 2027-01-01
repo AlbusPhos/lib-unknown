@@ -50,7 +50,7 @@ fn main() {
 | `fast` | `opaque_true_fast!` / `opaque_false_fast!` | ~10–120 ns | MBA 恒等式、斐波那契 GCD、奇平方模 8、佩尔方程；适合高频热路径与循环内部 |
 | `medium` | `opaque_true_medium!` / `opaque_false_medium!` | ~60–1000 ns | 卡普雷卡尔 6174、考拉兹收敛、拉格朗日四平方和、4k+3 两平方和；适合常规业务分支 |
 | `heavy` | `opaque_true_heavy!` / `opaque_false_heavy!` | ~1.2–4.5 µs | 相邻立方间质数、有界哥德巴赫分解；适合初始化、鉴权与解密入口等关键校验点 |
-| `mixed` | `opaque_true!` / `opaque_false!` | 加权混合 | 默认入口，按 `fast : medium : heavy = 4 : 2 : 1` 概率随机抽取全量谓词 |
+| `mixed` | `opaque_true!` / `opaque_false!` | 加权混合 | 默认入口，按每条谓词权重 `fast : medium : heavy = 4 : 2 : 1` 加权抽取（4 条 fast / 4 条 medium / 2 条 heavy，层级概率约 61.5% / 30.8% / 7.7%） |
 
 ### 校验分发与工具接口
 
@@ -59,10 +59,10 @@ fn main() {
 | `verify(r)` | 解码并校验掩码令牌，返回 `Result<(bool, (u8, u8))>`：首项为布尔值，次项为 `mask` 输入的 16 位摘要 `(o 全字折叠高 8 位, o 原始低 8 位)`；校验头遭篡改时返回 `ErrType::DataTampered`。只关心结果时用 `.0` 取布尔值 |
 | `token_and(&[u64])` / `token_or(&[u64])` | 对一组令牌归约求与 / 或并重新签发聚合令牌：逐一校验全部令牌（布尔维度不短路），摘要逐字节异或累积；空切片返回 `ErrType::EmptyInput`，任一令牌被篡改则于首个失败处返回 `ErrType::DataTampered` |
 | `token_not(r)` | 对令牌执行逻辑取反并重新签发，保留原始 16 位摘要 `(fold8, low8)`；输入令牌校验失败返回 `ErrType::DataTampered` |
-| `verify_with_true` / `verify_with_false` | 单分支校验分发（校验失败则进入自旋阻断，防止攻击者篡改令牌跳过判断） |
-| `verify_with(r, i, tf, ff)` | 同构双分支校验分发，依据还原的布尔值调用 `tf` 或 `ff` |
+| `verify_with_true` / `verify_with_false` | 单分支校验分发，返回 `Option<R>`：谓词为对应布尔值时执行闭包返回 `Some(R)`，否则返回 `None` 并做无意义掩码运算；令牌校验失败则进入自旋阻断，防止攻击者篡改令牌跳过判断 |
+| `verify_with(r, i, tf, ff)` | 同构双分支校验分发，返回 `R`；依据还原的布尔值调用 `tf` 或 `ff`，令牌校验失败时自旋阻断 |
 | `cfg_if!` / `cfg_match!` | 基于函数指针表的抗优化运行时分发宏（支持非 `Copy` 捕获值） |
-| `utils` | 确定性 Miller–Rabin `is_prime`、`isqrt`、`fib_u64`、`gcd_u32` / `gcd_u64`、`inv_mul64` 与令牌 `mask` |
+| `utils` | 确定性 Miller–Rabin `is_prime`、`isqrt`、`fib_u64`、`gcd_u32` / `gcd_u64`、`inv_mul64`；`utils::mask_and_verify` 提供 `mask` / `mask_use_seed`、`verify` 系列与聚合辅助（`mask` 等同时在 crate 根重导出） |
 | `calc` | `fast` / `medium` / `heavy` 三层底层谓词函数集合 |
 
 聚合多个谓词令牌后再统一校验（任一为假则聚合结果为假；摘要为各输入摘要的逐字节异或）：

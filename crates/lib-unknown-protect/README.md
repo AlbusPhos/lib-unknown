@@ -4,25 +4,25 @@
 
 [![Crates.io](https://img.shields.io/crates/v/lib-unknown-protect?logo=rust&logoColor=white)](https://crates.io/crates/lib-unknown-protect)
 [![Docs.rs](https://img.shields.io/docsrs/lib-unknown-protect?logo=docs.rs)](https://docs.rs/lib-unknown-protect)
-[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)]()
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-blue)](#平台与环境支持)
 [![License](https://img.shields.io/crates/l/lib-unknown-protect)](#开源协议-license)
 
-`lib-unknown-protect` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供运行时检测探针（反调试、沙箱时钟漂移、虚拟化 / 模拟执行、进程内只读 hook / 完整性检测）以及可选的运行时锁与单向熔断状态机（`protect-runtime-lock`）。
+`lib-unknown-protect` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供运行时检测探针（反调试、沙箱时钟漂移、虚拟化 / 模拟执行、进程内只读 hook / 完整性检测）以及运行时锁与单向熔断状态机（`protect-runtime-lock`，由 `protect` 聚合默认启用）。
 
-所有探针独立返回 `Option<u64>`：
+令牌探针独立返回 `Option<u64>`（`detect::hook::unix::maps::init_baseline` / `reset_baseline` 等控制接口返回 `Option<()>`，`detect::hook::pattern` 纯逻辑函数不返回令牌）：
 
 - `Some(token)`：`lib_unknown_opaque::verify(token)` 返回 `Ok((bool, (fold8, score)))`：
   - `bool == true` 表示检查通过、未发现风险；此时 `score` 不承诺语义。
   - `bool == false` 表示命中风险或核心输入被截断/缺失；`score`（即 `verify(token)?.1.1`，取值范围 `1..=255`）是该 `false` 判定为真实风险而非误报/环境失败的确定性评分。评分越高确定性越高，`1` 保留给核心输入不可读等 fail-closed 路径。
   - `Err(_)` 表示令牌损坏或被篡改。
-- `None`：运行时无法判定（辅助模块缺失、CPU 特性不足、视图不可读等），**不要当作通过**。平台/架构专属探针仅在受支持的当前 OS/架构上编译与导出，不提供总是返回 `None` 的桩函数。
+- `None`：运行时无法判定（辅助模块缺失、CPU 特性不足、无法采样/无可用值等），**不要当作通过**。核心输入不可读、`/proc/self/maps` 截断等 fail-closed 失败路径返回 `Some(false, 1)` 风险令牌而非 `None`。平台/架构专属探针仅在受支持的当前 OS/架构上编译与导出，不提供总是返回 `None` 的桩函数。
 
 crate 同时提供分层聚合入口：
 
 - 根模块 `lib_unknown_protect::detect()`（等价于 `detect::run()`）：运行当前启用 feature 下的全部模块探针；
 - 模块入口 `detect::dbg::detect()`、`detect::sandbox::detect()`、`detect::vm::detect()`、`detect::hook::detect()`：只运行对应模块探针。
 
-聚合入口按固定层序 `L0 → L4` 执行（低开销、低可观测性优先：纯 CPU/指令/PEB → 轻量环境/查询 → 中等 API/枚举 → 重解析扫描 → 侵入/阻塞探针），层内顺序在运行期随机化。风险语义令牌（`false`）的评分会累加，累计达到 `230` 时立即返回风险令牌（`false`，分数 `255`）；高确定性探针的单项评分不低于 `230`，可单项触发风险；低/中置信度探针需组合累加触发。`None` 跳过且不计分；内部令牌校验失败或探针表超出单层容量时 fail-closed 返回 `255` 分风险令牌。全部层执行完仍未达到阈值时返回通过语义令牌（低字节为剩余累计分，仅诊断用途）；所有探针均为 `None` 时返回 `None`。
+聚合入口按固定层序 `L0 → L4` 执行（低开销、低可观测性优先：纯 CPU/指令/PEB → 轻量环境/查询 → 中等 API/枚举 → 重解析扫描 → 侵入/阻塞探针），层内顺序在运行期随机化。风险语义令牌（`false`）的评分会累加，累计达到 `230` 时立即返回风险令牌（`false`，分数 `255`）；高确定性探针的单项评分不低于 `230`，可单项触发风险；低/中置信度探针需组合累加触发。`None` 跳过且不计分；内部令牌校验失败或探针表超出单层容量时 fail-closed 返回 `255` 分风险令牌。全部层执行完仍未达到阈值时返回通过语义令牌（低字节为已累计风险分，取值 `0..=229`，仅诊断用途）；所有探针均为 `None` 时返回 `None`。
 
 > 聚合入口包含 L4 探针（如 `ptrace_traceme`、`clock_drift`、`wmf::check` 与 Windows 全模块扫描），可能存在 fork/ptrace、同步休眠、COM/临时文件或较长耗时；`unexpected_libs` 仍需调用方预先初始化基线。显式别名 `maps_suspicious` 与参数化变体 `plt_got_with_policy` 不重复注册进调度表，其余模块探针（含 `unix::maps::anonymous_rwx`）均纳入聚合。
 
@@ -32,7 +32,8 @@ crate 始终以 `#![no_std]` 编译；需要堆分配的探针通过 `alloc` 工
 
 ```toml
 [dependencies]
-lib-unknown-protect = "0.9"
+lib-unknown-protect = "0.9" # 默认启用 `protect` 聚合（四类探针 + protect-runtime-lock）
+lib-unknown-opaque = "0.9"  # 示例直接调用 lib_unknown_opaque::verify 校验令牌
 ```
 
 ```rust
@@ -224,18 +225,18 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 | `try_is_primed()` | 精确查询是否已完成首次推进：`Ok(true)` 表示 `Active` / `Fused`，`Ok(false)` 表示 `Unprimed`，`Err(state)` 原样暴露 `Contended` / `Tampered` / `Poisoned` |
 | `checkpoint()` / `check_anchor(anchor)` / `Anchor` | 在可信位置保存当前步数与帧 hash 的带外锚点；`check_anchor` 发现当前状态早于锚点（回滚）或同一步数 hash 不同（分叉）时永久熔断并返回 `Tampered` |
 
-2. **全局检测门禁**（同时启用 `protect-runtime-lock` 与任一 `protect-*` 探针特性时可用）：
+2. **全局检测门禁**（同时启用 `protect-runtime-lock` 与任一 `protect-*` 探针特性时可用；以下接口均为 `RuntimeLock` 的 `&self` 方法，可经全局 `RUNTIME_LOCK` 调用）：
 
 | 接口 | 说明 |
 |:-----|:-----|
-| `RUNTIME_LOCK` | 全局 `LazyLock<RuntimeLock>`：首次访问时创建锁并运行一次 `detect()` 完成首次推进；命中风险或 `detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` |
-| `advance_detect() -> bool` | 运行聚合检测 `detect()` 并推进锁，返回是否仍处于放行状态；`detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` 并返回 `false` |
-| `fast_check() -> bool` | 廉价门禁查询（不重新运行探针）：仅 `Active` 返回 `true`，`Unprimed` / `Contended` / `Fused` / `Tampered` / `Poisoned` 均返回 `false`（fail-closed） |
-| `periodic_detect(cycle) -> bool` | 周期调度：以均值为 `cycle` 次调用的随机间隔执行一次 `advance_detect()`，其余调用执行 `fast_check()`；`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用。聚合检测可能包含阻塞或侵入性的 L4 探针，请按调用时机评估耗时 |
-| `periodic_detect_with(cycle, input, tf, ff) -> Result<RT, RF>` | 按同一周期调度分发显式回调：通过时调用 `tf(input)` 返回 `Ok`，未通过时调用 `ff(input)` 返回 `Err` |
-| `periodic_detect_with_crash(cycle, input, tf) -> R` | 按同一周期调度；通过时调用 `tf(input)` 并返回，未通过时进入内部崩溃路径（不返回），用于以进程终止作为拒绝策略的场景 |
+| `RUNTIME_LOCK` | 全局 `lib_unknown_lock::LazyLock<RuntimeLock>`：首次访问时创建锁并运行一次 `detect()` 完成首次推进；命中风险或 `detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` |
+| `RUNTIME_LOCK.advance_detect() -> bool` | 运行聚合检测 `detect()` 并推进锁，返回是否仍处于放行状态；`detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` 并返回 `false` |
+| `RUNTIME_LOCK.fast_check() -> bool` | 廉价门禁查询（不重新运行探针）：仅 `Active` 返回 `true`，`Unprimed` / `Contended` / `Fused` / `Tampered` / `Poisoned` 均返回 `false`（fail-closed） |
+| `RUNTIME_LOCK.periodic_detect(cycle) -> bool` | 周期调度：以均值为 `cycle` 次调用的随机间隔执行一次 `advance_detect()`，其余调用执行 `fast_check()`；`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用。聚合检测可能包含阻塞或侵入性的 L4 探针，请按调用时机评估耗时 |
+| `RUNTIME_LOCK.periodic_detect_with(cycle, input, tf, ff) -> Result<RT, RF>` | 按同一周期调度分发显式回调：通过时调用 `tf(input)` 返回 `Ok`，未通过时调用 `ff(input)` 返回 `Err` |
+| `RUNTIME_LOCK.periodic_detect_with_crash(cycle, input, tf) -> R` | 按同一周期调度；通过时调用 `tf(input)` 并返回，未通过时进入内部崩溃路径（不返回），用于以进程终止作为拒绝策略的场景 |
 
-> 请使用上述 `periodic_detect*` 系列接口（或 `advance_detect()` / `fast_check()`）驱动 `RUNTIME_LOCK`。
+> 请使用上述 `RUNTIME_LOCK.periodic_detect*` 系列接口（或 `RUNTIME_LOCK.advance_detect()` / `RUNTIME_LOCK.fast_check()`）驱动全局门禁；也可在自建 `RuntimeLock` 实例上调用同名方法。
 
 - 生命周期 `Unprimed → Active → Fused` 写入 `cur` / `rec` 双帧，`prev_hash` 链接相邻帧并参与结构校验（同时校验 phase 与令牌布尔值一致性）：初始 `Unprimed` 默认 fail-closed；**首次 `advance` 无论真假都会离开 `Unprimed`**，为真进入 `Active`，为假或被篡改直接 `Fused`；`Active` 后当前令牌纳入每次聚合，任一探针为假或被篡改即熔断。
 - 写者由自旋互斥标志串行化，发布阶段以单个 `seq` 保护双帧（`cur` / `rec`）；`SeqWrite` 异常 Drop 或写者 unwind 时先置 `Poisoned` 再恢复偶数 `seq`，避免奇数 `seq` 卡死。`no_std` 下写者锁为自旋锁；持有者被抢占时其他推进/读取调用会忙等。
@@ -278,12 +279,18 @@ assert_eq!(lock.try_is_primed(), Ok(true));
 | `alloc` | ✅ | 堆分配支持，各探针特性会自动启用 |
 
 
+## 平台与环境支持
+
+- **MSRV**：`1.92`（Edition 2024）。
+- **`no_std`**：crate 始终以 `#![no_std]` 编译；需要堆分配的探针通过 `alloc` 工作。
+- **平台与架构**：探针仅在受支持的当前 OS/架构上编译与导出（见上表），不支持的目标不提供桩函数。
+
 ## 测试分层与人工验证
 
 本 crate 的自动化测试按可信度分为以下层级：
 
 - **纯逻辑/解析器单元测试**：覆盖边界、畸形输入与状态机规则；使用的字节/字符串夹具均为手写合成样本（见 `tests/fixtures/README.md`），不代表真实二进制、固件或系统状态。
-- **令牌契约冒烟测试**：统一以 `smoke_` 前缀命名，仅验证探针可调用、不 panic 且返回令牌可通过 `lib_unknown_opaque::verify`；`if let Some` / `flatten` 形式允许 `None`，不验证检测结论。
+- **令牌契约冒烟测试**：多数以 `smoke_` 前缀命名，仅验证探针可调用、不 panic 且返回令牌可通过 `lib_unknown_opaque::verify`；`if let Some` / `flatten` 形式允许 `None`，不验证检测结论。少数合成环境测试（如 `detect::vm::devices::linux`、`detect::vm::firmware::sysfs_hypervisor`、`detect::vm::insn_bt` 中的 `synthetic_*` / `probe_path_*`）直接构造输入并断言 `verify(...).0` 检测结论，不使用 `smoke_` 前缀。
 - **单边 host smoke 测试**：仅在当前运行主机上断言“干净时通过/可判定”，用于防误报回归，不代表检出能力验证。
 - **复杂环境/原生指令测试**：部分带 `#[ignore]`，需人工在对应平台执行：
   ```bash

@@ -13,7 +13,7 @@
 
 默认（`no_std`）模式下，`OnceLock` / `LazyLock` 通过四态原子状态机（`INCOMPLETE` / `RUNNING` / `COMPLETE` / `PANICKED`）与 RAII 中毒守卫实现多线程互斥初始化；`Mutex` / `RwLock` 基于原子操作与 `core::hint::spin_loop()` 自旋。支持可失败初始化（`try_call_once` 返回 `Err` 时回退允许重试）与**非阻塞** `OnceLock::set`（竞争时立即返回 `Err`，从不等待），并在初始化闭包发生 panic 时进入中毒状态以保证内存与并发安全。
 
-启用 `"std"` feature 后，crate 自动切换为 `std::sync` 包装实现：等待与加锁复用操作系统级阻塞原语（futex / pthread），避免多核竞争下的 CPU 空转；公开签名与默认模式保持一致，业务代码无需条件编译。
+启用 `"std"` feature 后，crate 自动切换为 `std::sync` 包装实现：等待与加锁复用操作系统级阻塞原语（futex / pthread），避免多核竞争下的 CPU 空转；常用运行时锁接口与默认模式保持一致，少数编译期接口与 `const fn` 能力仅在默认（`no_std`）模式提供，详见下文。
 
 ## 快速开始
 
@@ -57,17 +57,17 @@ fn main() {
 | `Mutex<T>` / `MutexGuard<T>` | 互斥锁；支持 `const fn new`、`lock`、`try_lock`、`is_locked`、`get_mut`、`into_inner` |
 | `RwLock<T>` / `RwLockReadGuard<T>` / `RwLockWriteGuard<T>` | 读写锁；支持 `const fn new`、`read`、`try_read`、`write`、`try_write`、`get_mut`、`into_inner` |
 
-### 仅 `no_std` 模式提供的编译期接口
+### `no_std` 模式额外提供的编译期接口
 
 以下接口依赖自旋实现的内部内存布局，`std::sync` 尚未在稳定版公开对应能力，因此仅在未启用 `"std"` 时存在：
 
 | 类型 / 方法 | 职责说明 |
 |:------------|:---------|
-| `OnceLock::with_value` / `OnceLock::deref_const` | 编译期完成初始化并以 `const` 上下文读取 |
-| `LazyLock::with_value` / `LazyLock::deref_const` | 编译期完成初始化的惰性容器 |
-| `RwLockWriteGuard::downgrade` | 将独占写锁原子降级为共享读锁 |
+| `OnceLock::with_value` / `OnceLock::deref_const` | 编译期完成初始化并以 `const` 上下文读取（`std` 模式下 `with_value` 仍存在但不是 `const fn`，`deref_const` 不存在） |
+| `LazyLock::with_value` / `LazyLock::deref_const` | 编译期完成初始化的惰性容器（仅 `no_std` 模式） |
+| `RwLockWriteGuard::downgrade` | 将独占写锁原子降级为共享读锁（仅 `no_std` 模式） |
 
-`std` 模式下的 `OnceLock::with_value` 仍然可用，但受 `std::sync::OnceLock` 稳定 API 限制不是 `const fn`。
+`std` 模式下的 `OnceLock::with_value` 仍然可用，但受 `std::sync::OnceLock` 稳定 API 限制不是 `const fn`；`LazyLock::with_value` / `deref_const` 与 `RwLockWriteGuard::downgrade` 在 `std` 模式下不存在。
 
 ## 特性标志 (Feature Flags)
 
@@ -85,7 +85,7 @@ fn main() {
 
 - `OnceLock::deref_const`、`LazyLock::deref_const` 为 `unsafe fn`，仅限对通过 `with_value` 编译期完成初始化的实例调用；
 - 默认（`no_std`）模式争用期间后发线程执行自旋等待（`spin_loop`），请避免在初始化闭包内长期阻塞或重入自身；
-- 两种模式的锁接口签名一致：`lock` / `read` / `write` 等直接返回守卫；`std` 包装在遇到锁中毒状态时 panic，而不是返回 `Result`。默认自旋锁没有 RAII 中毒检测，panic 时仅通过守卫的 `Drop` 释放锁。
+- 常用运行时锁接口（`lock` / `read` / `write` 等）在两种模式下签名一致并直接返回守卫；`std` 包装在遇到锁中毒状态时 panic，而不是返回 `Result`。默认自旋锁没有 RAII 中毒检测，panic 时仅通过守卫的 `Drop` 释放锁。
 
 ## 开源协议 (License)
 

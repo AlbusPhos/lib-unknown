@@ -9,7 +9,7 @@
 
 ---
 
-`lib-unknown-errors` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 工作区提供统一的错误类型（`Error` / `ErrType` / `Result` / `DecodedStr`）、链式上下文 trait（`Context`）及构造与编码宏（`err!`、`bail!`、`ensure!`、`enc_str!`），在门面中经 `lib_unknown::errors` 导出，保证全库错误语义、`Display` 格式与模块溯源一致。模块路径、纯静态错误上下文与 `ensure!` 条件后缀在编译期编码，显示、比较与哈希时流式解码。
+`lib-unknown-errors` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 工作区提供统一的错误类型（`Error` / `ErrType` / `Result` / `DecodedStr`）、链式上下文 trait（`Context`）及构造与编码宏（`err!`、`bail!`、`ensure!`、`enc_str!`），在门面中经 `lib_unknown::errors` 导出，保证全库错误语义、`Display` 格式与模块溯源一致。`err!` / `bail!` / `ensure!` 的模块路径、纯静态字面量上下文与 `ensure!` 条件后缀以及 `enc_str!` 编码路径在编译期编码，显示、比较与哈希时流式解码；显式 `Error::new_with_static_context` / `Error::with_static_context` / `ErrorMessage::from_static` 仍直接保存明文 `&'static str`。
 
 ## 快速开始
 
@@ -50,7 +50,7 @@ fn main() {
 | `ErrType` | 覆盖缓冲区/编码/密码/系统调用/并发/校验等场景的标准错误分类枚举 |
 | `Result<T, E = Error>` | 全库默认错误返回别名 |
 | `DecodedStr` | 解码后文本的只读视图；`alloc` 下持有完整 `String`，无 `alloc` 下内联保存最多 255 字节（按 UTF-8 字符边界截断） |
-| `Context` | 为 `core::result::Result` 提供 `.context("...")`、`.encoded_context(enc_str!("..."))`（均零分配）与 `.with_context(\|\| ...)` 链式上下文附加 |
+| `Context` | 为 `core::result::Result` 提供 `.context("...")`、`.encoded_context(enc_str!("..."))` 与 `.with_context(\|\| ...)` 链式上下文附加；首次附加且未启用 `alloc` 时零分配，已有上下文串联在启用 `alloc` 时会分配 `String` |
 | `err!` / `bail!` / `ensure!` | 按当前 `module_path!()` 快速构造错误、提前返回与条件断言宏；模块路径、纯静态字面量上下文与 `ensure!` 条件后缀在编译期编码 |
 | `enc_str!` | 编译期将字符串字面量编码为 `&'static [u8]`，供 `Error::new`、`encoded_context` 等接口使用 |
 
@@ -58,9 +58,9 @@ fn main() {
 
 | Feature | 默认启用 | 说明 |
 |:--------|:--------:|:-----|
-| `alloc` | ❌ | 启用堆分配上下文（`String`），支持任意长度的动态格式化上下文与完整 `DecodedStr` 解码；未启用时动态文本截断为最多 62 字节内联栈缓冲（纯字面量永远零分配），`DecodedStr` 截断为最多 255 字节 |
+| `alloc` | ❌ | 启用堆分配上下文（`String`），支持任意长度的动态格式化上下文与完整 `DecodedStr` 解码；未启用时动态文本截断为最多 62 字节内联栈缓冲（无已有上下文的单次字面量附加零分配），`DecodedStr` 截断为最多 255 字节 |
 
-静态字面量上下文、模块路径与 `ensure!` 条件后缀通过 `enc_str!` 在编译期编码，避免明文进入 `.rodata`；这只做混淆而非加密。动态格式化字符串、`Context::context` 的明文消息、`ErrType` 内置文本与 `Location` 源文件路径仍可能以明文出现。
+静态字面量上下文（`err!` / `bail!` / `ensure!` 纯字面量路径）、模块路径与 `ensure!` 条件后缀通过 `enc_str!` 在编译期编码，避免明文进入 `.rodata`；这只做混淆而非加密。显式 `Error::new_with_static_context` / `Error::with_static_context` / `ErrorMessage::from_static` 直接保存明文 `&'static str`；动态格式化字符串、`Context::context` 的明文消息、`ErrType` 内置文本与 `Location` 源文件路径仍可能以明文出现。
 
 ## 平台与环境支持
 

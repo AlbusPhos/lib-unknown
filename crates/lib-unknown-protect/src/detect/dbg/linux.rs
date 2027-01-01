@@ -319,8 +319,8 @@ fn map_line_is_suspicious(line: &[u8]) -> bool {
 /// 处理；`valgrind` / `qemu` 同样编码为命中事实，由调用方决定后续策略。
 /// 校验令牌为 `true` 表示未发现可疑映射库，`false` 表示命中关键字。
 ///
-/// `/proc/self/maps` 未能完整读取（超过 512 KiB 上限或读取错误）时返回
-/// `None`（无法判定），不返回通过令牌。
+/// `/proc/self/maps` 未能完整读取（超过 512 KiB 上限或读取错误）时按 fail-closed
+/// 返回 `Some(false, 1)` 风险令牌（`FAIL_CLOSED_SCORE`），不返回通过令牌。
 #[poly]
 pub fn suspicious_dylibs() -> Option<u64> {
     use crate::scores::{DBG_SUSPICIOUS_DYLIBS, FAIL_CLOSED_SCORE};

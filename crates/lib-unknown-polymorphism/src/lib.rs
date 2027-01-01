@@ -196,7 +196,7 @@ fn parse_prob_lit(lit: &Lit) -> syn::Result<f64> {
 ///
 /// 用法（模块级）：
 ///
-/// ```rust,ignore
+/// ```rust
 /// lib_unknown_polymorphism::poly_track_env!();
 /// ```
 #[proc_macro]

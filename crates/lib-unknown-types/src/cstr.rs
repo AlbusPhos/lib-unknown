@@ -5,7 +5,7 @@
 //! 与堆上（`HeapCStr`，需 `alloc`）实现，内部恒以 `\0` 结尾，搬运/销毁时自动经底层安全容器清零。
 //!
 //! 与 [`crate::str`] 不同，本模块**允许非 UTF-8 字节**，仅校验 NUL 语义，
-//! 可直接投喂 `sys_open` / `sys_execve` 等取 `core::ffi::CStr` 的调用。
+//! 可直接投喂 `os::unix::fs::open` / `os::unix::process::execve` 等取 `core::ffi::CStr` 的调用。
 //!
 //! # 容量语义
 //!
@@ -81,7 +81,7 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
 pub trait CStr:
     ::core::ops::Deref<Target = StdCStr> + ::core::fmt::Display + ::core::fmt::Debug + Send + Sync
 {
-    /// 以 `&core::ffi::CStr` 形式查看内容，可直接传给 `sys_open` 等。
+    /// 以 `&core::ffi::CStr` 形式查看内容，可直接传给 `open` 等系统调用。
     fn as_cstr(&self) -> &StdCStr;
 
     /// 以字节切片查看载荷（不含结尾 `\0`），允许非 UTF-8。
@@ -260,7 +260,7 @@ macro_rules! impl_secure_cstr_base {
                 &self.0
             }
 
-            /// 以 `&core::ffi::CStr` 形式查看内容，可直接传给 `sys_open` 等系统调用。
+            /// 以 `&core::ffi::CStr` 形式查看内容，可直接传给 `open` 等系统调用。
             #[inline]
             pub fn as_cstr(&self) -> &StdCStr {
                 // SAFETY: 类型不变量保证 `self.0` 的 `data[..len - 1]` 无内部 NUL 且 `data[len - 1] == 0`。
