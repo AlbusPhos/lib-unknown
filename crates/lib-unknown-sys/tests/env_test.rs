@@ -1,6 +1,6 @@
 //! `env` 高层模块测试：命令行参数与环境变量。
 
-#![cfg(all(feature = "env", any(unix, windows)))]
+#![cfg(all(feature = "env", feature = "alloc", any(unix, windows)))]
 
 use lib_unknown_sys::env;
 use std::sync::{Mutex, MutexGuard};

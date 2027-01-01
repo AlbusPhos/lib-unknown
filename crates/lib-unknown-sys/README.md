@@ -24,7 +24,7 @@
 | L2 | `fs` | 跨平台、零分配、std 风格的文件系统接口：`File` / `OpenOptions`、元数据 / 权限、目录迭代与常用文件操作；路径为平台原生借用类型（Unix `CStr`、Windows `WideStr`） |
 | L2 | `time` | 跨平台时钟：`Instant`（单调）、`SystemTime`（墙钟）与 `Duration`，零分配 |
 | L2 | `thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
-| L2 | `env` | 环境变量与命令行参数：`args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var`（拥有型 `String`，需 `alloc`） |
+| L2 | `env` | 环境变量与命令行参数：零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded`（含 `*_with_scratch` 变体）；启用 `alloc` 后额外提供拥有型 `String` 的 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var` |
 
 依赖方向固定为 `fs` → `io` → `os` → `syscall` / `resolve`；`resolve` 只引用 `os` 中不含逻辑的 ABI 类型定义。`os` 层中会改变进程地址空间、进程状态、信任内核修改裸指针内存或依赖调用方 ABI 契约的函数（`mmap` / `munmap` / `mprotect` / `fork` / `wait4` / `execve` / `ptrace`、`fcntl` / `ioctl`、`prctl`、`madvise` / `mlock` / `munlock` / `msync`、Mach `mach_vm_region` / `mach_vm_protect`、Windows `virtual_alloc` / `virtual_free` / `virtual_protect` / `virtual_query` / `map_view_of_file` / `unmap_view_of_file` / `device_io_control`）均为 `unsafe fn`，并以 `RawFd` / `Pid` / `Off` / `Mode` 等类型替代裸 `usize`。
 
@@ -154,9 +154,9 @@ fn main() {}
 | `io`                       |    ✅    | 启用稳定、std 风格的 `io` 层（默认；自动包含 `sys-unix` 与 `sys-win`）                              |
 | `time`                     |    ✅    | 启用跨平台时钟 `Instant` / `SystemTime` / `Duration`（默认经 `fs` 传递启用）                          |
 | `thread`                   |    ❌    | 启用线程原语 `sleep` / `yield_now` / `current_id`                                                   |
-| `env`                      |    ❌    | 启用环境变量与命令行参数读写（自动包含 `alloc` 与 `io`）                                            |
+| `env`                      |    ❌    | 启用环境变量与命令行参数读写（自动包含 `io`；核心接口零分配，拥有型 `String` 接口需额外启用 `alloc`） |
 | `fs`                       |    ✅    | 启用稳定、std 风格的 `fs` 层（默认；自动包含 `io` 与 `time`，零分配，平台原生借用路径）              |
-| `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`）；启用后最终产物必须提供全局分配器 |
+| `alloc`                    |    ❌    | 为 `fs` 补充拥有型路径与返回 `Vec<u8>` / `String` 的便利接口（`PathBuf`、`fs::read` / `read_to_string`、`read_link` / `canonicalize`、`DirEntry::path`），并为 `env` 补充拥有型 `String` 接口（`args` / `vars` / `var` / `set_var` / `remove_var`）；启用后最终产物必须提供全局分配器 |
 | `sys-cache-48`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `48`（默认值）                                                   |
 | `sys-cache-64`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `64`（多特性共存时取最大值）                                     |
 | `sys-cache-96`             |    ❌    | 将 `resolve` 内置 LRU 缓存槽位设为 `96`（多特性共存时取最大值）                                     |
@@ -176,7 +176,7 @@ fn main() {}
 - **`os::win::veh` 支持目标**（随 `sys-win` 固有提供，无独立 feature）：Windows `x86_64`、`x86`、`aarch64`；通过 `resolve_now` 解析 `AddVectoredExceptionHandler` / `RemoveVectoredExceptionHandler`（不触发自动加载），不自动过滤异常码，回调在异常上下文执行。
 - **`os::macos::mach_exc` 支持目标**（随 `sys-unix` 固有提供，无独立 feature）：macOS `x86_64`、`aarch64`；经 `resolve_now` 调用 libSystem 的 Mach 端口/异常端口 API（不触发自动加载）并提供 `mach_msg` 原始收发封装，不创建服务线程、不自动转发或回复异常消息。
 - **`io` 支持目标**：与 `syscall` 相同的 Unix / Windows 目标（启用 `"io"` 特性）；Unix 直接使用 fd 0/1/2，Windows 通过 `resolve_now` 零导入解析 `GetStdHandle` / `ReadFile` / `WriteFile` / `FlushFileBuffers` / `GetLastError`。
-- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Linux/Android 时钟、休眠与礼让走裸系统调用 `clock_gettime` / `nanosleep` / `sched_yield`；macOS 单调时钟走 `mach_absolute_time` + `mach_timebase_info`、墙钟 `gettimeofday`、休眠 `nanosleep`、礼让 `sched_yield`（均经 `resolve_now` 零导入解析 libSystem）；Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量读取走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API，写入走 libc/libSystem `setenv` / `unsetenv` 或 `SetEnvironmentVariableW`（均经 `resolve_now` 零导入解析）。
+- **`time` / `thread` / `env` 支持目标**：与 `io` / `fs` 相同的 Unix / Windows 目标；Linux/Android 时钟、休眠与礼让走裸系统调用 `clock_gettime` / `nanosleep` / `sched_yield`；macOS 单调时钟走 `mach_absolute_time` + `mach_timebase_info`、墙钟 `gettimeofday`、休眠 `nanosleep`、礼让 `sched_yield`（均经 `resolve_now` 零导入解析 libSystem）；Windows 时钟走 `QueryPerformanceCounter` / `GetSystemTimePreciseAsFileTime`（旧系统回退 `GetSystemTimeAsFileTime`），环境变量读取走 `environ`（macOS 为 `_NSGetEnviron`）/ Win32 环境块与命令行 API，写入走 libc/libSystem `setenv` / `unsetenv` 或 `SetEnvironmentVariableW`（均经 `resolve_now` 零导入解析）；`env` 核心接口零分配，默认栈缓冲尺寸与任意长度替代接口见模块文档。
 - **`fs` 支持目标**：与 `io` 相同的 Unix / Windows 目标（启用 `"fs"` 特性）；Unix 使用 `statx` / `fstatat` / `getdents64` / `getdirentries64` 与 `*at` 系统调用，Windows 通过 `resolve_now` 零导入解析 `CreateFileW` / `GetFileInformationByHandle` / `FindFirstFileW` 等 Win32 文件 API。
 
 ## 零导入自举的实现与约束
@@ -219,7 +219,7 @@ fn main() {}
 - `"sys-win-evasion-fsgsbase"` 是部署前提而非运行时探测：仅可在确认 CPU/OS 支持 FSGSBASE 的 Windows x86_64 环境启用，否则 `RDGSBASE` 会触发 `#UD`；该特性只移除 `gs:[0x60]` 机器码特征，不改变 PE/PEB 偏移与导出解析本身的其它静态特征。
 - `os::unix::signal` / `os::win::veh` / `os::macos::mach_exc` 只提供 OS 原语与原始 ABI 布局：处理函数在信号/异常上下文执行，必须遵守 async-signal-safe 约束（不得 panic、分配、加锁、加载库或调用 `resolve` / `resolve_now`），且库不会自动过滤、链式调用或恢复异常指令；`mach_exc` 还需调用方提供独立处理线程并自行管理异常端口转发与消息回复。
 - 自举符号解析假定进程内镜像结构未被破坏并带有合理的条目上限；`resolve` 返回的指针必须由调用方按真实 ABI 转换后使用；回退到的非默认版本可能对应旧 ABI/旧语义，调用前需自行确认；
-- `env::set_var` / `env::remove_var` 与底层 `os::unix::env::{setenv, unsetenv}` 为 `unsafe fn`：修改进程全局环境不得与其他线程读取/修改环境（包括 `var` / `vars`、`std::env`、C `getenv` / `setenv` / `unsetenv` 或直接遍历 `environ`）并发，调用方必须自行串行化；Windows 的 `os::win::env::{set_var, remove_var}` 为薄 Win32 封装，同样修改进程全局环境。
+- `env::set_var` / `env::remove_var` / `set_var_bounded` / `remove_var_bounded` 与底层 `os::unix::env::{setenv, unsetenv}` 为 `unsafe fn`：修改进程全局环境不得与其他线程读取/修改环境（包括 `var` / `vars` / `with_var` / `var_into` / `for_each_var`、`std::env`、C `getenv` / `setenv` / `unsetenv` 或直接遍历 `environ`）并发，调用方必须自行串行化；`with_var` / `for_each_var` 的回调借用只在回调期间有效，且回调内不得调用环境修改接口。Windows 的 `os::win::env::{set_var, remove_var}` 为薄 Win32 封装，同样修改进程全局环境。
 - `os::unix::module` 的 `dlopen` / `dlclose` 会执行目标库的构造/析构函数并改变进程已加载模块集合；`dlsym` 返回原始符号地址，必须按真实 ABI 转换且在模块卸载前使用。禁止 `dlclose` 仍被函数指针、线程或 `resolve` 缓存引用的模块（尤其是系统库与经 `resolve` 自动加载的库），否则会产生悬空指针并引发未定义行为；
 - Linux/Android/macOS 的系统库优先策略只影响同名符号的命中顺序，不对镜像内容做完整性校验。
 - `sys-auto-open` 默认启用；命中系统库后仍会执行其构造器（Unix）或 `DllMain`（Windows）。只扫描系统目录不等于内容可信；高安全场景应关闭该特性并使用 `resolve_now`。

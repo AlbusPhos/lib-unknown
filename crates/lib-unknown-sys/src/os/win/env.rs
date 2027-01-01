@@ -12,12 +12,11 @@
 use super::SysResult;
 use super::abi::{
     FreeEnvironmentStringsWFn, GetCommandLineWFn, GetEnvironmentStringsWFn,
-    GetEnvironmentVariableWFn, SetEnvironmentVariableWFn,
+    SetEnvironmentVariableWFn,
 };
-use super::error::ERROR_ENVVAR_NOT_FOUND;
 use super::handle;
 use super::path::WideStr;
-use alloc::vec::Vec;
+use core::marker::PhantomData;
 
 #[allow(unused_imports)]
 use lib_unknown_polymorphism::poly;
@@ -93,92 +92,79 @@ pub fn remove_var(name: &WideStr) -> SysResult<()> {
     set_var(name, None)
 }
 
-/// 按名称查找环境变量；`name` 必须是 NUL 结尾 UTF-16。返回不含 NUL 的值。
-pub(crate) fn var(name: &[u16]) -> SysResult<Option<Vec<u16>>> {
-    let get_variable = handle::symbol::<GetEnvironmentVariableWFn>(c"GetEnvironmentVariableW")?;
-    // `GetEnvironmentVariableW` 对「变量存在但值为空」返回 0，因此调用前必须
-    // 清零 last error，才能把这种情况与 `ERROR_ENVVAR_NOT_FOUND` 区分开。
-    handle::clear_last_error()?;
-    // 第一次调用取所需长度（含结尾 NUL）。
-    // SAFETY: `name` 为 NUL 结尾 UTF-16；缓冲区为空、长度为 0。
-    let mut needed = unsafe { get_variable(name.as_ptr(), core::ptr::null_mut(), 0) };
-    if needed == 0 {
-        let code = handle::last_error()?;
-        if code == ERROR_ENVVAR_NOT_FOUND {
-            return Ok(None);
-        }
-        if code == 0 {
-            // 变量存在且值为空。
-            return Ok(Some(Vec::new()));
-        }
-        return Err(handle::call_error(code, "GetEnvironmentVariableW failed"));
-    }
-    for _ in 0..3 {
-        let mut buffer = alloc::vec![0u16; needed as usize];
-        handle::clear_last_error()?;
-        // SAFETY: `name` 为 NUL 结尾 UTF-16；`buffer` 有效可写，长度如实传递。
-        let written = unsafe { get_variable(name.as_ptr(), buffer.as_mut_ptr(), needed) };
-        if written == 0 {
-            let code = handle::last_error()?;
-            if code == ERROR_ENVVAR_NOT_FOUND {
-                // 变量在两次调用之间被删除。
-                return Ok(None);
-            }
-            if code == 0 {
-                // 变量存在且值为空。
-                return Ok(Some(Vec::new()));
-            }
-            return Err(handle::call_error(code, "GetEnvironmentVariableW failed"));
-        }
-        if written < needed {
-            buffer.truncate(written as usize);
-            return Ok(Some(buffer));
-        }
-        needed = written;
-    }
-    Err(handle::call_error(
-        handle::last_error()?,
-        "GetEnvironmentVariableW value changed repeatedly",
-    ))
+/// Windows 环境变量块（RAII 释放 `GetEnvironmentStringsW` 返回的快照）。
+pub(crate) struct EnvBlock {
+    block: *mut u16,
+    free: FreeEnvironmentStringsWFn,
 }
 
-/// 返回环境变量块（每个条目为 `NAME=VALUE`，不含结尾 NUL）。
-pub(crate) fn vars() -> SysResult<Vec<Vec<u16>>> {
-    let get_strings = handle::symbol::<GetEnvironmentStringsWFn>(c"GetEnvironmentStringsW")?;
-    let free_strings = handle::symbol::<FreeEnvironmentStringsWFn>(c"FreeEnvironmentStringsW")?;
-
-    // SAFETY: 无参数；返回指向进程环境块的有效指针或以空指针表示失败。
-    let block = unsafe { get_strings() };
-    if block.is_null() {
-        return Err(handle::call_error(
-            handle::last_error()?,
-            "GetEnvironmentStringsW failed",
-        ));
+impl EnvBlock {
+    /// 获取当前进程环境变量块快照。
+    pub(crate) fn new() -> SysResult<Self> {
+        let get_strings = handle::symbol::<GetEnvironmentStringsWFn>(c"GetEnvironmentStringsW")?;
+        let free_strings = handle::symbol::<FreeEnvironmentStringsWFn>(c"FreeEnvironmentStringsW")?;
+        // SAFETY: 无参数；返回指向进程环境块的有效指针或以空指针表示失败。
+        let block = unsafe { get_strings() };
+        if block.is_null() {
+            return Err(handle::call_error(
+                handle::last_error()?,
+                "GetEnvironmentStringsW failed",
+            ));
+        }
+        Ok(Self {
+            block,
+            free: free_strings,
+        })
     }
 
-    let mut entries = Vec::new();
-    let mut cursor = block;
-    loop {
-        // SAFETY: 环境块以 `\0\0` 结尾；`cursor` 始终位于块内，逐字符扫描到 NUL。
+    /// 遍历环境块中的 `NAME=VALUE` 条目（不含结尾 NUL）。
+    pub(crate) fn entries(&self) -> EnvEntries<'_> {
+        EnvEntries {
+            cursor: self.block,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl Drop for EnvBlock {
+    fn drop(&mut self) {
+        // SAFETY: `block` 来自 `GetEnvironmentStringsW`，只能由对应的
+        // `FreeEnvironmentStringsW` 释放一次。
+        unsafe {
+            let _ = (self.free)(self.block);
+        }
+    }
+}
+
+/// [`EnvBlock`] 的零分配条目迭代器。
+pub(crate) struct EnvEntries<'a> {
+    cursor: *const u16,
+    _marker: PhantomData<&'a [u16]>,
+}
+
+impl<'a> Iterator for EnvEntries<'a> {
+    type Item = &'a [u16];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cursor.is_null() {
+            return None;
+        }
         let mut len = 0usize;
-        // SAFETY: 同上。
-        while unsafe { *cursor.add(len) } != 0 {
+        // SAFETY: 环境块以 `\0\0` 结尾；`cursor` 始终位于块内，逐单元扫描到 NUL。
+        while unsafe { *self.cursor.add(len) } != 0 {
             len += 1;
         }
         if len == 0 {
-            break;
+            self.cursor = core::ptr::null();
+            return None;
         }
-        // SAFETY: `cursor..cursor+len` 位于环境块内。
-        entries.push(unsafe { core::slice::from_raw_parts(cursor, len) }.to_vec());
-        // SAFETY: 跳过当前条目与结尾 NUL。
-        cursor = unsafe { cursor.add(len + 1) };
+        // SAFETY: `cursor..cursor+len` 位于环境块内，块生命周期由 `EnvBlock`
+        // 的借用 `'a` 保证。
+        let entry = unsafe { core::slice::from_raw_parts(self.cursor, len) };
+        // SAFETY: 跳过当前条目与结尾 NUL，仍位于环境块内。
+        self.cursor = unsafe { self.cursor.add(len + 1) };
+        Some(entry)
     }
-
-    // SAFETY: `block` 来自 `GetEnvironmentStringsW`，只能由对应的释放函数释放。
-    unsafe {
-        let _ = free_strings(block);
-    }
-    Ok(entries)
 }
 
 /// 返回进程命令行（不含结尾 NUL，进程生命周期内有效）。

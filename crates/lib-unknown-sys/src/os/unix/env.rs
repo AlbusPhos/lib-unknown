@@ -44,9 +44,10 @@ fn call_error() -> Error {
 ///
 /// # Safety
 ///
-/// 修改进程全局环境会与以下操作竞争数据：其他线程调用 [`crate::env::var`] /
-/// [`crate::env::vars`]、`std::env`、C 的 `getenv` / `setenv` / `unsetenv` 或
-/// 直接遍历 `environ`。POSIX 不保证这些操作在并发修改时安全；调用方必须自行
+/// 修改进程全局环境会与以下操作竞争数据：其他线程调用
+/// [`crate::env::with_var`] / [`crate::env::for_each_var`]、`std::env`、C 的
+/// `getenv` / `setenv` / `unsetenv` 或直接遍历 `environ`。POSIX 不保证这些操作
+/// 在并发修改时安全；调用方必须自行
 /// 保证调用及之后的相关访问均为串行（或处于单线程阶段）。
 ///
 /// # Errors
@@ -219,9 +220,39 @@ type NsGetArgcFn = unsafe extern "C" fn() -> *mut core::ffi::c_int;
 #[cfg(target_os = "macos")]
 type NsGetArgvFn = unsafe extern "C" fn() -> *mut *mut *mut c_char;
 
+/// macOS 命令行参数迭代器（借用 libSystem 维护的 argv 数组）。
+#[cfg(target_os = "macos")]
+pub(crate) struct Args {
+    cursor: *mut *mut c_char,
+    remaining: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl Iterator for Args {
+    type Item = &'static CStr;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        // SAFETY: `cursor` 指向 libSystem 维护的 argv 数组内当前槽位，剩余计数
+        // 由 `argc` 限定，槽位在进程生命周期内有效。
+        let entry = unsafe { *self.cursor };
+        if entry.is_null() {
+            self.remaining = 0;
+            return None;
+        }
+        // SAFETY: 移动到下一个槽位；调用方只会遍历 `remaining` 次，不越界。
+        self.cursor = unsafe { self.cursor.add(1) };
+        self.remaining -= 1;
+        // SAFETY: argv 条目是进程生命周期内有效的 NUL 结尾字符串。
+        Some(unsafe { CStr::from_ptr(entry) })
+    }
+}
+
 /// macOS 命令行参数（借用 libSystem 维护的 argv 数组）。
 #[cfg(target_os = "macos")]
-pub(crate) fn args() -> Option<alloc::vec::Vec<&'static CStr>> {
+pub(crate) fn args() -> Option<Args> {
     // SAFETY: 两个符号的真实签名分别为 `int *_NSGetArgc(void)` 与
     // `char ***_NSGetArgv(void)`，由 libSystem 在进程生命周期内维护。
     let get_argc = unsafe { resolve_now::<NsGetArgcFn>(c"_NSGetArgc") }?;
@@ -235,7 +266,10 @@ pub(crate) fn args() -> Option<alloc::vec::Vec<&'static CStr>> {
     // SAFETY: `argc_ptr` 非空且由 libSystem 维护。
     let argc = unsafe { *argc_ptr };
     if argc <= 0 {
-        return Some(alloc::vec::Vec::new());
+        return Some(Args {
+            cursor: core::ptr::null_mut(),
+            remaining: 0,
+        });
     }
     // SAFETY: 返回指向 argv 数组的指针；空指针被视为平台不可用。
     let argv_ptr = unsafe { get_argv() };
@@ -247,15 +281,8 @@ pub(crate) fn args() -> Option<alloc::vec::Vec<&'static CStr>> {
     if argv.is_null() {
         return None;
     }
-    let mut arguments = alloc::vec::Vec::with_capacity(argc as usize);
-    for index in 0..argc as usize {
-        // SAFETY: `index < argc`，条目为 NUL 结尾字符串且生命周期为进程级。
-        let entry = unsafe { *argv.add(index) };
-        if entry.is_null() {
-            break;
-        }
-        // SAFETY: 同上。
-        arguments.push(unsafe { CStr::from_ptr(entry) });
-    }
-    Some(arguments)
+    Some(Args {
+        cursor: argv,
+        remaining: argc as usize,
+    })
 }

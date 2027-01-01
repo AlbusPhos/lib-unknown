@@ -246,7 +246,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `sys-fs` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/fs` | 稳定、std 风格的 `fs` 层（`File` / `OpenOptions`、元数据 / 权限、目录迭代、复制 / 递归删除 / 硬链接；平台原生借用路径；`alloc` 下含 `PathBuf` / `read` / `read_to_string` / `read_link` / `canonicalize`） |
 | `sys-time` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/time` | 跨平台时钟：`Instant` / `SystemTime` / `Duration`（零分配） |
 | `sys-thread` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/thread` | 线程原语：`sleep` / `yield_now` / `current_id` |
-| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（`args` / `vars` / `var` 及 `unsafe` 的 `set_var` / `remove_var`；拥有型 `String`） |
+| `sys-env` | ❌ | `dep:lib-unknown-sys`, `lib-unknown-sys/env` | 环境变量与命令行参数（零分配核心 `for_each_arg` / `for_each_var` / `with_var` / `var_into` / `set_var_bounded` / `remove_var_bounded` 及 `*_with_scratch` 变体；`alloc` 下额外提供拥有型 `args` / `vars` / `var` 与 `unsafe` 的 `set_var` / `remove_var`） |
 | `types` | ✅ | `types-str`, `types-buffer`, `types-cstr` | 全部擦除式安全容器 |
 | `types-buffer` | ✅ | `dep:lib-unknown-types`, `lib-unknown-types/types-buffer` | 定容字节 / 宽位宽容器（`StackBytes` / `HeapBytes` 等） |
 | `types-str` | ✅ | `types-buffer`, `lib-unknown-types/types-str` | UTF-8 安全字符串容器 |
@@ -292,7 +292,7 @@ cargo build --release --no-default-features --features rand,types
 ## 平台与环境支持 (Platform Support)
 
 - **MSRV**：`1.92`。
-- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；启用 `alloc` 的特性与接口（包括 `HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr` 等堆容器、`sys-env` 与部分 `sys` 文件/路径接口、`protect` 探针、编码/哈希/随机数的分配辅助接口等）需要全局分配器，`compiletest` 与 `std` 需要标准库支持。`sys-env` 与 `protect` 等特性会传递启用 `alloc`，在无全局分配器的 `no_std` 目标上会因此不满足构建条件。
+- **`no_std` 支持**：默认不启用 `std`（`#![no_std]`），不链接 libc，无需 C 工具链或 `pkg-config`。开启 `std` 会传递启用 `alloc`，也可单独开启 `alloc`；启用 `alloc` 的特性与接口（包括 `HeapBuffer` / `HeapBytes` / `HeapStr` / `HeapCStr` 等堆容器、`sys-env` 的拥有型 `String` 接口、部分 `sys` 文件/路径接口、`protect` 探针、编码/哈希/随机数的分配辅助接口等）需要全局分配器，`compiletest` 与 `std` 需要标准库支持。`sys-env` 核心接口零分配、不要求全局分配器；`protect` 等特性仍会传递启用 `alloc`，在无全局分配器的 `no_std` 目标上会因此不满足构建条件。
 - **WebAssembly**：均支持非 `sys` 模块（需使用 `--no-default-features`）：
   - `wasm32-unknown-unknown`：启用 `rand` 时通过 `wasm-bindgen` 获取浏览器 `performance.now()` 熵源。
   - `wasm32-wasip1` / `wasm32-wasip2`：`rand-seed` 通过 `wasi 0.14`（WASI 0.2 / preview2 绑定）读取单调时钟与 `wasi::random`，运行期需宿主提供 `wasi:clocks/monotonic-clock@0.2` 与 `wasi:random/random@0.2` 组件导入（仅支持 preview1 的运行时兼容性尚未验证）。

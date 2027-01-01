@@ -21,8 +21,10 @@
 - `lib-unknown-hash` 新增 128 位模糊哈希 `fh2612241`（`fh2612241_calc` / `fh2612241_diff`）与 6 个 `u128` 轻量雪崩混合 `hmix2612301`（`h1`–`h6`）；均为非密码学实现，不承诺跨版本稳定。
 - `lib-unknown-hide` 新增字节串混淆宏 `hide_bytes!` 与惰性变体 `hide_bytes_lazy!`；`lib-unknown-opaque` 新增 `token_not`。
 - `lib-unknown-sys` 扩展系统封装：`fs::PathBuf` 实现 `FromStr`；新增 `os::unix` 的 `fd` / `process` / `signal` / `net` / `fs` / `mm` / `poll` / `module`（`dlopen` / `dlsym` / `dlclose`）与 `env` 写入接口（`setenv` / `unsetenv`），以及 `os::linux`（`epoll`、`tgkill` / `prctl`）、`os::macos`（`sysctl`、`dyld`、`mach`、`csops`）、`os::win`（`module`、`process`、`memory`、`mapping`、`device`、`handle::set_last_error`）扩展封装与对应 `syscall` 常量；高层 `env` 新增 `unsafe` 的 `set_var` / `remove_var`。
+- `lib-unknown-sys::env` 新增零分配核心接口：`for_each_arg` / `for_each_arg_with_scratch`、`for_each_var` / `for_each_var_with_scratch`、`with_var` / `with_var_with_scratch`、`var_into` 与 `unsafe` 的 `set_var_bounded` / `remove_var_bounded`；Linux/Android 改用固定缓冲流式解析 `/proc/self/cmdline`，macOS `args` 改为零分配 `Args` 迭代器，Windows 新增 RAII `EnvBlock` 环境块迭代器并移除 `GetEnvironmentVariableW` 的 `Vec` 分配；`alloc` 下原有 `args` / `vars` / `var` / `set_var` / `remove_var` 改为核心接口的拥有型封装（内部缓冲按需增长）。
 
 ### Changed
+- **[BREAKING]** `lib-unknown-sys` 的 `env` 特性不再隐式启用 `alloc`（仅依赖 `io`）：`env::args` / `env::vars` / `env::var` / `env::set_var` / `env::remove_var` 现需同时启用 `alloc`；无分配器目标可使用零分配核心接口。门面 `sys-env` 同步不再传递启用 `alloc`，需要拥有型 `String` 接口时请在门面启用 `alloc` 或 `std`。
 - **[BREAKING]** `lib-unknown-errors` 将模块名改为编译期编码字节：`Error::new` / `new_with_static_context` 的 `module` 参数与模块字段改为 `&'static [u8]`，`module()` 改为返回 `DecodedStr<'static>`；`context()` 改为返回 `Option<DecodedStr<'_>>`，`ErrorMessage::as_str()` 改为返回 `Option<&str>`（`StaticEncoded` 返回 `None`）并新增 `decode()`；`Context` trait 新增必需方法 `encoded_context`，外部实现者需同步实现。
 - **[BREAKING]** `lib-unknown-compiletest`：`on_result` 回调改为返回 `std::ops::ControlFlow<()>`（`Break(())` 在当前任务结束后提前终止批次），回调类型别名改为 `ResultCallback`；`Runner::new` 新增第三个参数 `name: Option<&str>` 用于工程名标签。
 - **[BREAKING]** 移除 `lib-unknown-sys` 的 `signal` / `veh` / `mach-exception` 特性及门面 `sys-signal` / `sys-veh` / `sys-mach-exception` 转发；对应原语改为随 `sys-unix` / `sys-win` 固有提供，仍受目标平台与架构约束。
