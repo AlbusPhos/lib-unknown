@@ -22,7 +22,7 @@ pub mod core;
     feature = "rand-xoshiro",
     feature = "rand-splitmix64"
 ))]
-/// 具体生成器实现族（ChaCha / Cwg / SplitMix64 / Xoshiro），均实现 [`RngCore`](crate::core::RngCore)。
+/// 具体生成器实现族（ChaCha / Cwg / SplitMix64 / Xoshiro），均实现 `RngCore`。
 pub mod rngs;
 
 #[cfg(any(

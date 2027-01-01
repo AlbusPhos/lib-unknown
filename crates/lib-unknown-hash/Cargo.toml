@@ -28,7 +28,7 @@ hash-core = [
 ]
 hash-fh2612241 = ["hash-core"]
 hash-hashmap = ["hash-core"]
-hash-hmix2612301 = []
+hash-hmix2612301 = ["hash-core"]
 hash = [
     "hash-core",
     "hash-fh2612241",

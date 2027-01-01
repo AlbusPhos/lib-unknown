@@ -9,7 +9,7 @@
 
 ---
 
-`lib-unknown-lock` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供无标准库、无 `alloc` 依赖的线程安全惰性初始化与同步原语（在门面启用 `"lock"` feature 时经 `lib_unknown::lazy` 导出）。
+`lib-unknown-lock` 为 [`lib-unknown`](https://crates.io/crates/lib-unknown) 提供无标准库、无 `alloc` 依赖的线程安全惰性初始化与同步原语（在门面启用 `"lock"` feature 时经 `lib_unknown::lock` 导出）。
 
 默认（`no_std`）模式下，`OnceLock` / `LazyLock` 通过四态原子状态机（`INCOMPLETE` / `RUNNING` / `COMPLETE` / `PANICKED`）与 RAII 中毒守卫实现多线程互斥初始化；`Mutex` / `RwLock` 基于原子操作与 `core::hint::spin_loop()` 自旋。支持可失败初始化（`try_call_once` 返回 `Err` 时回退允许重试）与**非阻塞** `OnceLock::set`（竞争时立即返回 `Err`，从不等待），并在初始化闭包发生 panic 时进入中毒状态以保证内存与并发安全。
 

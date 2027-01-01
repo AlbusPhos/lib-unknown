@@ -256,7 +256,7 @@ const MAX_DECODED_LEN: usize = 255;
 /// 解码后文本的只读视图。
 ///
 /// - 借用自 `&str` 时零拷贝；
-/// - 启用 `alloc` 时解码结果保存为完整 [`String`]；
+/// - 启用 `alloc` 时解码结果保存为完整 `String`；
 /// - 未启用 `alloc` 时解码结果保存在 255 字节内联缓冲区中，超长部分按 UTF-8 字符边界截断。
 #[derive(Clone)]
 pub struct DecodedStr<'a>(DecodedInner<'a>);

@@ -179,21 +179,21 @@ assert_eq!(&decoded[..m], b"hi");
 | [`protect`] | [`lib-unknown-protect`](https://docs.rs/lib-unknown-protect) | ❌ | **运行时保护**：默认 `protect` 聚合启用全部四个探针特性：`protect-detect-dbg`（Linux/Android 反调试探针；macOS `sysctl_ptrace` / dyld `suspicious_dylibs` / 环境变量探针；Windows 独立反调试探针；其它目标不编译探针）、`protect-detect-sandbox`（时钟漂移、环境变量用户名/主机名与系统 API 不一致检测 `env_identity_mismatch`）、`protect-detect-vm`（按当前 OS/架构条件编译的 CPUID hypervisor/品牌/自洽性、`VBoxVBoxVBox`+`Hv#1`、环境变量用户名/主机名特征 `env_fingerprint`、x87/BT/SIMD/LSE 指令语义、DMI 云指纹/VirtualBox 扩展字段、PCI/SCSI/USB/存储设备描述符、ACPI FADT 与 OEM 原始表、Guest Additions 注册表/文件、Windows MAC OUI/共享卷/GA ISO 卷标、ARM64 设备树、sysfs、macOS sysctl、Windows Media Foundation 硬件编码器、Wine 特有导出检测）与 `protect-detect-hook`（进程内只读 hook/完整性探针：patch 分类/框架签名/trampoline 验证、Unix maps/fd、Linux 序言/全可执行段/smaps/GOT、Windows ntdll/导出/固定调试 API/EAT/IAT/私有页/全 `.text`、macOS `__TEXT` 权限/dyld/csops、Android 命名页/maps/PLT-GOT）；各探针独立返回 `Option<u64>` 不透明令牌（校验 `true` 表示通过无风险；`false` 表示风险或核心截断/缺失，且 `verify(token)?.1.1` 为 `1..=255` 命中确定性评分；`None` 表示无法判定）；提供根入口 `detect()` 与四模块 `detect()` 分层聚合（L0→L4 固定层序、层内运行期随机、累计 230 分立即返回风险，高确定性探针可单项触发）；可选 `protect-runtime-lock` 提供双帧运行时锁/单向熔断状态机及基于 `detect()` 的全局门禁与周期调度（`RUNTIME_LOCK` / `advance_detect` / `fast_check` / `periodic_detect*`）；始终 `no_std` |
 | [`compiletest`] | [`lib-unknown-compiletest`](https://docs.rs/lib-unknown-compiletest) | ❌（需 `std`） | **开发期编译测试**：动态生成临时 Cargo 工程并编译运行代码片段，支持超时与缓存 |
 
-[`errors`]: https://docs.rs/lib-unknown/latest/lib_unknown/errors/index.html
-[`polymorphism`]: https://docs.rs/lib-unknown/latest/lib_unknown/polymorphism/index.html
-[`hide`]: https://docs.rs/lib-unknown/latest/lib_unknown/hide/index.html
-[`lock`]: https://docs.rs/lib-unknown/latest/lib_unknown/lock/index.html
-[`rand::seed`]: https://docs.rs/lib-unknown/latest/lib_unknown/rand/seed/index.html
-[`rand`]: https://docs.rs/lib-unknown/latest/lib_unknown/rand/index.html
-[`sys`]: https://docs.rs/lib-unknown/latest/lib_unknown/sys/index.html
-[`types`]: https://docs.rs/lib-unknown/latest/lib_unknown/types/index.html
-[`crypto`]: https://docs.rs/lib-unknown/latest/lib_unknown/crypto/index.html
-[`hash`]: https://docs.rs/lib-unknown/latest/lib_unknown/hash/index.html
-[`encoding`]: https://docs.rs/lib-unknown/latest/lib_unknown/encoding/index.html
-[`opaque`]: https://docs.rs/lib-unknown/latest/lib_unknown/opaque/index.html
-[`protect`]: https://docs.rs/lib-unknown/latest/lib_unknown/protect/index.html
-[`compiletest`]: https://docs.rs/lib-unknown/latest/lib_unknown/compiletest/index.html
-[`binfmt`]: https://docs.rs/lib-unknown/latest/lib_unknown/binfmt/index.html
+[`errors`]: https://docs.rs/lib-unknown-errors
+[`polymorphism`]: https://docs.rs/lib-unknown-polymorphism
+[`hide`]: https://docs.rs/lib-unknown-hide
+[`lock`]: https://docs.rs/lib-unknown-lock
+[`rand::seed`]: https://docs.rs/lib-unknown-seed
+[`rand`]: https://docs.rs/lib-unknown-rand
+[`sys`]: https://docs.rs/lib-unknown-sys
+[`types`]: https://docs.rs/lib-unknown-types
+[`crypto`]: https://docs.rs/lib-unknown-crypto
+[`hash`]: https://docs.rs/lib-unknown-hash
+[`encoding`]: https://docs.rs/lib-unknown-encoding
+[`opaque`]: https://docs.rs/lib-unknown-opaque
+[`protect`]: https://docs.rs/lib-unknown-protect
+[`compiletest`]: https://docs.rs/lib-unknown-compiletest
+[`binfmt`]: https://docs.rs/lib-unknown-binfmt
 
 > **特性隔离说明**：直接依赖子 crate 时，其默认 Feature 与门面默认集合不同——`types` 默认启用全部栈容器，`encoding` 默认启用 `encoding` 聚合（hex / base64 / e2612181），`hash` 默认启用 `hash` 聚合（含 `hash-fh2612241`、`hash-hashmap`、`hash-hmix2612301` 与 `hash-seed`），`rand` 默认启用 `rand` 聚合，`crypto` 默认启用 `crypto` 聚合，`opaque` 默认不启用额外特性（`default = []`），`protect` 默认启用 `protect` 聚合（包含 `protect-detect-dbg`、`protect-detect-sandbox`、`protect-detect-vm`、`protect-detect-hook` 全部四个探针特性以及 `protect-runtime-lock`），`binfmt` 默认启用全部格式解析，`sys` 默认启用 `sys` 聚合（含 `sys-auto-open` / `io` / `fs`）。门面及工作区内部依赖均关闭子 crate 默认 Feature，按门面所选功能显式启用；由于 Cargo 会合并依赖图中同一 crate 的 Feature，上游其他依赖仍可能额外激活功能。
 

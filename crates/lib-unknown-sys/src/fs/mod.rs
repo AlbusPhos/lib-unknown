@@ -21,7 +21,7 @@
 //! # Feature flags
 //!
 //! 需要启用 `"fs"` 特性（自动包含 `"io"`）。核心 API 零分配；启用 `"alloc"` 后额外
-//! 提供拥有型 [`PathBuf`]、[`DirEntry::path`]、`fs::read` / `read_to_string`、
+//! 提供拥有型 `PathBuf`、`DirEntry::path`、`fs::read` / `read_to_string`、
 //! `read_link` / `canonicalize`。
 //!
 //! # Examples

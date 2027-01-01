@@ -34,8 +34,8 @@ use lib_unknown_polymorphism::poly;
 ///
 /// # Errors
 ///
-/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`]；
-/// - 名称无效、值过长或系统拒绝修改时返回 [`ErrType::SysCallRet`]（Win32 错误码）。
+/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`](lib_unknown_errors::ErrType::Other)；
+/// - 名称无效、值过长或系统拒绝修改时返回 [`ErrType::SysCallRet`](lib_unknown_errors::ErrType::SysCallRet)（Win32 错误码）。
 ///
 /// # Examples
 ///
@@ -75,8 +75,8 @@ pub fn set_var(name: &WideStr, value: Option<&WideStr>) -> SysResult<()> {
 ///
 /// # Errors
 ///
-/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`]；
-/// - 名称无效或系统拒绝修改时返回 [`ErrType::SysCallRet`]（Win32 错误码）。
+/// - 解析不到 `SetEnvironmentVariableW` 导出时返回 [`ErrType::Other`](lib_unknown_errors::ErrType::Other)；
+/// - 名称无效或系统拒绝修改时返回 [`ErrType::SysCallRet`](lib_unknown_errors::ErrType::SysCallRet)（Win32 错误码）。
 ///
 /// # Examples
 ///

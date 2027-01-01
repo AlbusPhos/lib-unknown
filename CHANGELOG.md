@@ -44,6 +44,12 @@
 - **[BREAKING]** 移除全 workspace 的 `reproducible` Cargo 特性及各 crate 的转发；可复现构建统一通过 `POLY_SEED` 环境变量固定全部编译期决策（其值变化会自动触发相关 crate 重编译）。
 - **[BREAKING]** 将 `runtime_lock` 模块从 `lib-unknown-opaque` 迁移至 `lib-unknown-protect`：移除 `lib-unknown-opaque/runtime-lock` 特性（`opaque` 同时移除 `lib-unknown-crypto` 依赖与默认特性，改为 `default = []`，不再要求 64 位原子操作）及门面 `opaque-runtime-lock` 特性；改由 `lib-unknown-protect/protect-runtime-lock`（默认由 `protect` 聚合包含，因此默认 `protect` 构建须支持 `target_has_atomic = "64"`）与门面同名特性 `protect-runtime-lock` 提供（依赖 `crypto-core`、`lib-unknown-lock`（仅用于全局门禁 `RUNTIME_LOCK` 的 `LazyLock`）与 `lib-unknown-opaque`，要求目标支持 `target_has_atomic = "64"`，不支持时编译期报错）。同时改写为单个 `seq` seqlock 保护的双帧（`cur` / `rec`）+ 自旋写者互斥，移除原 `std` / `runtime-lock-std` 特性；移除 `RuntimeLock::status()`、`new_random()` 与 `is_primed()`，改由 `peek()`（`LockState`，仅 `Contended` 可重试）、`try_is_primed()`、`advance_verify()` 查询，并保留仅 `Active` 放行的 `fast_check()`；检测到结构篡改或锚点回滚后首次查询返回 `Tampered`、随后永久 `Poisoned`；`Fused` 终态推进无副作用。
 - `lib-unknown` 门面 `std` 特性不再转发已移除的 `lib-unknown-opaque/std`，`std` 仅将 `lock` 同步原语切换为 `std::sync` 阻塞实现。
+- **[BREAKING]** `lib-unknown` 门面的 `lib_unknown::lazy` 模块重命名为 `lib_unknown::lock`（与 `"lock"` feature 对齐）；`lib-unknown-lock` 文档与门面架构表链接同步更新。
+
+### Fixed
+- `lib-unknown-hash` 的 `hash-hmix2612301` 特性补齐 `hash-core` 依赖，修复仅启用该特性时 crate 内容为空的问题。
+- 修复多处 feature 条件与 Windows 目标下的 intra-doc 链接断链（`lib-unknown-errors` / `lib-unknown-types` / `lib-unknown-sys` / `lib-unknown-rand`），非全特性与跨平台 `cargo doc` 恢复通过。
+- 门面 README 架构表链接改为各子 crate 的 docs.rs 页面，替换不存在的 `lib_unknown/<alias>/` 路径。
 
 ## [0.9.1] - 2026-12-22
 

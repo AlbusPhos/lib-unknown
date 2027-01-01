@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! 定容 C 字符串容器：基于 [`StackBytes`](crate::buffer::StackBytes) 与
-//! [`HeapBytes`](crate::buffer::HeapBytes) 封装的栈上（[`StackCStr`](crate::cstr::StackCStr)）
-//! 与堆上（[`HeapCStr`](crate::cstr::HeapCStr)，需 `alloc`）实现，内部恒以 `\0` 结尾，搬运/销毁时自动经底层安全容器清零。
+//! `HeapBytes` 封装的栈上（[`StackCStr`](crate::cstr::StackCStr)）
+//! 与堆上（`HeapCStr`，需 `alloc`）实现，内部恒以 `\0` 结尾，搬运/销毁时自动经底层安全容器清零。
 //!
 //! 与 [`crate::str`] 不同，本模块**允许非 UTF-8 字节**，仅校验 NUL 语义，
 //! 可直接投喂 `sys_open` / `sys_execve` 等取 `core::ffi::CStr` 的调用。
@@ -62,7 +62,7 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
 /// 安全 C 字符串的统一接口：只读视图，内部恒为合法 `CStr`（以 `\0` 结尾、无内部 NUL）。
 ///
 /// 注意：本 trait 名为 `CStr`，与 `core::ffi::CStr` 同名。
-/// [`StackCStr`] 与 [`HeapCStr`] 已提供全套同名固有方法，**未导入本 Trait 时所有方法仍可直接调用**。
+/// [`StackCStr`] 与 `HeapCStr` 已提供全套同名固有方法，**未导入本 Trait 时所有方法仍可直接调用**。
 ///
 /// # Feature Requirement
 ///

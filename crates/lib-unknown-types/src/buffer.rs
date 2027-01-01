@@ -3,8 +3,7 @@
 //! 定容安全数据容器：支持多种基础位宽（`u8`/`u16`/`u32`/`u64` 等），提供栈上
 //! （[`StackBuffer`](crate::buffer::StackBuffer) /
 //! [`StackBytes`](crate::buffer::StackBytes)）与堆上
-//! （[`HeapBuffer`](crate::buffer::HeapBuffer) /
-//! [`HeapBytes`](crate::buffer::HeapBytes)，需 `alloc`）实现，`Drop` 与显式擦除均经清零。
+//! （`HeapBuffer` / `HeapBytes`，需 `alloc`）实现，`Drop` 与显式擦除均经清零。
 //!
 //! 需要启用 `"types-buffer"` 特性。
 
@@ -240,7 +239,7 @@ pub fn volatile_zero<T: ZeroablePrimitive>(buf: &mut [T]) -> T {
 /// 定容安全容器的统一接口：写入、擦除、跨位宽字节视图与向更大容器搬运。
 ///
 /// 泛型参数 `T` 默认为 `u8`，因此 `impl Buffer` 等价于 `impl Buffer<u8>`。
-/// 所有实现（[`StackBuffer`] / [`HeapBuffer`]）在 `Drop` 与显式擦除时均经清零。
+/// 所有实现（[`StackBuffer`] / `HeapBuffer`）在 `Drop` 与显式擦除时均经清零。
 ///
 /// # Feature Requirement
 ///
@@ -602,7 +601,7 @@ macro_rules! impl_secure_buffer {
             /// 创建初始长度为 `len`、内容全零（`T::ZERO`）的容器。
             ///
             /// 底层存储在初始化时已全零，因此仅校验容量并设置有效长度，无额外填充开销；
-            /// 对于 [`HeapBuffer`]，当 `len > N` 时会在堆分配前立即返回错误。
+            /// 对于 `HeapBuffer`，当 `len > N` 时会在堆分配前立即返回错误。
             ///
             /// # Examples
             ///
