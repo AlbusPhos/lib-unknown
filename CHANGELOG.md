@@ -39,6 +39,9 @@
 
 - 门面 `protect-detect-*` 特性补充转发门面 `alloc`；`rand-core` 补充包含 `rand-splitmix64`；根 README 默认启用列同步修正（`rand-splitmix64`、`hide-lazy`）。
 ### Fixed
+- `lib-unknown-lock`：重做 `blocking::OnceLock` 的等待机制（`phase: Mutex + Condvar`），修复初始化 panic 时并发 `wait()` 永久阻塞的问题；`wait()` 在 `try_call_once` 返回 `Err` 后仍继续阻塞，直到某次成功初始化或中毒 panic。
+- `lib-unknown-seed`：aarch64 TRNG 改为仅在编译期 `target_feature = "rand"` 时启用，移除无 `HWCAP_CPUID` 校验的 EL0 `ID_AA64ISAR0_EL1` 运行时探测（未启用 `+rand` 时 `trng()` 返回 `None`，避免旧内核/裸机 SIGILL）。
+- `lib-unknown-rand`：`RngCore::next_u32` 默认改取 `next_u64` 高 32 位、`Random for bool` 使用高位；浮点区间采样对非有限边界断言并对舍入越界重采样/夹取，修复边界偏置与 NaN。
 - `lib-unknown-errors` 新增 `ErrType::CounterOverflow { initial, blocks }` 与 `ErrType::LimitExceeded { limit, actual }` 变体（枚举已 `#[non_exhaustive]`）。
 - `lib-unknown-crypto`：ChaCha20 与 AAC2612181/AAC2612182 改为严格密钥/nonce 长度校验（长度不符返回 `InvalidKeyLength`，不再静默补零或截断，属 **[BREAKING]**）；ChaCha20 预检查块计数器并返回 `CounterOverflow`（消除 `u32` 回绕导致的密钥流重用）；AAC2612182 nonce 相关算术改为 `u64` wrapping 运算修复 debug 溢出 panic；ChaCha20/AAC 临时密钥与状态缓冲改用 volatile 清零。
 - `lib-unknown-types`：`volatile_zero` 所有分支统一为 volatile 写入（原分支 1/5 使用非 volatile `write_bytes`，存在被 DSE 消除风险）；`StackCStr/HeapCStr::from_raw_parts_mut` 在 `N == 0` 时先清零源缓冲并返回 `CapacityExceeded` 而非 panic；`from_raw_parts_mut` 的 `# Safety` 补充 `len <= isize::MAX` 与初始化要求。

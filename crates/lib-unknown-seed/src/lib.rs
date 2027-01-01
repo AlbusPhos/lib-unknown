@@ -607,51 +607,17 @@ fn x86_trng() -> Option<u64> {
 
 #[cfg(target_arch = "aarch64")]
 fn aarch64_trng() -> Option<u64> {
-    fn has_feat_rng() -> bool {
-        #[cfg(target_feature = "rand")]
-        {
-            true
-        }
-        #[cfg(not(target_feature = "rand"))]
-        {
-            // Linux / Android 内核在 EL0 下会捕获并安全模拟 ID_AA64ISAR0_EL1 读取
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            {
-                use core::sync::atomic::AtomicU8;
-                static CAP: AtomicU8 = AtomicU8::new(0);
-                let mut cap = CAP.load(Ordering::Relaxed);
-                if cap == 0 {
-                    let isar0: u64;
-                    // SAFETY: Linux/Android 内核为 EL0 模拟读取处理器特性寄存器。
-                    unsafe {
-                        core::arch::asm!(
-                        "mrs {}, id_aa64isar0_el1",
-                        out(reg) isar0,
-                        options(nomem, nostack, preserves_flags)
-                        );
-                    }
-                    // bits [63:60] 为 RNDR 字段，非 0 表示硬件支持 FEAT_RNG
-                    cap = if ((isar0 >> 60) & 0xF) != 0 { 2 } else { 1 };
-                    CAP.store(cap, Ordering::Relaxed);
-                }
-                cap == 2
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            {
-                false
-            }
-        }
-    }
-
-    if !has_feat_rng() {
+    // 仅在编译期启用 `+rand`（FEAT_RNG）时探测 RNDR；未启用时直接返回 None，
+    // 避免在未提供 HWCAP_CPUID 的内核/裸机上读取 ID 寄存器触发 SIGILL。
+    if !cfg!(target_feature = "rand") {
         return None;
     }
 
     for _ in 0..10 {
         let val: u64;
         let ok: u64;
-        // SAFETY: 使用系统寄存器编码 s3_3_c2_c4_0 (RNDR) 避免编译期强制要求 `+rand`；
-        // 成功时 PSTATE.Z=0，失败时 Z=1，注意不可标注 `preserves_flags`。
+        // SAFETY: 仅当编译期启用 `+rand` 时执行；RNDR 成功时 PSTATE.Z=0、
+        // 失败时 Z=1，注意不可标注 `preserves_flags`。
         unsafe {
             core::arch::asm!(
             "mrs {val}, s3_3_c2_c4_0",

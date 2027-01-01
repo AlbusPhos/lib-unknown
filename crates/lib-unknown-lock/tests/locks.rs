@@ -61,6 +61,92 @@ fn once_lock_set_publishes_value_once() {
 }
 
 #[test]
+fn once_lock_wait_wakes_and_panics_after_initializer_panic() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let cell = Arc::new(OnceLock::new());
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+
+    let initializer = {
+        let cell = Arc::clone(&cell);
+        thread::spawn(move || {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let _ = cell.call_once(|| -> u32 {
+                    started_tx.send(()).expect("signal start");
+                    release_rx.recv().expect("wait for release");
+                    panic!("intentional panic");
+                });
+            }));
+        })
+    };
+
+    started_rx.recv().expect("initializer should start");
+
+    let (done_tx, done_rx) = mpsc::channel::<bool>();
+    let waiter = {
+        let cell = Arc::clone(&cell);
+        thread::spawn(move || {
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                let _ = cell.wait();
+            }))
+            .is_err();
+            let _ = done_tx.send(panicked);
+        })
+    };
+
+    // 让 waiter 进入 wait() 后再让初始化 panic。
+    thread::sleep(Duration::from_millis(50));
+    release_tx.send(()).expect("release initializer");
+    initializer.join().expect("initializer thread");
+
+    let panicked = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("wait() must wake and return/panic after initializer panic, not hang");
+    assert!(panicked, "wait() must panic on poisoned OnceLock");
+    waiter.join().expect("waiter thread");
+}
+
+#[test]
+fn once_lock_wait_keeps_waiting_after_try_call_once_error() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let cell = Arc::new(OnceLock::new());
+    let failed: Result<&u32, &str> = cell.try_call_once(|| Err("nope"));
+    assert_eq!(failed, Err("nope"));
+
+    let (done_tx, done_rx) = mpsc::channel::<u32>();
+    let waiter = {
+        let cell = Arc::clone(&cell);
+        thread::spawn(move || {
+            let value = *cell.wait();
+            let _ = done_tx.send(value);
+        })
+    };
+
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        done_rx.try_recv().is_err(),
+        "wait() must keep blocking after Err return from try_call_once"
+    );
+
+    let cell2 = Arc::clone(&cell);
+    thread::spawn(move || {
+        let _ = cell2.call_once(|| 99u32);
+    })
+    .join()
+    .expect("successful initializer");
+
+    let value = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("wait() must wake after successful initialization");
+    assert_eq!(value, 99);
+    waiter.join().expect("waiter thread");
+}
+
+#[test]
 fn once_lock_set_does_not_wait_for_running_initializer() {
     use std::sync::mpsc;
 

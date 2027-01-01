@@ -86,10 +86,11 @@ pub trait RngCore: From<u128> {
         self.reseed_from(seed.into_seed128());
     }
 
-    /// 生成下一个 32 位随机数（默认截取 [`next_u64`](Self::next_u64) 的低 32 位）。
+    /// 生成下一个 32 位随机数（默认取 [`next_u64`](Self::next_u64) 的高 32 位，
+    /// 避免 xoshiro/xoroshiro 等生成器低位统计弱性影响 8/16/32 位采样）。
     #[inline(always)]
     fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
+        (self.next_u64() >> 32) as u32
     }
 
     /// 生成下一个 128 位随机数（高 64 位来自第一次 [`next_u64`](Self::next_u64)）。
@@ -153,7 +154,8 @@ pub trait Rng: RngCore {
     ///
     /// - 当整数区间为空（`Range` 满足 `start >= end`，`RangeInclusive` 满足
     ///   `start > end`），或浮点区间不满足 `start < end`（`RangeInclusive` 为
-    ///   `start <= end`）时 panic。
+    ///   `start <= end`）时 panic；
+    /// - 浮点区间包含 `NaN` 或无穷大时 panic。
     fn random_range<R: SampleRange>(&mut self, range: R) -> R::Output {
         range.sample(self)
     }
@@ -339,7 +341,7 @@ impl Random for isize {
 impl Random for bool {
     #[poly(inline = 0.9)]
     fn random<R: RngCore>(rng: &mut R) -> Self {
-        (rng.next_u32() & 1) == 1
+        (rng.next_u32() >> 31) != 0
     }
 }
 
@@ -654,13 +656,21 @@ macro_rules! impl_sample_range_float {
                 )]
                 fn sample<R: RngCore>(self, rng: &mut R) -> $t {
                     assert!(self.start < self.end, "Invalid range: start must be less than end");
-                    let r = <$t as Random>::random(rng);
-                    let val = (1.0 - r) * self.start + r * self.end;
-                    // 防止浮点舍入导致结果等于右开边界 self.end
-                    if val >= self.end {
-                        self.start
-                    } else {
-                        val
+                    assert!(
+                        self.start.is_finite() && self.end.is_finite(),
+                        "range bounds must be finite"
+                    );
+                    let span = self.end - self.start;
+                    loop {
+                        let r = <$t as Random>::random(rng);
+                        let val = if span.is_finite() {
+                            self.start + span * r
+                        } else {
+                            (1.0 - r) * self.start + r * self.end
+                        };
+                        if val.is_finite() && val < self.end {
+                            return val;
+                        }
                     }
                 }
             }
@@ -670,11 +680,25 @@ macro_rules! impl_sample_range_float {
                 fn sample<R: RngCore>(self, rng: &mut R) -> $t {
                     let (start, end) = (*self.start(), *self.end());
                     assert!(start <= end, "Invalid range: start must be less than or equal to end");
+                    assert!(
+                        start.is_finite() && end.is_finite(),
+                        "range bounds must be finite"
+                    );
                     if start == end {
                         return start;
                     }
+                    let span = end - start;
                     let r = <$t as Random>::random(rng);
-                    (1.0 - r) * start + r * end
+                    let val = if span.is_finite() {
+                        start + span * r
+                    } else {
+                        (1.0 - r) * start + r * end
+                    };
+                    if val.is_finite() {
+                        val.clamp(start, end)
+                    } else {
+                        start
+                    }
                 }
             }
         )*
@@ -1108,6 +1132,61 @@ mod tests {
         for _ in 0..20_000 {
             let v = rng.random_range(start..=end);
             assert!(v >= start && v <= end);
+        }
+    }
+
+    struct OneShot(u64);
+
+    impl From<u128> for OneShot {
+        fn from(seed: u128) -> Self {
+            Self(seed as u64)
+        }
+    }
+
+    impl RngCore for OneShot {
+        fn next_u64(&mut self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn next_u32_and_bool_use_high_bits() {
+        let mut rng = OneShot(0x1122_3344_5566_7788);
+        assert_eq!(rng.next_u32(), 0x1122_3344);
+        let mut rng = OneShot(1u64 << 63);
+        assert!(<bool as Random>::random(&mut rng));
+        let mut rng = OneShot(1u64 << 31);
+        assert!(!<bool as Random>::random(&mut rng));
+    }
+
+    #[test]
+    #[should_panic(expected = "finite")]
+    fn float_range_infinite_bound_panics() {
+        let mut rng = fixed(1);
+        let _: f64 = rng.random_range(0.0f64..f64::INFINITY);
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid range")]
+    fn float_range_nan_bound_panics() {
+        let mut rng = fixed(1);
+        let _: f32 = rng.random_range(0.0f32..=f32::NAN);
+    }
+
+    #[test]
+    fn float_range_tiny_and_inclusive_bounds() {
+        let mut rng = fixed(7);
+        let start = 1.0f64;
+        let end = f64::from_bits(start.to_bits() + 1);
+        for _ in 0..1000 {
+            let v = rng.random_range(start..end);
+            assert!(v >= start && v < end);
+            let v = rng.random_range(start..=end);
+            assert!(v >= start && v <= end);
+        }
+        for _ in 0..1000 {
+            let v: f32 = rng.random_range(-f32::MAX..=f32::MAX);
+            assert!(v.is_finite());
         }
     }
 

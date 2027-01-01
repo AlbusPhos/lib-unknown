@@ -10,12 +10,22 @@ use std::sync;
 
 /// 复用 [`std::sync::OnceLock`] 的一次性初始化容器。
 ///
-/// 额外的 `init_lock` 用于给 `try_call_once` 提供与 `no_std` 版本一致的中毒语义：
-/// 初始化闭包发生 panic 后，后续慢路径调用会直接 panic，而不是重新执行初始化。
+/// 额外的 `phase` 互斥锁 + 条件变量用于提供与 `no_std` 版本一致的中毒与等待语义：
+/// 初始化闭包发生 panic 后，后续调用会 panic；`wait()` 会阻塞直到初始化成功
+/// （返回引用）或初始化 panic 导致中毒（panic）。
 pub struct OnceLock<T> {
     inner: sync::OnceLock<T>,
-    init_lock: sync::Mutex<()>,
+    phase: sync::Mutex<Phase>,
+    ready: sync::Condvar,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Uninit,
+    Done,
+}
+
+const POISONED_MSG: &str = "OnceLock previously poisoned by a panicked initializer";
 
 impl<T> OnceLock<T> {
     /// 创建一个未初始化的 `OnceLock`，可在 const 上下文使用。
@@ -23,7 +33,8 @@ impl<T> OnceLock<T> {
     pub const fn new() -> Self {
         Self {
             inner: sync::OnceLock::new(),
-            init_lock: sync::Mutex::new(()),
+            phase: sync::Mutex::new(Phase::Uninit),
+            ready: sync::Condvar::new(),
         }
     }
 
@@ -35,7 +46,8 @@ impl<T> OnceLock<T> {
     pub fn with_value(value: T) -> Self {
         Self {
             inner: sync::OnceLock::from(value),
-            init_lock: sync::Mutex::new(()),
+            phase: sync::Mutex::new(Phase::Done),
+            ready: sync::Condvar::new(),
         }
     }
 
@@ -83,10 +95,12 @@ impl<T> OnceLock<T> {
     where
         F: FnOnce() -> Result<T, E>,
     {
-        let _guard = match self.init_lock.lock() {
-            Ok(guard) => guard,
-            Err(_) => panic!("OnceLock previously poisoned by a panicked initializer"),
-        };
+        // 初始化期间持有 `phase` 锁：其他线程阻塞于此；若 `f` panic，
+        // 锁在展开时被标记中毒，等待者随之 panic（不会永久阻塞）。
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(|_| panic!("{POISONED_MSG}"));
 
         if let Some(v) = self.inner.get() {
             return Ok(v);
@@ -94,6 +108,8 @@ impl<T> OnceLock<T> {
 
         let value = f()?;
         let _ = self.inner.set(value);
+        *phase = Phase::Done;
+        self.ready.notify_all();
         match self.inner.get() {
             Some(v) => Ok(v),
             None => unreachable!("OnceLock::set must succeed under the exclusive init lock"),
@@ -117,15 +133,16 @@ impl<T> OnceLock<T> {
     /// [`OnceLock::call_once`] 保持一致。
     #[poly(inline = 0.85)]
     pub fn set(&self, value: T) -> Result<(), T> {
-        let guard = match self.init_lock.try_lock() {
+        let mut phase = match self.phase.try_lock() {
             Ok(guard) => guard,
-            Err(sync::TryLockError::Poisoned(_)) => {
-                panic!("OnceLock previously poisoned by a panicked initializer")
-            }
+            Err(sync::TryLockError::Poisoned(_)) => panic!("{POISONED_MSG}"),
             Err(sync::TryLockError::WouldBlock) => return Err(value),
         };
         let result = self.inner.set(value);
-        drop(guard);
+        if result.is_ok() {
+            *phase = Phase::Done;
+            self.ready.notify_all();
+        }
         result
     }
 
@@ -143,19 +160,39 @@ impl<T> OnceLock<T> {
 
     /// 阻塞当前线程直到初始化完成并返回引用。
     ///
-    /// 注意：如果从未有线程调用 `call_once`，本函数会永远阻塞。
+    /// 若初始化尚未开始（或仅调用过返回 `Err` 的 `try_call_once`），本函数会持续
+    /// 阻塞直到后续某次初始化成功或发生 panic 中毒。
     ///
     /// # Panics
-    /// 若初始化过程 panic 过，本函数会 panic。
+    /// 若初始化过程 panic 过（中毒状态），本函数会 panic。
     #[poly(inline = 0.85)]
     pub fn wait(&self) -> &T {
         if let Some(v) = self.inner.get() {
             return v;
         }
-        if self.init_lock.is_poisoned() {
-            panic!("OnceLock previously poisoned by a panicked initializer");
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(|_| panic!("{POISONED_MSG}"));
+        loop {
+            if let Some(v) = self.inner.get() {
+                return v;
+            }
+            match *phase {
+                Phase::Done => {
+                    return self
+                        .inner
+                        .get()
+                        .expect("OnceLock phase Done implies initialized value");
+                }
+                Phase::Uninit => {
+                    phase = self
+                        .ready
+                        .wait(phase)
+                        .unwrap_or_else(|_| panic!("{POISONED_MSG}"));
+                }
+            }
         }
-        self.inner.wait()
     }
 
     /// 是否已完成初始化。
@@ -189,5 +226,11 @@ impl<T: fmt::Debug> fmt::Debug for OnceLock<T> {
     #[poly(inline = 0.85)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.inner, f)
+    }
+}
+
+impl<T> From<OnceLock<T>> for Option<T> {
+    fn from(lock: OnceLock<T>) -> Self {
+        lock.into_inner()
     }
 }
