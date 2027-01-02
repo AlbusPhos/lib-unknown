@@ -1,6 +1,6 @@
 # lib-unknown-crypto
 
-> **密钥/Nonce 长度**：ChaCha20 与 AAC2612181/AAC2612182 使用严格长度校验（密钥/nonce 长度不符返回 `InvalidKeyLength`，不再补零或截断）；ChaCha20 块计数器超限返回 `CounterOverflow`。`AAC2612182` 亦提供 64 字节块密码原语。
+> **密钥/Nonce 长度**：ChaCha20 使用严格长度校验（密钥/nonce 长度不符返回 `InvalidKeyLength`，不补零或截断）；AAC2612181/AAC2612182 使用宽松模式（密钥不足时高位补 `0`，超出时截断）；ChaCha20 块计数器超限返回 `CounterOverflow`。`AAC2612182` 亦提供 64 字节块密码原语。
 
 > **ChaCha20, AAC2612181 obfuscation ciphers and cryptographic primitives for lib-unknown.**
 

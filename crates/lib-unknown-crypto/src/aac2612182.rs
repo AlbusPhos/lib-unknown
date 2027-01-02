@@ -330,12 +330,12 @@ impl<const N: usize> Aac2612182<N> {
 /// # Errors
 ///
 /// - 当 `pkcs7_pad` 的填充规则被违反或 `dest` 容量不足时，透传对应的错误变体；
-/// - `key` 字节长度与 32 不匹配时返回 [`ErrType::InvalidKeyLength`]。
+/// - `key` 采用宽松模式转换（不足 32 字节时高位补 `0`，超出时截断），不会因长度不符返回 [`ErrType::InvalidKeyLength`]。
 #[poly(inline = 0.6)]
 pub fn aac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
 
-    let mut k = key.into_key(false)?;
+    let mut k = key.into_key(true)?;
     let total_len = pkcs7_pad(src, dest, BLK_SZ)?;
 
     let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
@@ -367,7 +367,7 @@ pub fn aac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -
 ///   [`ErrType::UnalignedByteLength`]；
 /// - 当末块 PKCS#7 填充非法时返回 [`ErrType::InvalidEncoding`]；
 /// - 当 `dest` 容量不足时返回 [`ErrType::BufferTooSmall`]；
-/// - `key` 字节长度与 32 不匹配时返回 [`ErrType::InvalidKeyLength`]。
+/// - `key` 采用宽松模式转换（不足 32 字节时高位补 `0`，超出时截断），不会因长度不符返回 [`ErrType::InvalidKeyLength`]。
 #[poly(inline = 0.2)]
 pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) -> Result<usize> {
     const BLK_SZ: usize = 64;
@@ -399,7 +399,7 @@ pub fn iaac2612182<K: Key<32>>(src: &[u8], dest: &mut [u8], key: K, nonce: u64) 
         }
     );
 
-    let mut k = key.into_key(false)?;
+    let mut k = key.into_key(true)?;
     let mut st: Aac2612182<4> = Aac2612182::new(&k, nonce);
     volatile_wipe_u8(&mut k);
 
@@ -549,36 +549,50 @@ mod tests {
     }
 
     #[test]
-    fn test_aac2612182_strict_key_length() {
+    fn test_aac2612182_lenient_key_length() {
         let pt = [0x55u8; 64];
-        let mut ct = [0u8; 128];
+        let nonce = 1;
 
-        let short = aac2612182(&pt, &mut ct, [0u8; 16], 1).unwrap_err();
-        assert!(matches!(
-            short.err_type(),
-            ErrType::InvalidKeyLength {
-                expected: 32,
-                actual: 16
-            }
-        ));
+        let mut ct_ref = [0u8; 128];
+        let len_ref = aac2612182(&pt, &mut ct_ref, [0u8; 32], nonce).unwrap();
 
-        let long = aac2612182(&pt, &mut ct, [0u8; 64], 1).unwrap_err();
-        assert!(matches!(
-            long.err_type(),
-            ErrType::InvalidKeyLength {
-                expected: 32,
-                actual: 64
-            }
-        ));
+        // 短密钥：高位补 0，等价于显式 32 字节零密钥。
+        let mut ct_short = [0u8; 128];
+        let len_short = aac2612182(&pt, &mut ct_short, [0u8; 16], nonce).unwrap();
+        assert_eq!(len_short, len_ref);
+        assert_eq!(ct_short[..len_short], ct_ref[..len_ref]);
 
-        let int_key = aac2612182(&pt, &mut ct, 0x1122_3344_5566_7788u64, 1).unwrap_err();
-        assert!(matches!(
-            int_key.err_type(),
-            ErrType::InvalidKeyLength {
-                expected: 32,
-                actual: 8
-            }
-        ));
+        // 短的非零密钥：补 0 后等价于前 16 字节相同、其余为 0 的 32 字节密钥。
+        let short_key = [0xA5u8; 16];
+        let mut padded_key = [0u8; 32];
+        padded_key[..16].copy_from_slice(&short_key);
+        let mut ct_ref2 = [0u8; 128];
+        let len_ref2 = aac2612182(&pt, &mut ct_ref2, padded_key, nonce).unwrap();
+        let mut ct_short2 = [0u8; 128];
+        let len_short2 = aac2612182(&pt, &mut ct_short2, short_key, nonce).unwrap();
+        assert_eq!(len_short2, len_ref2);
+        assert_eq!(ct_short2[..len_short2], ct_ref2[..len_ref2]);
+
+        // 长密钥：截断为前 32 字节。
+        let long_key = [0x3Cu8; 64];
+        let truncated_key = [0x3Cu8; 32];
+        let mut ct_ref3 = [0u8; 128];
+        let len_ref3 = aac2612182(&pt, &mut ct_ref3, truncated_key, nonce).unwrap();
+        let mut ct_long = [0u8; 128];
+        let len_long = aac2612182(&pt, &mut ct_long, long_key, nonce).unwrap();
+        assert_eq!(len_long, len_ref3);
+        assert_eq!(ct_long[..len_long], ct_ref3[..len_ref3]);
+
+        // 整数密钥：按小端展开为 8 字节后补 0。
+        let int_key = 0x1122_3344_5566_7788u64;
+        let mut canonical_int_key = [0u8; 32];
+        canonical_int_key[..8].copy_from_slice(&int_key.to_le_bytes());
+        let mut ct_ref4 = [0u8; 128];
+        let len_ref4 = aac2612182(&pt, &mut ct_ref4, canonical_int_key, nonce).unwrap();
+        let mut ct_int = [0u8; 128];
+        let len_int = aac2612182(&pt, &mut ct_int, int_key, nonce).unwrap();
+        assert_eq!(len_int, len_ref4);
+        assert_eq!(ct_int[..len_int], ct_ref4[..len_ref4]);
     }
 
     #[test]

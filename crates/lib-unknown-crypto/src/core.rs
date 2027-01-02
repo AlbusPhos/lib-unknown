@@ -159,7 +159,8 @@ pub trait Key<const N: usize>: Sized {
     ///
     /// - `lenient = false`（严格模式）：要求源类型的字节宽度必须严格等于 `N`，否则返回 [`ErrType::InvalidKeyLength`]。
     /// - `lenient = true`（宽松模式）：允许字节宽度不匹配；不足 `N` 字节时在高位补 `0`，超出 `N` 字节时截断。
-    ///   crate 内的 ChaCha20 与 AAC 封装均使用严格模式（`lenient = false`），长度不符会返回错误。
+    ///   crate 内的 ChaCha20 封装使用严格模式（`lenient = false`），长度不符会返回错误；
+    ///   AAC2612181 / AAC2612182 封装使用宽松模式（`lenient = true`），长度不符时补零或截断。
     ///
     /// 整数类型统一使用小端编码；其中 `usize` 固定零扩展为 `u64`、`isize`
     /// 固定符号扩展为 `i64` 后再编码，确保同一数值在 32/64 位平台产生一致密钥。

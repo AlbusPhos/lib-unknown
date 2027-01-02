@@ -120,7 +120,7 @@ fn ir8(
 /// - 仅当 `key` 转换为 `Key<16>` 失败时返回错误；本实现以宽松模式转换，实际不会触发。
 #[poly(inline = 0.85)]
 pub fn aac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
     let mut p = DYB::new(gen_p((key ^ key >> 64) as u64));
@@ -141,7 +141,7 @@ pub fn aac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) 
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
 pub fn iaac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
     let mut p = DYB::new(gen_p((key ^ key >> 64) as u64));
@@ -162,7 +162,7 @@ pub fn iaac2612181_no_s<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8)
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
 pub fn aac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
@@ -182,7 +182,7 @@ pub fn aac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8)
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.85)]
 pub fn iaac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
@@ -202,7 +202,7 @@ pub fn iaac2612181_no_ps<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.6)]
 pub fn aac2612181<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
@@ -228,7 +228,7 @@ pub fn aac2612181<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Re
 /// - 仅当 `key` 转换失败时返回错误；宽松模式下不会触发。
 #[poly(inline = 0.6)]
 pub fn iaac2612181<K: Key<16>, D: AsMut<[u8]>>(mut data: D, key: K, iv: u8) -> Result<()> {
-    let key = u128::from_le_bytes(key.into_key(false)?);
+    let key = u128::from_le_bytes(key.into_key(true)?);
     let data = data.as_mut();
     let mut prev = iv;
 
@@ -289,6 +289,36 @@ mod tests {
         assert_ne!(buffer_no_ps, original);
         iaac2612181_no_ps(&mut buffer_no_ps, key, iv).unwrap();
         assert_eq!(buffer_no_ps, original);
+    }
+
+    #[test]
+    fn test_lenient_key_padding_and_truncation() {
+        let iv = 0x5A;
+        let original = [1u8, 2, 3, 4, 5, 6, 7, 8];
+
+        // 短密钥：高位补 0，等价于显式 16 字节密钥。
+        let short_key = [0xA5u8; 8];
+        let mut padded_key = [0u8; 16];
+        padded_key[..8].copy_from_slice(&short_key);
+
+        let mut buf_short = original;
+        let mut buf_padded = original;
+        aac2612181(&mut buf_short, short_key, iv).unwrap();
+        aac2612181(&mut buf_padded, padded_key, iv).unwrap();
+        assert_eq!(buf_short, buf_padded);
+
+        // 长密钥：截断为前 16 字节。
+        let long_key = [0x3Cu8; 24];
+        let truncated_key = [0x3Cu8; 16];
+        let mut buf_long = original;
+        let mut buf_truncated = original;
+        aac2612181(&mut buf_long, long_key, iv).unwrap();
+        aac2612181(&mut buf_truncated, truncated_key, iv).unwrap();
+        assert_eq!(buf_long, buf_truncated);
+
+        // 宽松密钥仍可正常解密还原。
+        iaac2612181(&mut buf_short, &short_key[..], iv).unwrap();
+        assert_eq!(buf_short, original);
     }
 
     #[test]
