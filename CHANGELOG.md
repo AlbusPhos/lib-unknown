@@ -10,6 +10,11 @@
 
 
 ---
+## [0.10.5] - 2027-01-02
+
+### Fixed
+- `lib-unknown-compiletest`：修复 Windows 下动态测试工程链接路径超过 `MAX_PATH` 导致 MSVC `link.exe` LNK1104 失败：`id` 改为 base36 编码压缩长度，名称标签经 `sanitize_project_name` 过滤并截断到最多 16 个字符，工程目录仍与工程名一致（保留名称标签以便查阅生成的临时项目代码）。
+
 ## [0.10.3] - 2027-01-02
 
 ### Fixed
@@ -624,7 +629,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.5...HEAD
+[0.10.5]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.5...v0.10.3
 [0.10.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.3...v0.10.2
 [0.10.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.2...v0.10.1
 [0.10.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...v0.10.0

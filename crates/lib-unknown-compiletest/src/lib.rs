@@ -20,12 +20,29 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lib_unknown_errors::{ErrType, Result, bail, err};
 
+/// 名称标签允许保留的最大 ASCII 字符数（避免 Windows 长路径问题）。
+const MAX_TAG_LEN: usize = 16;
+
 /// 获取动态测试的根目录 `target/dyn_tests`。
 fn base_dyn_tests_dir() -> PathBuf {
     std::env::current_dir()
         .unwrap()
         .join("target")
         .join("dyn_tests")
+}
+
+/// 将无符号整数编码为小写 base36 字符串（用于压缩临时工程 id 长度）。
+fn encode_base36(mut value: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return "0".to_string();
+    }
+    let mut buf = Vec::with_capacity(26);
+    while value > 0 {
+        buf.push(DIGITS[(value % 36) as usize] as char);
+        value /= 36;
+    }
+    buf.iter().rev().collect()
 }
 
 /// 单次动态测试的结果，`Display` 输出彩色摘要（超长输出自动截断）。
@@ -596,20 +613,22 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// 过滤工程名片段：仅保留 ASCII 大小写字母、数字与连字符 `-`，结果为空时返回 `None`。
+    /// 过滤工程名片段：仅保留 ASCII 大小写字母、数字与连字符 `-`，并截断到最多 [`MAX_TAG_LEN`] 个字符；结果为空时返回 `None`。
     fn sanitize_project_name(name: Option<&str>) -> Option<String> {
         name.map(|raw| {
             raw.chars()
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .take(MAX_TAG_LEN)
                 .collect::<String>()
         })
         .filter(|filtered| !filtered.is_empty())
     }
 
-    /// 在 `target/dyn_tests` 下创建以纳秒时间戳 + 随机数命名的临时工程并同步文件。
+    /// 在 `target/dyn_tests` 下创建以 base36 编码的纳秒时间戳 + 进程 ID + 计数器命名的临时工程并同步文件。
     ///
-    /// `name` 经过滤后写入工程名：仅保留 ASCII 大小写字母、数字与连字符 `-`；
-    /// 过滤后为空或传入 `None` 时工程名为 `test_{id}`，否则为 `test_{name}_{id}`；临时工程目录使用完整工程名。
+    /// `name` 经过滤后写入工程名：仅保留 ASCII 大小写字母、数字与连字符 `-`，最多保留
+    /// [`MAX_TAG_LEN`] 个字符；过滤后为空或传入 `None` 时工程名为 `test_{id}`，否则为
+    /// `test_{name}_{id}`。临时工程目录与工程名一致（`target/dyn_tests/<工程名>`），便于查阅生成的临时工程代码。
     ///
     /// # Examples
     ///
@@ -629,12 +648,14 @@ impl Runner {
         let c = C.fetch_add(1, Ordering::Relaxed);
         let id = format!(
             "{}_{}_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            std::process::id(),
-            c
+            encode_base36(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos() as u64
+            ),
+            encode_base36(u64::from(std::process::id())),
+            encode_base36(c as u64)
         );
         let project_name = match Self::sanitize_project_name(name) {
             Some(filtered) => format!("test_{}_{}", filtered, id),
@@ -1396,16 +1417,23 @@ mod tests {
         assert_eq!(Runner::sanitize_project_name(Some("中文/测试")), None);
         assert_eq!(Runner::sanitize_project_name(Some("")), None);
         assert_eq!(Runner::sanitize_project_name(None), None);
+        let long = "a".repeat(super::MAX_TAG_LEN + 8);
+        assert_eq!(
+            Runner::sanitize_project_name(Some(&long)),
+            Some("a".repeat(super::MAX_TAG_LEN))
+        );
     }
 
     #[test]
     fn runner_project_name_and_dir_use_test_prefix() {
-        let runner = Runner::new("fn main() {}", "", Some("sample"));
+        let mut runner = Runner::new("fn main() {}", "", Some("sample"));
+        runner.auto_cleanup(true);
         let name = &runner.project_name;
         assert!(name.starts_with("test_sample_"), "unexpected name: {name}");
         assert_eq!(runner.dir, super::base_dyn_tests_dir().join(name));
 
-        let unnamed = Runner::new("fn main() {}", "", None);
+        let mut unnamed = Runner::new("fn main() {}", "", None);
+        unnamed.auto_cleanup(true);
         assert!(
             unnamed.project_name.starts_with("test_"),
             "unexpected name: {}",
@@ -1414,6 +1442,25 @@ mod tests {
         assert_eq!(
             unnamed.dir,
             super::base_dyn_tests_dir().join(&unnamed.project_name)
+        );
+
+        let long = "x".repeat(super::MAX_TAG_LEN * 4);
+        let mut bounded = Runner::new("fn main() {}", "", Some(&long));
+        bounded.auto_cleanup(true);
+        let expected_prefix = format!("test_{}_", "x".repeat(super::MAX_TAG_LEN));
+        assert!(
+            bounded.project_name.starts_with(&expected_prefix),
+            "名称标签未截断：{}",
+            bounded.project_name
+        );
+        assert_eq!(
+            bounded.dir,
+            super::base_dyn_tests_dir().join(&bounded.project_name)
+        );
+        assert!(
+            bounded.project_name.len() <= 5 + super::MAX_TAG_LEN + 1 + 32,
+            "工程名过长：{}",
+            bounded.project_name
         );
     }
 
