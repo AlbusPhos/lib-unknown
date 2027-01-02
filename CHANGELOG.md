@@ -10,7 +10,7 @@
 
 
 ---
-## [Unreleased]
+## [0.10.1] - 2027-01-02
 
 ### Added
 - `lib-unknown-hide` 新增 `hide-xref` 特性（门面同名转发，默认关闭）：提供静态单切片 xref 阻断模块 `xref` 与宏 `xref_str!` / `xref_array!`；不编码或改写原始字节，通过每调用点 `const_random!` 种子、ARX 雪崩混合偏移、三层 `LazyLock` 初始化链及 128 位 Feistel 指针编码隐藏静态引用与使用点，返回原始 `&'static str` / `&'static [T]`。
@@ -614,7 +614,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...v0.10.0
 [0.10.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.8.1...v0.9.0
