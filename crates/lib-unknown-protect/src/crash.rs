@@ -38,7 +38,10 @@ fn trap(x: u64) {
                     any(target_arch = "x86", target_arch = "x86_64")
                 ))]
                 asm!("int 0x29", in("ecx") 7u32, options(noreturn));
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                #[cfg(all(
+                    not(target_os = "windows"),
+                    any(target_arch = "x86", target_arch = "x86_64")
+                ))]
                 asm!("ud2", options(noreturn));
 
                 #[cfg(target_arch = "aarch64")]

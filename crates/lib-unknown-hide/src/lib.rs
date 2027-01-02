@@ -5,6 +5,10 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
+#[cfg(feature = "hide-xref")]
+/// 静态单切片 xref 阻断原语与宏（`xref_str!` / `xref_array!`）。
+pub mod xref;
+
 #[cfg(test)]
 extern crate std;
 

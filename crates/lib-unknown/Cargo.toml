@@ -55,6 +55,7 @@ alloc = [
 ]
 
 hide-lazy = ["lib-unknown-hide/hide-lazy"]
+hide-xref = ["lib-unknown-hide/hide-xref"]
 lock = ["dep:lib-unknown-lock", "hide-lazy"]
 opaque = ["dep:lib-unknown-opaque"]
 protect-detect-dbg = ["alloc", "dep:lib-unknown-protect", "lib-unknown-protect/protect-detect-dbg"]

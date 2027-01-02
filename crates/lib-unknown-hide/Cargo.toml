@@ -20,6 +20,11 @@ lib-unknown-lock = { workspace = true, optional = true }
 [features]
 default = []
 hide-lazy = ["dep:lib-unknown-lock"]
+hide-xref = ["hide-lazy"]
+
+[[example]]
+name = "demo"
+required-features = ["hide-xref"]
 
 [package.metadata.docs.rs]
 all-features = true

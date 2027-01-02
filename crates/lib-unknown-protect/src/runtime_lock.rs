@@ -432,8 +432,9 @@ fn phase_chain_ok(step: u64, cur: &Frame, rec: &Frame) -> bool {
 
 /// 周期随机检测的调度状态。
 ///
-/// `countdown` 为距离下一次完整检测剩余的快速检查次数；为 0 时当前调用执行完整检测，
-/// 并在成功后用随机区间重新装载（区间均值等于调用方给出的 `cycle`）。
+/// 共享状态不保存按某个 `cycle` 预先计算的倒计时：`seq` 为全局调用序号（从 1 开始），
+/// `last_hit` 为上次命中完整检测时的调用序号（0 表示尚未命中）。每次调用由
+/// `(seed, last_hit)` 派生与 `cycle` 无关的随机数，再由当前调用点的 `cycle` 映射出阈值。
 #[cfg(any(
     feature = "protect-detect-dbg",
     feature = "protect-detect-sandbox",
@@ -441,8 +442,8 @@ fn phase_chain_ok(step: u64, cur: &Frame, rec: &Frame) -> bool {
     feature = "protect-detect-hook"
 ))]
 struct PeriodicSchedule {
-    countdown: AtomicU64,
     seq: AtomicU64,
+    last_hit: AtomicU64,
 }
 
 #[cfg(any(
@@ -454,8 +455,8 @@ struct PeriodicSchedule {
 impl PeriodicSchedule {
     fn new() -> Self {
         Self {
-            countdown: AtomicU64::new(0),
-            seq: AtomicU64::new(0),
+            seq: AtomicU64::new(1),
+            last_hit: AtomicU64::new(0),
         }
     }
 }
@@ -775,10 +776,13 @@ impl RuntimeLock {
         })
     }
 
-    /// 判断当前调用是否应执行完整检测，并按随机区间重装倒计时。
+    /// 判断当前调用是否应执行完整检测。
     ///
-    /// 完整检测之间的快速检查次数在 `[0, 2 * (cycle - 1)]` 上均匀取值，
-    /// 因此相邻完整检测的平均间隔恰为 `cycle` 次调用，且最大间隔有界。
+    /// `cycle <= 1` 时恒命中且不推进调度状态；否则以全局调用序号与上次命中序号之差，
+    /// 对比由 `(seed, last_hit)` 派生的、与 `cycle` 无关的随机数映射出的阈值。
+    /// 阈值在 `[1, 2 * cycle - 1]` 上均匀取值，因此相邻完整检测的平均间隔为 `cycle`，
+    /// 最大间隔为 `2 * cycle - 1` 次调用（多个调用点共享同一调度状态时，任意调用点在
+    /// 自身至多 `2 * cycle - 1` 次调用内会观测到一次完整检测，全局节奏偏向较小 `cycle`）。
     #[cfg(any(
         feature = "protect-detect-dbg",
         feature = "protect-detect-sandbox",
@@ -786,42 +790,36 @@ impl RuntimeLock {
         feature = "protect-detect-hook"
     ))]
     fn periodic_is_due(&self, cycle: u64) -> bool {
-        let cycle = cycle.max(1);
+        if cycle <= 1 {
+            return true;
+        }
+
+        let cur_seq = self.periodic.0.seq.fetch_add(1, Ordering::Relaxed);
+        let max_gap = cycle.saturating_mul(2).saturating_sub(1);
+
         loop {
-            let remaining = self.periodic.0.countdown.load(Ordering::Relaxed);
-            if remaining != 0 {
-                if self
-                    .periodic
-                    .0
-                    .countdown
-                    .compare_exchange_weak(
-                        remaining,
-                        remaining - 1,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    )
-                    .is_ok()
-                {
+            let last = self.periodic.0.last_hit.load(Ordering::Relaxed);
+            if last != 0 {
+                let elapsed = cur_seq.saturating_sub(last);
+                if elapsed == 0 {
+                    // 并发下已有更大 seq 的线程触发了本轮完整检测。
                     return false;
                 }
-                continue;
+
+                let rand = mix64_2612183(
+                    self.seed() ^ last.wrapping_mul(ABSORB_K) ^ const_random!() ^ DOMAIN_PERIODIC,
+                );
+                let threshold = 1 + (((u128::from(rand) * u128::from(max_gap)) >> 64) as u64);
+                if elapsed < threshold {
+                    return false;
+                }
             }
 
-            let seq = self.periodic.0.seq.fetch_add(1, Ordering::Relaxed);
-            let mixed = mix64_2612183(
-                self.seed() ^ seq.wrapping_mul(ABSORB_K) ^ const_random!() ^ DOMAIN_PERIODIC,
-            );
-            let max_fast = cycle.saturating_sub(1).saturating_mul(2);
-            let fast = if max_fast == u64::MAX {
-                mixed
-            } else {
-                ((u128::from(mixed) * (u128::from(max_fast) + 1)) >> 64) as u64
-            };
             if self
                 .periodic
                 .0
-                .countdown
-                .compare_exchange(0, fast, Ordering::Relaxed, Ordering::Relaxed)
+                .last_hit
+                .compare_exchange_weak(last, cur_seq, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
             {
                 return true;
@@ -833,8 +831,11 @@ impl RuntimeLock {
     ///
     /// 以均值为 `cycle` 次调用的随机间隔执行一次 [`Self::advance_detect`]（完整探针检测并推进锁），
     /// 其余调用执行 [`Self::fast_check`]（仅校验锁状态）。相邻两次完整检测的间隔上限为
-    /// `2 * cycle - 1` 次调用，避免长时间跳过完整检测；`cycle == 0` 按 `1` 处理（每次调用都完整检测）。
+    /// `2 * cycle - 1` 次调用，避免长时间跳过完整检测；`cycle <= 1` 时每次调用都完整检测。
     /// 首次调用必定执行完整检测以完成 priming。返回 `false` 表示门禁未通过（fail-closed）。
+    ///
+    /// 同一把锁上的调度状态由所有调用点共享：不同 `cycle` 混用时，任一调用点在自身
+    /// 至多 `2 * cycle - 1` 次调用内会观测到一次完整检测，全局平均间隔偏向较小的 `cycle`。
     #[cfg(any(
         feature = "protect-detect-dbg",
         feature = "protect-detect-sandbox",
@@ -1156,6 +1157,59 @@ mod tests {
         for _ in 0..64 {
             assert!(lock.periodic_is_due(0));
         }
+    }
+
+    #[cfg(any(
+        feature = "protect-detect-dbg",
+        feature = "protect-detect-sandbox",
+        feature = "protect-detect-vm",
+        feature = "protect-detect-hook"
+    ))]
+    #[test]
+    fn periodic_small_cycle_not_starved_by_large_cycle() {
+        let lock = RuntimeLock::new(0x1234_5678_9ABC_DEF0);
+        assert!(lock.periodic_is_due(1000));
+        let mut triggered = false;
+        for _ in 0..(2 * 5 - 1) {
+            if lock.periodic_is_due(5) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "cycle=5 must hit within 2 * 5 - 1 calls");
+    }
+
+    #[cfg(any(
+        feature = "protect-detect-dbg",
+        feature = "protect-detect-sandbox",
+        feature = "protect-detect-vm",
+        feature = "protect-detect-hook"
+    ))]
+    #[test]
+    fn periodic_mixed_cycles_keep_per_site_bound() {
+        let lock = RuntimeLock::new(0x0FED_CBA9_8765_4321);
+        let mut pending_small = 0u64;
+        let mut pending_large = 0u64;
+        let mut triggers = 0u64;
+        for _ in 0..2_000 {
+            pending_small += 1;
+            pending_large += 1;
+            if lock.periodic_is_due(7) {
+                triggers += 1;
+                pending_small = 0;
+                pending_large = 0;
+            }
+            pending_small += 1;
+            pending_large += 1;
+            if lock.periodic_is_due(50) {
+                triggers += 1;
+                pending_small = 0;
+                pending_large = 0;
+            }
+            assert!(pending_small < 2 * 7, "cycle=7 starved: {pending_small}");
+            assert!(pending_large < 2 * 50, "cycle=50 starved: {pending_large}");
+        }
+        assert!(triggers > 0);
     }
 
     #[test]

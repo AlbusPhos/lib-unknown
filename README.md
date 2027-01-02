@@ -165,7 +165,7 @@ assert_eq!(&decoded[..m], b"hi");
 |:---|:---|:---:|:---|
 | [`errors`] | [`lib-unknown-errors`](https://docs.rs/lib-unknown-errors) | 始终 | **统一错误**：`Error` / `ErrType` / `Result` / `DecodedStr` / `Context` 与 `err!` / `bail!` / `ensure!` / `enc_str!` 宏；模块路径与纯静态错误文本编译期编码、流式解码 |
 | [`polymorphism`] | [`lib-unknown-polymorphism`](https://docs.rs/lib-unknown-polymorphism) | 始终 | **编译期多态**：`#[poly]` / `#[poly_attr]` 内联与冷热属性及 `poly_branch!` / `poly_select!` / `const_random!` / `poly_track_env!` 过程宏 |
-| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!` 及惰性变体 `hide_array_lazy!` / `hide_bytes_lazy!`（`lock` / `hide-lazy` 特性）；核心宏同时在门面根路径重导出 |
+| [`hide`] | [`lib-unknown-hide`](https://docs.rs/lib-unknown-hide) | 始终 | **编译期混淆**：常量隐藏宏 `const_random!` / `hide_array!` / `hide_bytes!`、惰性变体 `hide_array_lazy!` / `hide_bytes_lazy!`（`lock` / `hide-lazy` 特性）及静态单切片 xref 阻断宏 `xref_str!` / `xref_array!`（`hide-xref` 特性）；核心宏同时在门面根路径重导出 |
 | [`lock`] | [`lib-unknown-lock`](https://docs.rs/lib-unknown-lock) | ✅ | **同步原语**：线程安全 `OnceLock` / `LazyLock` / `Mutex` / `RwLock`（默认原子自旋，`std` 下切换阻塞包装） |
 | [`rand::seed`] | [`lib-unknown-seed`](https://docs.rs/lib-unknown-seed) | ✅ | **熵源采集**：跨架构硬件计时器探针、TRNG 与混合运行时种子派生（`probe` / `trng` / `seed` / `seed128`） |
 | [`rand`] | [`lib-unknown-rand`](https://docs.rs/lib-unknown-rand) | ✅ | **随机源**：`Seed128` / `RngCore` / `Rng` trait 与 SplitMix64 / CWG / Xoshiro / ChaCha 四族 PRNG（`std` 且启用 `rand-cwg` 时默认每线程 `Cwg128x64` 取数，否则回退原子 `SplitMix64`） |
@@ -267,6 +267,7 @@ assert_eq!(&decoded[..m], b"hi");
 | `binfmt-pe` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-pe` | PE32/PE32+ 头、导出、导入与重定位解析 |
 | `binfmt-macho` | ❌ | `dep:lib-unknown-binfmt`, `lib-unknown-binfmt/binfmt-macho` | Mach-O 64 位小端与 Export Trie 解析 |
 | `hide-lazy` | ✅ | `lib-unknown-hide/hide-lazy` | 启用 `hide_array_lazy!` / `hide_bytes_lazy!` 惰性混淆宏（`lock` 自动包含本特性） |
+| `hide-xref` | ❌ | `lib-unknown-hide/hide-xref` | 启用静态单切片 xref 阻断模块与 `xref_str!` / `xref_array!` 宏（蕴含 `hide-lazy`） |
 | `lock` | ✅ | `dep:lib-unknown-lock`, `hide-lazy` | `OnceLock` / `LazyLock` / `Mutex` / `RwLock`；`std` 下切换阻塞包装 |
 | `encoding` | ✅ | `encoding-e2612181`, `encoding-hex`, `encoding-base64` | hex / base64 / E2612181 编解码 |
 | `encoding-hex` | ✅ | `dep:lib-unknown-encoding`, `lib-unknown-encoding/encoding-hex` | 十六进制编解码 |
@@ -345,7 +346,7 @@ cargo build --release --no-default-features --features rand,types
 
 ## 安全性 (Security)
 
-- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语、硬件计时器/TRNG 内联汇编、`rand` 线程局部存储、`protect` WinAPI 与崩溃处置及 `hide_array!` 展开等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
+- **`unsafe` 代码政策**：`unsafe` 仅限于 syscall 内联汇编、擦除式容器、惰性初始化（`lock`）、哈希未对齐读取、编码指针运算、AAC2612181 混淆原语、硬件计时器/TRNG 内联汇编、`rand` 线程局部存储、`protect` WinAPI 与崩溃处置、`hide_array!` 展开及 `xref` 指针重建等受控边界，相关代码块均附 `SAFETY` 前置条件注释；核心公开接口的 `unsafe` 契约在 rustdoc `# Safety` 中说明。
 - **敏感数据擦除**：擦除式容器在 `Drop`、显式 wipe 与原地变更时通过 volatile 写入与编译器屏障清零受影响区间/槽位，避免优化器消除；定容容器在初始化时已全零，`truncate`/`pop`/`push` 等按实际受影响区间或入参副本擦除，字符串/`CStr` 解析失败路径及跨容器 `TryFrom` 搬运同样先擦除源缓冲。具体保证与限制见 `lib-unknown-types` 文档。
 - **漏洞披露**：若发现安全隐患，请通过 [GitHub Private Vulnerability Reporting](https://github.com/AlbusPhos/lib-unknown/security/advisories/new) 提交，或发送邮件至 `owo.zzz@proton.me`。**请勿**为未公开的安全漏洞创建公开 Issue 或 Pull Request。
 

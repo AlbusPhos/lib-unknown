@@ -232,7 +232,7 @@ cargo run --release -p lib-unknown-protect --example report --all-features
 | `RUNTIME_LOCK` | 全局 `lib_unknown_lock::LazyLock<RuntimeLock>`：首次访问时创建锁并运行一次 `detect()` 完成首次推进；命中风险或 `detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` |
 | `RUNTIME_LOCK.advance_detect() -> bool` | 运行聚合检测 `detect()` 并推进锁，返回是否仍处于放行状态；`detect()` 返回 `None` 时按 fail-closed 注入假令牌进入 `Fused` 并返回 `false` |
 | `RUNTIME_LOCK.fast_check() -> bool` | 廉价门禁查询（不重新运行探针）：仅 `Active` 返回 `true`，`Unprimed` / `Contended` / `Fused` / `Tampered` / `Poisoned` 均返回 `false`（fail-closed） |
-| `RUNTIME_LOCK.periodic_detect(cycle) -> bool` | 周期调度：以均值为 `cycle` 次调用的随机间隔执行一次 `advance_detect()`，其余调用执行 `fast_check()`；`cycle == 0` 按 `1` 处理，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用。聚合检测可能包含阻塞或侵入性的 L4 探针，请按调用时机评估耗时 |
+| `RUNTIME_LOCK.periodic_detect(cycle) -> bool` | 周期调度：以均值为 `cycle` 次调用的随机间隔执行一次 `advance_detect()`，其余调用执行 `fast_check()`；`cycle <= 1` 时每次调用都完整检测，首次调用必定完整检测，相邻完整检测间隔上限为 `2 * cycle - 1` 次调用。同一把锁上的调度状态由所有调用点共享：不同 `cycle` 混用时，任一调用点在自身至多 `2 * cycle - 1` 次调用内会观测到一次完整检测，全局平均间隔偏向较小的 `cycle`。聚合检测可能包含阻塞或侵入性的 L4 探针，请按调用时机评估耗时 |
 | `RUNTIME_LOCK.periodic_detect_with(cycle, input, tf, ff) -> Result<RT, RF>` | 按同一周期调度分发显式回调：通过时调用 `tf(input)` 返回 `Ok`，未通过时调用 `ff(input)` 返回 `Err` |
 | `RUNTIME_LOCK.periodic_detect_with_crash(cycle, input, tf) -> R` | 按同一周期调度；通过时调用 `tf(input)` 并返回，未通过时进入内部崩溃路径（不返回），用于以进程终止作为拒绝策略的场景 |
 

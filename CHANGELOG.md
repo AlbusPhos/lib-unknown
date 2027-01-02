@@ -13,10 +13,15 @@
 ## [Unreleased]
 
 ### Added
+- `lib-unknown-hide` 新增 `hide-xref` 特性（门面同名转发，默认关闭）：提供静态单切片 xref 阻断模块 `xref` 与宏 `xref_str!` / `xref_array!`；不编码或改写原始字节，通过每调用点 `const_random!` 种子、ARX 雪崩混合偏移、三层 `LazyLock` 初始化链及 128 位 Feistel 指针编码隐藏静态引用与使用点，返回原始 `&'static str` / `&'static [T]`。
 - `lib-unknown-protect` 在 crate 根重导出 `RUNTIME_LOCK`：与 `runtime_lock::RUNTIME_LOCK` 为同一静态实例，仅当同时启用 `protect-runtime-lock`、任一 `protect-detect-*` 探针特性且目标支持 64 位原子操作时可用；门面路径 `lib_unknown::protect::RUNTIME_LOCK` 同步可用。
 
 ### Changed
+- **[BREAKING]** `lib-unknown` 门面不再在根路径重导出 `enc_str!`（主要供 `lib-unknown-errors` 内部及错误接口使用）；请改用 `lib_unknown::errors::enc_str!` 或直接依赖 `lib-unknown-errors`。
 - **[BREAKING]** `lib-unknown-compiletest`：`Runner` 的 `Drop` 默认不再删除临时工程目录（仅释放 `TestLock` 心跳锁并保留工程以便排查），新增 `Runner::auto_cleanup(bool)` 方法；仅在显式调用 `auto_cleanup(true)` 后，`Runner` 才会在 `Drop` 时删除其独占的临时工程目录（删除失败静默忽略），历史工程仍可通过 `clear_project` 清理。
+
+### Fixed
+- `lib-unknown-protect::runtime_lock`：修复 `periodic_detect*` 共享 `countdown` 被不同 `cycle` 调用点互相消耗的问题；调度状态改为全局 `seq` + `last_hit` 与周期无关随机数映射阈值，保持单 `cycle` 下均值 `cycle`、最大间隔 `2 * cycle - 1`、`cycle <= 1` 每次完整检测与首次必定完整检测的契约，并明确多调用点共享调度状态时的语义。
 
 ## [0.10.0] - 2027-01-01
 
