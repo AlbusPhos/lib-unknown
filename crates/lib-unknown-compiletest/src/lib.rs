@@ -575,7 +575,7 @@ where
     runner.run(task)
 }
 
-/// 单个临时 Cargo 工程的句柄：在 `target/dyn_tests/test_<id>/` 下生成工程并编译执行，`Drop` 时释放心跳锁。
+/// 单个临时 Cargo 工程的句柄：在 `target/dyn_tests/test_<id>/`（带名称标签时为 `target/dyn_tests/test_<name>_<id>/`）下生成工程并编译执行，`Drop` 时释放心跳锁。
 ///
 /// 默认不会在 `Drop` 时删除临时工程目录；如需自动删除，请调用 [`Runner::auto_cleanup`]。
 pub struct Runner {
@@ -609,7 +609,7 @@ impl Runner {
     /// 在 `target/dyn_tests` 下创建以纳秒时间戳 + 随机数命名的临时工程并同步文件。
     ///
     /// `name` 经过滤后写入工程名：仅保留 ASCII 大小写字母、数字与连字符 `-`；
-    /// 过滤后为空或传入 `None` 时工程名为 `dyn_test_{id}`，否则为 `dyn_test_{name}_{id}`。
+    /// 过滤后为空或传入 `None` 时工程名为 `test_{id}`，否则为 `test_{name}_{id}`；临时工程目录使用完整工程名。
     ///
     /// # Examples
     ///
@@ -637,10 +637,10 @@ impl Runner {
             c
         );
         let project_name = match Self::sanitize_project_name(name) {
-            Some(filtered) => format!("dyn_test_{}_{}", filtered, id),
-            None => format!("dyn_test_{}", id),
+            Some(filtered) => format!("test_{}_{}", filtered, id),
+            None => format!("test_{}", id),
         };
-        let dir = base_dyn_tests_dir().join(format!("test_{}", id));
+        let dir = base_dyn_tests_dir().join(&project_name);
         let src_dir = dir.join("src");
         fs::create_dir_all(&src_dir).expect("无法创建共享测试目录");
         let instance = Self {
@@ -1396,6 +1396,25 @@ mod tests {
         assert_eq!(Runner::sanitize_project_name(Some("中文/测试")), None);
         assert_eq!(Runner::sanitize_project_name(Some("")), None);
         assert_eq!(Runner::sanitize_project_name(None), None);
+    }
+
+    #[test]
+    fn runner_project_name_and_dir_use_test_prefix() {
+        let runner = Runner::new("fn main() {}", "", Some("sample"));
+        let name = &runner.project_name;
+        assert!(name.starts_with("test_sample_"), "unexpected name: {name}");
+        assert_eq!(runner.dir, super::base_dyn_tests_dir().join(name));
+
+        let unnamed = Runner::new("fn main() {}", "", None);
+        assert!(
+            unnamed.project_name.starts_with("test_"),
+            "unexpected name: {}",
+            unnamed.project_name
+        );
+        assert_eq!(
+            unnamed.dir,
+            super::base_dyn_tests_dir().join(&unnamed.project_name)
+        );
     }
 
     #[test]

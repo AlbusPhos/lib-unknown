@@ -10,6 +10,11 @@
 
 
 ---
+## [0.10.3] - 2027-01-02
+
+### Fixed
+- `lib-unknown-compiletest`：临时工程名统一为 `test_{id}` / `test_{name}_{id}`，并与 `target/dyn_tests/<工程名>` 目录保持一致（此前工程名使用 `dyn_test_*` 前缀而目录固定为 `test_{id}`，未包含名称标签）。
+
 ## [0.10.2] - 2027-01-02
 
 ### Changed
@@ -619,7 +624,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.3...v0.10.2
 [0.10.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.2...v0.10.1
 [0.10.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...v0.10.0
 [0.10.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...v0.10.0
