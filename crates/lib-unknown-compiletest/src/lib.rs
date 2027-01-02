@@ -613,7 +613,7 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// 过滤工程名片段：仅保留 ASCII 大小写字母、数字与连字符 `-`，并截断到最多 [`MAX_TAG_LEN`] 个字符；结果为空时返回 `None`。
+    /// 过滤工程名片段：仅保留 ASCII 大小写字母、数字与连字符 `-`，并截断到最多 `MAX_TAG_LEN` 个字符；结果为空时返回 `None`。
     fn sanitize_project_name(name: Option<&str>) -> Option<String> {
         name.map(|raw| {
             raw.chars()
@@ -627,7 +627,7 @@ impl Runner {
     /// 在 `target/dyn_tests` 下创建以 base36 编码的纳秒时间戳 + 进程 ID + 计数器命名的临时工程并同步文件。
     ///
     /// `name` 经过滤后写入工程名：仅保留 ASCII 大小写字母、数字与连字符 `-`，最多保留
-    /// [`MAX_TAG_LEN`] 个字符；过滤后为空或传入 `None` 时工程名为 `test_{id}`，否则为
+    /// `MAX_TAG_LEN`（16）个字符；过滤后为空或传入 `None` 时工程名为 `test_{id}`，否则为
     /// `test_{name}_{id}`。临时工程目录与工程名一致（`target/dyn_tests/<工程名>`），便于查阅生成的临时工程代码。
     ///
     /// # Examples
