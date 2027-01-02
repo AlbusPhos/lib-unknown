@@ -10,12 +10,11 @@
 
 
 ---
-## [Unreleased]
+## [0.10.2] - 2027-01-02
 
 ### Changed
 - **[BREAKING]** `lib-unknown-crypto`：AAC2612181（全部 6 个加解密入口）与 AAC2612182 的 `Key<N>` 转换改为宽松模式（`lenient = true`）：密钥不足 `N` 字节时高位补 `0`，超出时截断，不再因长度不符返回 `InvalidKeyLength`；ChaCha20 保持严格长度校验。
 
----
 ## [0.10.1] - 2027-01-02
 
 ### Added
@@ -620,7 +619,8 @@
 
 ---
 
-[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.2...v0.10.1
 [0.10.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.10.1...v0.10.0
 [0.10.0]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/AlbusPhos/lib-unknown/compare/v0.9.0...v0.9.1
